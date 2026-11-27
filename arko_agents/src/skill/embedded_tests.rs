@@ -164,6 +164,71 @@ fn an_auto_loaded_embedded_skill_is_in_the_prompt() {
     assert!(!prompt.contains("Review things."), "{prompt}");
 }
 
+/// `embedded_auto_load` puts an embedded skill's text in the prompt as its
+/// front matter's `auto_load` would, for the embedded skill only (a folder
+/// skill that replaces it keeps its own front matter), and only for a model
+/// its `models` match. A saved configuration keeps the list, so a run that
+/// goes on, with its embedded skills given again, keeps its prompt.
+#[test]
+fn embedded_auto_load_loads_an_embedded_skill_automatically_and_is_saved() {
+    let temp = Temp::new();
+    folder_skill(&temp.0, "deploy", "Your deploy.");
+    let config = SkillsConfig {
+        global_sources: vec![global(&temp.0)],
+        embedded: vec![
+            embedded("style", "", "Write plainly."),
+            embedded("review", "", "Review things."),
+            embedded("deploy", "", "Built-in deploy."),
+            embedded("opus-only", "models: [opus]\n", "For Opus."),
+        ],
+        embedded_auto_load: vec!["style".into(), "deploy".into(), "opus-only".into()],
+        model_names: vec!["gemini-4-neon".into()],
+        ..Default::default()
+    };
+    let in_prompt = |config: &SkillsConfig| -> (Vec<String>, Vec<String>) {
+        let manager = SkillManager::load(config, Path::new("/nowhere")).unwrap();
+        let context = manager.prompt_context();
+        (
+            context
+                .auto_loaded_skills
+                .iter()
+                .map(|skill| skill.name.clone())
+                .collect(),
+            context
+                .on_demand_skills
+                .iter()
+                .map(|skill| skill.name.clone())
+                .collect(),
+        )
+    };
+    let (auto, on_demand) = in_prompt(&config);
+    assert_eq!(auto, ["style"]);
+    // The folder's deploy is on demand, and opus-only isn't for this model.
+    assert_eq!(on_demand, ["deploy", "review"]);
+
+    let saved = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        saved["embedded_auto_load"],
+        json!(["style", "deploy", "opus-only"])
+    );
+    let mut resumed: SkillsConfig = serde_json::from_value(saved).unwrap();
+    resumed.embedded = config.embedded.clone();
+    assert_eq!(in_prompt(&resumed), (auto, on_demand));
+
+    // Without the list, as a configuration saved before it was there.
+    let before = SkillsConfig {
+        embedded_auto_load: Vec::new(),
+        ..config
+    };
+    assert!(
+        serde_json::to_value(&before)
+            .unwrap()
+            .get("embedded_auto_load")
+            .is_none()
+    );
+    assert!(in_prompt(&before).0.is_empty());
+}
+
 /// A skill of the same name in a folder wins over the embedded one, from
 /// whichever source it comes, and the embedded one is left out, not renamed.
 #[tokio::test]

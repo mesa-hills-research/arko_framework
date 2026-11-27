@@ -11,6 +11,10 @@
   with other tools or with `sleep`.
 - The `terminal_control` and `monitor_start` descriptions say how to wait for a job or a monitor,
   and no longer tell agents to wait only when they can't go on.
+- `SkillsConfig::embedded_auto_load` names embedded skills that load automatically, as `auto_load:
+  true` in their front matter would. A saved configuration keeps it, unlike `embedded`, so a run
+  that goes on keeps the choice it started with. A host can choose per model and per run without
+  changing the skill's text.
 
 ## 0.10.0 (2026-11-25)
 

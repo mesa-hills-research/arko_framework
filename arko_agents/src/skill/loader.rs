@@ -124,7 +124,12 @@ fn embedded_origin(config: &SkillsConfig) -> Option<(Origin<'_>, Vec<Found>)> {
         .map(|skill| Found {
             path: PathBuf::new(),
             fallback_name: skill.name.clone(),
-            skill: read_embedded_skill(skill).map_err(Problem::Invalid),
+            skill: read_embedded_skill(skill)
+                .map(|mut loaded| {
+                    loaded.auto_load |= config.embedded_auto_load.contains(&skill.name);
+                    loaded
+                })
+                .map_err(Problem::Invalid),
             embedded: true,
         })
         .collect();

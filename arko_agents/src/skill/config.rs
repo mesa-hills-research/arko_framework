@@ -106,6 +106,17 @@ pub struct SkillsConfig {
     #[serde(default, skip_serializing)]
     pub embedded: Vec<EmbeddedSkill>,
 
+    /// Embedded skills, by name, that load automatically: their whole text
+    /// is in the system prompt, as if their front matter said `auto_load:
+    /// true` (which still counts too). It applies to the embedded skill only,
+    /// so a folder skill that replaces one keeps its own front matter.
+    ///
+    /// Unlike `embedded`, a saved configuration holds it, so a run that goes
+    /// on keeps the choice it started with, whatever the host's choice is
+    /// now. That keeps its system prompt, and so its prompt cache.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedded_auto_load: Vec<String>,
+
     /// Behavior when a skill fails to parse or load.
     /// Defaults to `Warn` (skip the skill, log a warning).
     #[serde(default)]
