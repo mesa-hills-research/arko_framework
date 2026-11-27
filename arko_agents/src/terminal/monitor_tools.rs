@@ -82,7 +82,7 @@ impl Tool for MonitorTool {
             Operation::Start => (
                 Self::NAMES[0],
                 format!(
-                    "Watches a command and sends alert notes (at most {interval}) without polling. Without every_seconds, runs continuously and alerts on lines matching pattern. With every_seconds, runs periodically as a check and alerts on state changes. Lasts expires_minutes ({longest} at most), extendable with monitor_control rearm. Set once for one-shot events. {} Use terminal_status for full output.",
+                    "Watches a command and sends alert notes (at most {interval}) without polling. Without every_seconds, runs continuously and alerts on lines matching pattern. With every_seconds, runs periodically as a check and alerts on state changes. Lasts expires_minutes ({longest} at most), extendable with monitor_control rearm. Set once for one-shot events. {} Use terminal_status for full output, and terminal_control wait to wait for an alert.",
                     if workers {
                         "Set lasts to while_workers_run (until your workers finish), standing (pauses when no workers run and resumes when one starts, for the whole session), or session (for the whole session)."
                     } else {

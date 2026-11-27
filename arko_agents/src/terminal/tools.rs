@@ -116,8 +116,9 @@ impl TerminalTool {
     /// the longest wait that ends before its prompt cache lapses, which a
     /// longer request is cut to, and the result says so. Without `wait_ms`,
     /// it defaults to the prompt-cache cap (or [`DEFAULT_WAIT_FALLBACK`] if
-    /// no cache deadline is set). New output, the job's end, context that
-    /// arrives for the agent and a stop end it sooner.
+    /// no cache deadline is set). The job's end, its request for input,
+    /// context that arrives for the agent (a monitor's alert among it) and
+    /// a stop end it sooner, and with `revision` so does new output.
     async fn wait(
         &self,
         context: &TaskContext<'_>,
@@ -125,7 +126,7 @@ impl TerminalTool {
         params: &HashMap<String, Value>,
     ) -> std::result::Result<Value, ToolError> {
         let started = tokio::time::Instant::now();
-        let revision = revision(params)?;
+        let revision = number(params, "revision")?;
         let asked = number(params, "wait_ms")?.map(Duration::from_millis);
         // One deadline from the start, down to the manager's timer, so the
         // time the job's lookup and lock take comes out of the wait.
@@ -146,9 +147,19 @@ impl TerminalTool {
         };
         let deadline = started.checked_add(wait);
         let owner = context.task_id;
+        let waited = async {
+            match revision {
+                Some(revision) => {
+                    self.manager
+                        .wait_for_change(owner, id, revision, deadline)
+                        .await
+                }
+                None => self.manager.wait_for_end(owner, id, deadline).await,
+            }
+        };
         let (snapshot, ran_out) = tokio::select! {
             biased;
-            waited = self.manager.wait_for_change(owner, id, revision, deadline) => waited,
+            waited = waited => waited,
             () = context.context_arrived.arrived() => {
                 self.manager.status(owner, id, None).map(|snapshot| (snapshot, false))
             }
@@ -262,19 +273,19 @@ impl Tool for TerminalTool {
             ),
             Operation::Control => (
                 Self::NAMES[3],
-                "Lists your jobs (`list`), waits until a job changes (`wait`), cancels a job and its child processes (`cancel`), or forgets a finished job while keeping its log (`forget`). A wait ends on new output, completion, an input request, or incoming context, and is bounded by your prompt cache window. Terminal updates already notify you when a job finishes or waits for input, so wait only when you can't go on without it.",
+                "Lists your jobs (`list`), waits for a job or a monitor (`wait`), cancels a job and its child processes (`cancel`), or forgets a finished job while keeping its log (`forget`). A wait returns when the job ends or asks for input, when context such as a monitor's alert arrives for you, or shortly before your prompt cache lapses. With `revision` it also returns at new output.",
                 vec![
                     parameter("action", "list, wait, cancel or forget.", true)
                         .with_enum(["list", "wait", "cancel", "forget"]),
                     parameter("job_id", "The job's ID (not for list).", false),
                     parameter(
                         "revision",
-                        "wait: the job's latest revision you saw (required). The wait returns once it changes.",
+                        "wait: the job's latest revision you saw, to return at its next change, new output included.",
                         false,
                     ),
                     parameter(
                         "wait_ms",
-                        "wait: maximum milliseconds to wait (defaults to the prompt-cache cap).",
+                        "wait: a shorter limit in milliseconds, for when you must act sooner.",
                         false,
                     ),
                 ],

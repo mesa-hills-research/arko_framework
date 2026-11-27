@@ -48,7 +48,7 @@ and a wait ends before the agent's prompt cache lapses), unless a per-tool setti
 | `terminal_start` | Run `command` in the task's working directory and return a job ID immediately. `terminal` selects PTY or pipes. `detect_prompts` toggles inferred input notices. `timeout_ms` sets an execution deadline. |
 | `terminal_status` | Read the job state and a bounded output window, optionally starting at `after_output`. |
 | `terminal_input` | Deliver `text`, citing the latest `revision`. For an ordinary line prompt send `\n` on Unix and in pipe mode, or `\r` in a Windows PTY. For a raw key send the key alone. A program request receives a JSON reply carrying its request ID. |
-| `terminal_control` | `list`, `wait`, `cancel`, or `forget`. A wait lasts `wait_ms` (1 second by default) and does not stop the job. New output, the job's end or an input request, context that reaches the agent and a stop end it sooner. `forget` removes a finished job from the catalog and keeps its artifacts. |
+| `terminal_control` | `list`, `wait`, `cancel`, or `forget`. A wait lasts until the job ends or asks for input, and does not stop the job. Context that reaches the agent (a monitor's alert, a message) and a stop end it sooner, and so does new output when the call gives the `revision` the agent saw. Without `wait_ms` it lasts up to the ceiling below. `forget` removes a finished job from the catalog and keeps its artifacts. |
 
 Integer parameters are passed as strings in both native and text-based tool
 calling, for example `{"job_id":"…","revision":"3","text":"Y\n"}`.
@@ -275,12 +275,14 @@ how often and how it is now. A monitor that matched more than 200 lines in 5
 minutes adds "A narrower pattern saves turns."
 
 The notes go to the owner's bound runtime as `InjectContext`, as terminal
-updates do, so they end a `wait_for_agents` or `wait_for_message` through
-`TaskContext::context_arrived`. With no runtime bound (the agent is idle), the
-news waits for the owner's next runtime, `has_news(owner)` says so (and
-`has_alerts(owner)` for news that should wake it), and news that should wake
-the owner is announced once on `subscribe_alerts()`, as a
-`JobAlert { owner, job_id, kind }`. At most one alert goes to an owner a minute.
+updates do, so they end a `terminal_control wait`, `wait_for_agents` or
+`wait_for_message` through `TaskContext::context_arrived`. An agent waits for a
+monitor's alert with `terminal_control wait` on the monitor's job, without
+`revision`, since a check's output at every run is a change. With no runtime
+bound (the agent is idle), the news waits for the owner's next runtime,
+`has_news(owner)` says so (and `has_alerts(owner)` for news that should wake
+it), and news that should wake the owner is announced once on
+`subscribe_alerts()`, as a `JobAlert { owner, job_id, kind }`. At most one alert goes to an owner a minute.
 A host starts a turn of the idle agent for it, and the runtime that turn binds
 gets the news at once. A note that reached the runtime during the agent's last
 request waits in the task (`Task::pending_context_injections`) for its next

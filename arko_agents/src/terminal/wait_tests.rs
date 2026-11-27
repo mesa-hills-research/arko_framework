@@ -279,6 +279,134 @@ async fn new_output_ends_a_long_wait_early() {
     assert!(result.get("note").is_none(), "{result}");
 }
 
+/// `call` without `revision`, which waits for the job's end.
+fn call_for_end(job: &TerminalSnapshot) -> HashMap<String, Value> {
+    params(json!({"action": "wait", "job_id": job.job_id.to_string()}))
+}
+
+/// The result of waiting for `job`'s end with context `context`.
+async fn wait_for_end(f: &Fixture, context: &TaskContext<'_>, job: &TerminalSnapshot) -> Value {
+    let result = control(f)
+        .execute(context, call_for_end(job))
+        .await
+        .unwrap();
+    serde_json::from_str(&result).unwrap()
+}
+
+/// A wait without `revision` lasts through the job's output until it ends,
+/// where one with the revision returns at the first output.
+#[tokio::test]
+async fn without_a_revision_a_wait_lasts_through_output_until_the_end() {
+    let f = Fixture::new(|_| {});
+    let job = started(
+        &f,
+        "for i in range(5):\n    print(i, flush=True)\n    time.sleep(.2)",
+    );
+    let (at_output, _) = wait(&f, &job, Some(20_000), used_now(Known(30 * MINUTE))).await;
+    assert_eq!(at_output["state"], "running", "{at_output}");
+    let mut context = f.context();
+    context.prompt_cache = used_now(Known(30 * MINUTE));
+    let started = std::time::Instant::now();
+    let result = wait_for_end(&f, &context, &job).await;
+    assert_eq!(result["state"], "succeeded", "{result}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    // A job that has ended returns at once.
+    let again = std::time::Instant::now();
+    let result = wait_for_end(&f, &context, &job).await;
+    assert_eq!(result["state"], "succeeded", "{result}");
+    assert!(again.elapsed() < Duration::from_secs(1));
+}
+
+/// A wait without `revision` returns when the job asks for input.
+#[tokio::test]
+async fn without_a_revision_a_wait_returns_at_a_request_for_input() {
+    let f = Fixture::new(|_| {});
+    let job = started(
+        &f,
+        "print('working', flush=True); time.sleep(.3); print('Continue? [Y/n] ',end='',flush=True); print('ANSWER='+input())",
+    );
+    let mut context = f.context();
+    context.prompt_cache = used_now(Known(30 * MINUTE));
+    let started = std::time::Instant::now();
+    let result = wait_for_end(&f, &context, &job).await;
+    assert_eq!(result["state"], "running", "{result}");
+    assert!(result["input"].is_object(), "{result}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+    f.manager.cancel(f.owner, job.job_id).unwrap();
+}
+
+/// A wait without `revision` on a check monitor goes on through the checks,
+/// whose output changes the job each time, and returns when the alert
+/// reaches the agent as context. With the revision it returns at the next
+/// check.
+#[tokio::test]
+async fn without_a_revision_a_wait_for_a_monitor_returns_at_its_alert() {
+    let f = Fixture::new(|_| {});
+    f.manager
+        .set_monitor_limits(MonitorLimits {
+            shortest_check: Duration::from_secs(1),
+            alert_interval: Duration::from_millis(400),
+            gather: Duration::from_millis(100),
+            start_wait: Duration::ZERO,
+            ..Default::default()
+        })
+        .unwrap();
+    // The runtime, which tells the calls running of each note it takes.
+    let (sender, mut receiver) = mpsc::channel(8);
+    f.manager.bind_runtime(f.owner, sender.downgrade());
+    let arrivals = ContextSource::new();
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let runtime = tokio::spawn({
+        let (arrivals, notes) = (arrivals.clone(), notes.clone());
+        async move {
+            while let Some(command) = receiver.recv().await {
+                if let UserCommand::InjectContext { content } = command {
+                    notes.lock().unwrap().push(content);
+                    arrivals.notify();
+                }
+            }
+        }
+    });
+    // It succeeds from its fourth run.
+    let count = f.root.join("checks");
+    let code = format!(
+        "p={:?}\nn=int(open(p).read()) if os.path.exists(p) else 0\nopen(p,'w').write(str(n+1))\nprint('check', n, flush=True)\nsys.exit(0 if n >= 3 else 7)",
+        count.display().to_string()
+    );
+    let monitor = f
+        .manager
+        .start_monitor(
+            &f.context(),
+            &f.command(&code),
+            MonitorOptions::check(1, CheckChange::Success),
+        )
+        .await
+        .unwrap();
+    let job = f.manager.status(f.owner, monitor.job_id, None).unwrap();
+
+    let cache = used_now(Known(30 * MINUTE));
+    let started = std::time::Instant::now();
+    let (at_check, _) = wait(&f, &job, Some(20_000), cache).await;
+    assert!(started.elapsed() < Duration::from_secs(3), "{at_check}");
+    assert!(notes.lock().unwrap().is_empty());
+
+    let mut context = f.context();
+    context.prompt_cache = cache;
+    context.context_arrived = arrivals.signal();
+    let result = wait_for_end(&f, &context, &job).await;
+    let alerts = notes.lock().unwrap().clone();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].starts_with("Monitor alert."), "{alerts:?}");
+    assert_eq!(result["state"], "running", "{result}");
+    assert!(
+        result["revision"].as_u64().unwrap() > at_check["revision"].as_u64().unwrap(),
+        "{result}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+    f.manager.cancel(f.owner, monitor.job_id).unwrap();
+    runtime.abort();
+}
+
 /// An update that leaves the job as it was, such as the first part of an
 /// input declaration, doesn't end the wait, and the note that says it ran
 /// to the ceiling comes with the ceiling, not with the update.
@@ -481,6 +609,16 @@ fn the_description_says_how_long_a_wait_may_be() {
     let description = &definition.description;
     assert!(description.contains("prompt cache"), "{description}");
     assert!(!description.contains("30 seconds"), "{description}");
+    // It waits for a monitor too, and asks no one to wait less.
+    assert!(description.contains("a monitor's alert"), "{description}");
+    assert!(!description.contains("only when"), "{description}");
+    let revision = definition
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == "revision")
+        .unwrap();
+    assert!(!revision.required, "{revision:?}");
+    assert!(revision.description.contains("new output"), "{revision:?}");
     let wait_ms = definition
         .parameters
         .iter()

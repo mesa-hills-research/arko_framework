@@ -4,6 +4,13 @@
 
 - `HandoverThreshold::with_each` sets a threshold per run from its configuration and task ID.
   It takes precedence over the shared and configured thresholds and still respects `with_most`.
+- `terminal_control wait` without `revision` waits for the job's end or its request for input,
+  through any output, and for a monitor's alert, which reaches the agent as context. With
+  `revision` it returns at the job's next change, new output included, as before. Agents had to
+  call it again at every line a build printed, and at every run of a check monitor, so they waited
+  with other tools or with `sleep`.
+- The `terminal_control` and `monitor_start` descriptions say how to wait for a job or a monitor,
+  and no longer tell agents to wait only when they can't go on.
 
 ## 0.10.0 (2026-11-25)
 

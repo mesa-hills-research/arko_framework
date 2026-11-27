@@ -1257,16 +1257,44 @@ impl TerminalManager {
         revision: u64,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<(TerminalSnapshot, bool)> {
+        self.wait_until(owner, id, deadline, |record| {
+            record.revision != revision || record.state.is_terminal()
+        })
+        .await
+    }
+
+    /// [`wait_for_change`](Self::wait_for_change) for the job's end or its
+    /// request for input, whatever it prints meanwhile. A job that has ended
+    /// or waits for input already returns at once.
+    pub(crate) async fn wait_for_end(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(TerminalSnapshot, bool)> {
+        self.wait_until(owner, id, deadline, |record| {
+            record.state.is_terminal() || record.input.is_some()
+        })
+        .await
+    }
+
+    /// Waits until `done` holds for job `id`'s record, or `deadline` passes
+    /// (none is no end), and whether it passed first. The record is checked
+    /// at the start and at each of the job's changes.
+    async fn wait_until(
+        &self,
+        owner: Uuid,
+        id: Uuid,
+        deadline: Option<tokio::time::Instant>,
+        done: impl Fn(&Record) -> bool,
+    ) -> Result<(TerminalSnapshot, bool)> {
         let job = self.owned(owner, id)?;
         let mut changes = job.changes.clone();
         changes.borrow_and_update();
         let mut timed_out = false;
         loop {
-            let unchanged = {
-                let data = job.data.lock().unwrap();
-                data.record.revision == revision && !data.record.state.is_terminal()
-            };
-            if !unchanged {
+            let finished = done(&job.data.lock().unwrap().record);
+            if finished {
                 break;
             }
             let woke = match deadline {
