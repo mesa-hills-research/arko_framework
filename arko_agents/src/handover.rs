@@ -53,6 +53,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::agent_config::AgentConfig;
 use crate::error::ArkoAgentsError;
@@ -317,15 +318,18 @@ pub fn default_report_request_for(with_tool: bool, completes: bool) -> &'static 
 /// not part of the task or its configuration and is not saved, so the
 /// tools, the instructions and the conversation (and their prompt cache)
 /// stay as they are, and a task run later without it hands over as
-/// configured. Clones share the setting. The runtime doesn't cap it at the
-/// model's input limit, so the host keeps it under that limit, with room for
-/// the report, or gives each run its cap with [`with_most`](Self::with_most)
-/// when one threshold serves runs on models of different sizes.
+/// configured. Clones share the threshold. Use [`with_each`](Self::with_each)
+/// to give individual runs their own thresholds. Keep thresholds below the
+/// model's input limit with room for the report. [`with_most`](Self::with_most)
+/// can cap each run when the models have different limits.
 #[derive(Clone, Default)]
 pub struct HandoverThreshold {
     tokens: Arc<AtomicUsize>,
+    each: Option<RunHandoverSize>,
     most: Option<HandoverCap>,
 }
+
+type RunHandoverSize = Arc<dyn Fn(&AgentConfig, Uuid) -> Option<usize> + Send + Sync>;
 
 /// The largest threshold a run of a configuration goes by, if any. See
 /// [`HandoverThreshold::with_most`].
@@ -335,25 +339,40 @@ impl std::fmt::Debug for HandoverThreshold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandoverThreshold")
             .field("tokens", &self.get())
+            .field("each", &self.each.is_some())
             .field("capped", &self.most.is_some())
             .finish()
     }
 }
 
 impl HandoverThreshold {
-    /// A threshold of `input_tokens`, or unset (`None`).
+    /// A shared threshold of `input_tokens`, or unset (`None`).
     pub fn new(input_tokens: Option<usize>) -> Self {
         let threshold = Self::default();
         threshold.set(input_tokens);
         threshold
     }
 
-    /// This threshold, capped for each run at what `most` gives for the
-    /// run's configuration (`None` sets no cap), whichever threshold the run
-    /// goes by, the host's or its configuration's. One threshold then
-    /// serves runs on models of different sizes, each kept under its own
-    /// model's limit. `most` is asked at every check. Clones made from it
-    /// share the cap.
+    /// Sets a threshold in input tokens for each run from its current
+    /// configuration and task ID. The ID stays the same across handovers.
+    /// `None` or `Some(0)` falls back to the shared threshold, then the
+    /// configured one. The cap from [`with_most`](Self::with_most) still
+    /// applies.
+    ///
+    /// Clones share `each`. The runtime calls it whenever it looks up the
+    /// run's threshold, so it should return without blocking.
+    pub fn with_each(
+        mut self,
+        each: impl Fn(&AgentConfig, Uuid) -> Option<usize> + Send + Sync + 'static,
+    ) -> Self {
+        self.each = Some(Arc::new(each));
+        self
+    }
+
+    /// Caps each run's threshold at what `most` gives for its configuration
+    /// (`None` sets no cap). The cap applies to per-run, shared and configured
+    /// thresholds. The runtime calls `most` when it checks the threshold.
+    /// Clones share `most`.
     pub fn with_most(
         mut self,
         most: impl Fn(&AgentConfig) -> Option<usize> + Send + Sync + 'static,
@@ -362,35 +381,48 @@ impl HandoverThreshold {
         self
     }
 
-    /// Changes the threshold for every clone. `Some(tokens)` hands over at
-    /// `tokens` of input, and `None` (or `Some(0)`) goes back to the
-    /// configuration's.
+    /// Changes the shared threshold for every clone. `None` (or `Some(0)`)
+    /// falls back to the configured threshold. A run's own threshold from
+    /// [`with_each`](Self::with_each) still takes precedence.
     pub fn set(&self, input_tokens: Option<usize>) {
         self.tokens
             .store(input_tokens.unwrap_or(0), Ordering::Release);
     }
 
-    /// The threshold the host set, if any.
+    /// The shared threshold the host set, if any.
     pub fn get(&self) -> Option<usize> {
-        Some(self.tokens.load(Ordering::Acquire)).filter(|tokens| *tokens > 0)
+        Self::nonzero(self.tokens.load(Ordering::Acquire))
     }
 
-    /// The threshold a run of `config` goes by, the host's, else the
-    /// configuration's, up to the cap for `config` (see
-    /// [`with_most`](Self::with_most)).
-    pub(crate) fn of(&self, config: &AgentConfig) -> Option<usize> {
-        self.of_input_limit(config, config.llm_config.model.max_input_tokens)
+    fn nonzero(tokens: usize) -> Option<usize> {
+        (tokens > 0).then_some(tokens)
     }
 
-    /// As in [`Self::of`], using a context limit reported by the provider.
-    pub(crate) fn of_input_limit(
-        &self,
-        config: &AgentConfig,
-        max_input_tokens: usize,
-    ) -> Option<usize> {
-        let threshold = self
-            .get()
-            .or_else(|| config.handover.as_ref()?.threshold(max_input_tokens))?;
+    fn host_size(&self, task: &Task) -> Option<usize> {
+        self.each
+            .as_ref()
+            .and_then(|each| each(&task.agent_config, task.id))
+            .and_then(Self::nonzero)
+            .or_else(|| self.get())
+    }
+
+    /// Whether the run can hand over after an overflow. A configured
+    /// handover can recover even if a context fraction gives no threshold.
+    pub(crate) fn enabled(&self, task: &Task) -> bool {
+        task.agent_config.handover.is_some() || self.host_size(task).is_some()
+    }
+
+    /// The per-run, shared or configured threshold, capped by
+    /// [`with_most`](Self::with_most). Uses the provider's context limit
+    /// when it reports one.
+    pub(crate) fn of(&self, task: &Task, context_limit: Option<usize>) -> Option<usize> {
+        let config = &task.agent_config;
+        let threshold = self.host_size(task).or_else(|| {
+            config
+                .handover
+                .as_ref()?
+                .threshold(context_limit.unwrap_or(config.llm_config.model.max_input_tokens))
+        })?;
         let most = self.most.as_ref().and_then(|most| most(config));
         Some(most.map_or(threshold, |most| threshold.min(most)))
     }

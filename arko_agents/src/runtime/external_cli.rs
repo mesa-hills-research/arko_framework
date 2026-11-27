@@ -5383,11 +5383,7 @@ impl ExternalCliRun {
     /// starts over the threshold would start over it again after another
     /// handover or compaction.
     fn over_threshold(&mut self, size: usize, context_limit: Option<usize>) -> Option<usize> {
-        let config = &self.task.agent_config;
-        let threshold = match context_limit {
-            Some(limit) => self.handover_threshold.of_input_limit(config, limit),
-            None => self.handover_threshold.of(config),
-        }?;
+        let threshold = self.handover_threshold.of(&self.task, context_limit)?;
         if size < threshold {
             return None;
         }
@@ -6201,8 +6197,7 @@ impl ExternalCliRun {
     /// report request itself), or once a step was left out for this
     /// handover, so a report request that fails as well ends the run.
     async fn hand_over_without_the_step(&mut self, error: &str) -> Result<bool, ArkoAgentsError> {
-        let hands_over =
-            self.task.agent_config.handover.is_some() || self.handover_threshold.get().is_some();
+        let hands_over = self.handover_threshold.enabled(&self.task);
         let Some(answered) = self.answered.take().filter(|answered| {
             hands_over
                 && self.step_results

@@ -1139,6 +1139,126 @@ async fn the_hosts_threshold_moves_the_handover_both_ways() {
     assert!(task.handovers.is_empty());
 }
 
+#[test]
+fn a_run_threshold_takes_precedence_and_is_capped() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (mut agent, _, _) = tool_harness();
+    agent.task.agent_config.handover = Some(HandoverConfig::at_context_fraction(0.5));
+    agent.task.agent_config.llm_config.model.max_input_tokens = 2_000;
+    let task = agent.task;
+    let another_task = Task::new(
+        task.agent_config.clone(),
+        task.initial_task_prompt.clone(),
+        task.current_working_directory.clone(),
+        None,
+    );
+    let id = task.id;
+    let name = task.agent_config.name.clone();
+    let size = Arc::new(AtomicUsize::new(5_000));
+    let threshold = HandoverThreshold::new(Some(2_000))
+        .with_each({
+            let size = size.clone();
+            move |config, task_id| {
+                let tokens = size.load(Ordering::Relaxed);
+                (task_id == id && config.name == name && tokens > 0).then_some(tokens)
+            }
+        })
+        .with_most(|_| Some(4_000));
+    let clone = threshold.clone();
+
+    assert_eq!(threshold.get(), Some(2_000));
+    assert_eq!(threshold.of(&task, None), Some(4_000));
+    assert_eq!(threshold.of(&another_task, None), Some(2_000));
+
+    size.store(3_000, Ordering::Relaxed);
+    assert_eq!(clone.of(&task, Some(10_000)), Some(3_000));
+    clone.set(Some(6_000));
+    assert_eq!(threshold.of(&task, None), Some(3_000));
+    assert_eq!(threshold.of(&another_task, None), Some(4_000));
+
+    size.store(0, Ordering::Relaxed);
+    assert_eq!(threshold.of(&task, None), Some(4_000));
+    clone.set(None);
+    assert_eq!(threshold.of(&task, None), Some(1_000));
+    assert_eq!(threshold.of(&task, Some(6_000)), Some(3_000));
+    assert_eq!(threshold.of(&task, Some(10_000)), Some(4_000));
+
+    let mut another_task = another_task;
+    another_task.agent_config.llm_config.model.max_input_tokens = 0;
+    assert_eq!(threshold.of(&another_task, None), None);
+    assert!(threshold.enabled(&another_task));
+    another_task.agent_config.handover = None;
+    assert!(!threshold.enabled(&another_task));
+}
+
+#[test]
+fn a_zero_run_threshold_uses_the_shared_or_configured_threshold() {
+    let (mut agent, _, _) = tool_harness();
+    agent.task.agent_config.handover = Some(HandoverConfig::at_input_tokens(1_000));
+    let mut task = agent.task;
+    let threshold = HandoverThreshold::new(Some(2_000)).with_each(|_, _| Some(0));
+    assert_eq!(threshold.of(&task, None), Some(2_000));
+
+    threshold.set(Some(0));
+    assert_eq!(threshold.get(), None);
+    assert_eq!(threshold.of(&task, None), Some(1_000));
+
+    task.agent_config.handover = None;
+    assert_eq!(threshold.of(&task, None), None);
+    assert!(!threshold.enabled(&task));
+}
+
+#[tokio::test]
+async fn a_zero_run_threshold_still_hands_over() {
+    let (mut agent, mut events, _commands) = tool_harness();
+    agent.task.agent_config.handover = Some(HandoverConfig::at_input_tokens(1_000));
+    agent.handover_threshold = HandoverThreshold::default().with_each(|_, _| Some(0));
+    push(
+        &mut agent,
+        vec![
+            native_call("plain_text", 500),
+            native_call("plain_text", 1_500),
+            native_report(&[], "Read the fixture.", 1_600),
+            native_complete(),
+        ],
+    );
+    let (task, _) = run(agent, &mut events).await;
+    assert!(matches!(task.current_state, TaskState::Completed { .. }));
+    assert_eq!(task.handovers.len(), 1);
+    assert_eq!(task.handovers[0].input_tokens, 1_500);
+}
+
+#[tokio::test]
+async fn a_run_keeps_its_threshold_across_handovers() {
+    let (mut agent, mut events, _commands) = tool_harness();
+    agent.task.agent_config.handover = Some(HandoverConfig::at_input_tokens(1_000));
+    let id = agent.task.id;
+    agent.handover_threshold = HandoverThreshold::new(Some(5_000))
+        .with_each(move |_, task_id| (task_id == id).then_some(2_000));
+    let mut responses = Vec::new();
+    for _ in 0..2 {
+        responses.extend([
+            native_call("plain_text", 500),
+            native_call("plain_text", 1_500),
+            native_call("plain_text", 2_500),
+            native_report(&[], "Read the fixture.", 2_600),
+        ]);
+    }
+    responses.push(native_complete());
+    push(&mut agent, responses);
+    let (task, _) = run(agent, &mut events).await;
+    assert!(matches!(task.current_state, TaskState::Completed { .. }));
+    assert_eq!(task.id, id);
+    assert_eq!(
+        task.handovers
+            .iter()
+            .map(|handover| handover.input_tokens)
+            .collect::<Vec<_>>(),
+        [2_500, 2_500]
+    );
+}
+
 /// A threshold with a cap per run. Runs that share the host's threshold
 /// each hand over at no more than the cap their own configuration gets
 /// (as runs on models of different sizes), whichever threshold they go by.

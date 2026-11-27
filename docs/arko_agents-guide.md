@@ -2046,12 +2046,13 @@ session is a Claude Code transcript like any other, which Claude Code's own clea
 the runtime's sessions, which start with `--setting-sources=`, so a later Claude Code process that
 reads the user's settings does it.
 
-`AgentRuntime::with_handover_threshold` takes a `HandoverThreshold`, a threshold the host
-keeps a clone of and may change while the task runs, larger or smaller. Set, it replaces
-the configured threshold from the next check on, and `set(None)` goes back to it. The
-task, its configuration and its conversation stay as they are, so the prompt cache does
-too, and the threshold isn't saved with the task. The host keeps it under the model's
-input limit, with room for the report.
+`AgentRuntime::with_handover_threshold` lets the host change when tasks hand over. Use
+`HandoverThreshold::set` to change the shared threshold on every clone, or `with_each` to
+choose a size by the run's configuration and task ID. The runtime checks the per-run
+size first, then the shared size, then the configured size. Use `with_most` to cap any
+of them, leaving room for the report under each model's input limit. Changes apply from
+the next check without changing the prompt cache. The threshold isn't saved with the
+task.
 
 ## Refusals
 

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::agent_config::ToolResultLimits;
-use crate::handover::HandoverConfig;
+use crate::handover::{HandoverConfig, HandoverThreshold};
 use crate::tool::{ToolError, ToolTypeDetails, builtins::read_file};
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -839,9 +839,27 @@ impl crate::handover::HandoverHook for Replaced {
 /// conversation goes on. (Without `handover`, the error stands, as above.)
 #[tokio::test]
 async fn an_overflow_shortening_cant_fix_hands_over_without_the_step() {
+    handover_after_overflow(true).await;
+}
+
+#[tokio::test]
+async fn a_run_threshold_enables_a_handover_after_overflow() {
+    handover_after_overflow(false).await;
+}
+
+async fn handover_after_overflow(configured: bool) {
+    const REPORT: &str = "I was dumping the data.";
     let directory = workspace();
     let (mut agent, mut events, _commands) = harness(1_000_000, &["dump"], &directory);
-    agent.task.agent_config.handover = Some(HandoverConfig::at_input_tokens(900_000));
+    let id = agent.task.id;
+    let response = if configured {
+        agent.task.agent_config.handover = Some(HandoverConfig::at_input_tokens(900_000));
+        report(REPORT, 120)
+    } else {
+        agent.handover_threshold = HandoverThreshold::default()
+            .with_each(move |_, task_id| (task_id == id).then_some(900_000));
+        scripted(REPORT, &[], 120, 10)
+    };
     let replaced = Arc::new(Replaced::default());
     agent.handover_hook = Some(replaced.clone());
     push(
@@ -851,7 +869,7 @@ async fn an_overflow_shortening_cant_fix_hands_over_without_the_step() {
             overflow(),
             overflow(),
             overflow(),
-            report("REPORT: I was dumping the data.", 120),
+            response,
             complete(),
         ],
     );
@@ -862,7 +880,7 @@ async fn an_overflow_shortening_cant_fix_hands_over_without_the_step() {
         task.current_state
     );
     assert_eq!(task.handovers.len(), 1);
-    assert_eq!(task.handovers[0].report, "REPORT: I was dumping the data.");
+    assert_eq!(task.handovers[0].report, REPORT);
     // Two shortenings, then the handover, each reported as an error that
     // needs no decision, and the handover at the last answered request's input.
     assert_eq!(shortened(&events).len(), 2);
@@ -902,12 +920,9 @@ async fn an_overflow_shortening_cant_fix_hands_over_without_the_step() {
     let request = old
         .iter()
         .map(message_text)
-        .find(|text| text.contains("Call `handover_report`"))
+        .find(|text| text.starts_with(crate::handover::STEP_LEFT_OUT))
         .unwrap();
-    assert!(
-        request.starts_with(crate::handover::STEP_LEFT_OUT),
-        "{request}"
-    );
+    assert_eq!(request.contains("Call `handover_report`"), configured);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

@@ -449,8 +449,7 @@ impl AgentLoop {
         &mut self,
         error: &ai::Error,
     ) -> Result<bool, ArkoAgentsError> {
-        let hands_over =
-            self.task.agent_config.handover.is_some() || self.handover_threshold.get().is_some();
+        let hands_over = self.handover_threshold.enabled(&self.task);
         let reported = self
             .task
             .handover_requested

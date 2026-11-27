@@ -14,7 +14,7 @@ use crate::{
     AgentConfig, AgentLLMConfig, AgentToolConfig, AntigravitySettings, ArkoAgentsError, Task,
     TaskState, ToolRegistry,
     agent_config::{PathSafetyPolicy, PerToolConfigOverride},
-    handover::HandoverConfig,
+    handover::{HandoverConfig, HandoverThreshold},
 };
 
 // The app's end-to-end test uses the Rust helper. This one connects the fake
@@ -532,6 +532,15 @@ async fn antigravity_cancels_if_an_unexpected_tool_is_reported() {
 
 #[tokio::test]
 async fn antigravity_hands_over_from_its_context_count() {
+    antigravity_handover_at(0.1, None).await;
+}
+
+#[tokio::test]
+async fn antigravity_uses_the_run_threshold() {
+    antigravity_handover_at(0.5, Some(1_000)).await;
+}
+
+async fn antigravity_handover_at(fraction: f64, run_size: Option<usize>) {
     let fake = Fake::new(json!([
         [
             {"update": {"sessionUpdate": "usage_update", "used": 100, "size": 10000}},
@@ -542,8 +551,16 @@ async fn antigravity_hands_over_from_its_context_count() {
         [complete("Done after handover")]
     ]));
     let mut task = fake.task(tools(&[]));
-    task.agent_config.handover = Some(HandoverConfig::at_context_fraction(0.1));
-    let (task, events) = Run::start(task).finish().await;
+    task.agent_config.handover = Some(HandoverConfig::at_context_fraction(fraction));
+    let id = task.id;
+    let mut runtime = AgentRuntime::new(Arc::new(LLMClient::new()));
+    if let Some(run_size) = run_size {
+        let threshold = HandoverThreshold::new(Some(8_000))
+            .with_each(move |_, task_id| (task_id == id).then_some(run_size));
+        runtime = runtime.with_handover_threshold(threshold);
+    }
+    let (task, events) = Run::with_runtime(task, runtime).finish().await;
+    assert_eq!(task.id, id);
     assert!(
         matches!(task.current_state, TaskState::Completed { summary } if summary == "Done after handover"),
         "{}",

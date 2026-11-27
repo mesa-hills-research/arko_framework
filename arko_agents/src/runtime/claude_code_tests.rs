@@ -5579,13 +5579,21 @@ async fn going_over_the_input_limit_hands_over_without_the_step() {
         [{"text": "REPORT: a is in lib.rs; b needs a narrower search."}],
         [complete("Found b")],
     ]));
-    let mut config = config(&fake, &["Grep"]);
-    config.handover = Some(HandoverConfig::at_input_tokens(100_000));
-    let task = Task::new(config, "Find a and b.".into(), fake.workspace(), None);
+    let task = Task::new(
+        config(&fake, &["Grep"]),
+        "Find a and b.".into(),
+        fake.workspace(),
+        None,
+    );
+    let id = task.id;
+    let threshold = crate::HandoverThreshold::default()
+        .with_each(move |_, task_id| (task_id == id).then_some(100_000));
     let replaced = Arc::new(Replaced(Default::default()));
-    let runtime =
-        AgentRuntime::new(Arc::new(arko_ai::LLMClient::new())).with_handover_hook(replaced.clone());
+    let runtime = AgentRuntime::new(Arc::new(arko_ai::LLMClient::new()))
+        .with_handover_hook(replaced.clone())
+        .with_handover_threshold(threshold);
     let (task, events) = start_with(task, runtime).finish().await;
+    assert_eq!(task.id, id);
     assert!(
         matches!(task.current_state, TaskState::Completed { .. }),
         "{:?}",
