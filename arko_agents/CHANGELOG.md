@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1
+
+- `HandoverThreshold::with_each` sets a threshold per run from its configuration and task ID.
+  It takes precedence over the shared and configured thresholds and still respects `with_most`.
+
 ## 0.10.0 (2026-11-25)
 
 ### Workspace paths
