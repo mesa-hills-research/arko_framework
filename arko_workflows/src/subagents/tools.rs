@@ -378,7 +378,7 @@ impl Tool for WaitForAgentsTool {
     fn definition(&self) -> ToolDefinition {
         definition(
             WAIT_FOR_AGENTS_TOOL_NAME,
-            "Waits until one of your agent runs finishes, a message reaches you (from your lead or an agent run), or a note arrives, and returns the reports and messages themselves (any that came in earlier come back at once). Use it when you can't go on without them. Call it again to keep waiting.",
+            "Waits until one of your agent runs finishes, a message reaches you (from your lead or an agent run), or other context such as a note arrives, and returns the reports and messages themselves (any that came in earlier come back at once). If nothing comes, it returns shortly before your prompt cache lapses, so call it again to keep waiting.",
             vec![
                 param(
                     "runs",
@@ -394,7 +394,7 @@ impl Tool for WaitForAgentsTool {
                 ),
                 param(
                     "timeout_seconds",
-                    "Optional: the most seconds to wait.",
+                    "Optional: a shorter limit in seconds, for when you must act sooner.",
                     ToolParameterType::Integer,
                     false,
                 ),

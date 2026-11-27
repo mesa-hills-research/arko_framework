@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### The wait tools say how long a wait lasts
+
+- `wait_for_agents` says it ends when other context, such as a note, arrives, and that with
+  nothing to report it returns shortly before the agent's prompt cache lapses, so the agent calls
+  it again. It no longer says to use it only when the agent can't go on, which led agents to end
+  their turn or poll with `sleep` while their workers ran and let the cache lapse.
+- `timeout_seconds` on `wait_for_agents` and `wait_for_message` reads as a shorter limit for when
+  the agent must act sooner. Agents had set short limits that ended most "Nothing new" waits.
+
 ## 0.11.0 (2026-11-25)
 
 ### Waits end for notes and mail

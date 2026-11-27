@@ -3209,6 +3209,52 @@ async fn message_parameters_appear_on_message_agent_definition() {
     );
 }
 
+/// The wait tools say that a wait with nothing to report ends before the
+/// prompt cache lapses, and that a time limit is only for acting sooner, so
+/// an agent waits with them instead of ending its turn or choosing a short
+/// limit that ends its wait with "Nothing new".
+#[tokio::test]
+async fn the_wait_tools_say_a_wait_ends_before_the_cache_lapses() {
+    let workspace = Workspace::new();
+    let server = serve(vec![("lead", vec![])]).await;
+    let workflow = builder(&server, &workspace, SubagentsConfig::default())
+        .build()
+        .unwrap();
+    let ctx = workflow.context();
+    let agents = WaitForAgentsTool::new(ctx.clone(), "lead".into(), Arc::new(server.client()));
+    let def = Tool::definition(&agents);
+    assert!(
+        def.description
+            .contains("returns shortly before your prompt cache lapses, so call it again"),
+        "{}",
+        def.description
+    );
+    assert!(def.description.contains("other context such as a note"));
+    assert!(
+        !def.description.contains("can't go on"),
+        "{}",
+        def.description
+    );
+    let message = crate::messaging::wait::WaitForMessageTool::new(
+        ctx.clone(),
+        "lead".into(),
+        Arc::new(server.client()),
+    );
+    for def in [def, Tool::definition(&message)] {
+        let timeout = def
+            .parameters
+            .iter()
+            .find(|p| p.name == "timeout_seconds")
+            .unwrap();
+        assert_eq!(
+            timeout.description,
+            "Optional: a shorter limit in seconds, for when you must act sooner.",
+            "{}",
+            def.name
+        );
+    }
+}
+
 /// A note posted while a subagent waits for its lead to answer `ask_user`
 /// ends the wait promptly, and the subagent reads the note in its next
 /// request without waiting for the question timeout.

@@ -275,7 +275,8 @@ impl Tool for WaitForMessageTool {
             output_based_example: None,
             parameters: vec![ToolParameterDefinition {
                 name: "timeout_seconds".to_string(),
-                description: "Optional: the most seconds to wait.".to_string(),
+                description: "Optional: a shorter limit in seconds, for when you must act sooner."
+                    .to_string(),
                 param_type: ToolParameterType::Integer,
                 required: false,
                 is_path: false,
