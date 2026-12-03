@@ -4483,10 +4483,10 @@ impl ExternalCliRun {
             self.task.id
         );
         let kind = ai::ErrorKind::from_claude_code(error, status, None, "");
+        // What failed. The retry that follows says when it goes again, on
+        // which attempt and of how many.
         self.emit(AgentEvent::ErrorEncountered {
-            error_message: format!(
-                "Claude Code's request failed ({what}). It retries (attempt {attempt}{attempts})."
-            ),
+            error_message: format!("Claude Code's request failed ({what})."),
             requires_approval_to_retry: false,
             tool_call_id: None,
             error_kind: Some(kind).filter(|kind| *kind != ai::ErrorKind::Unknown),
@@ -4497,6 +4497,7 @@ impl ExternalCliRun {
             delay_ms: field("retry_delay_ms").unwrap_or(0),
             elapsed_ms: since.elapsed().as_millis() as u64,
             rate_limit: status == Some(429) || error == Some("rate_limit"),
+            max_attempts: field("max_retries").map(|max| u32::try_from(max).unwrap_or(u32::MAX)),
         })
         .await
     }
@@ -5133,14 +5134,14 @@ impl ExternalCliRun {
         };
     }
 
-    /// Waits for the answer to the latest ask, up to [`USAGE_END_WAIT`], and
-    /// reports what it shows. A session closes right after its last turn,
-    /// so the answer to the ask as a turn ends is taken here.
-    async fn take_usage_answer(&mut self) -> Result<(), ArkoAgentsError> {
+    /// Waits for the answer to the latest ask, up to `wait`, and reports
+    /// what it shows. A session closes right after its last turn, so the
+    /// answer to the ask as a turn ends is taken here.
+    async fn take_usage_answer(&mut self, wait: Duration) -> Result<(), ArkoAgentsError> {
         let Some(reply) = self.usage_reply.take() else {
             return Ok(());
         };
-        let answer = tokio::time::timeout(USAGE_END_WAIT, reply)
+        let answer = tokio::time::timeout(wait, reply)
             .await
             .ok()
             .and_then(Result::ok);
@@ -5466,7 +5467,7 @@ impl ExternalCliRun {
             && self.plan_usage.is_some()
         {
             self.ask_usage(session).await;
-            self.take_usage_answer().await?;
+            self.take_usage_answer(USAGE_END_WAIT).await?;
         }
         // A retry series ends with its turn, also one that failed, and so
         // does a response that streamed without finishing.

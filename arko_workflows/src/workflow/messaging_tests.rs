@@ -240,6 +240,7 @@ async fn list_recipients_reports_statuses_through_a_run() {
             delay_ms: 60_000,
             elapsed_ms: 0,
             rate_limit: true,
+            max_attempts: None,
         },
     );
     let waiting = list(&workflow, "lead", &workspace).await;

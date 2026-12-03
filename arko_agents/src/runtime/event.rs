@@ -289,6 +289,10 @@ pub enum AgentEvent {
         /// saved before this field existed).
         #[serde(default)]
         rate_limit: bool,
+        /// The last attempt recovery makes, when it counts them (a wait
+        /// for a rate limit or for capacity doesn't).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_attempts: Option<u32>,
     },
     /// The model called a tool the task can't run. In native mode, this can be
     /// a tool it is not offered (see

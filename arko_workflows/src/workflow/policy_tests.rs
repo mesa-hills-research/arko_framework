@@ -725,6 +725,47 @@ async fn return_to_caller_pauses_at_recovery_and_resume_continues_or_fails() {
     }
 }
 
+/// A run paused at an error goes on with the caller's next message, in the
+/// same conversation and run, as a message to a paused subagent does. Images
+/// can't go with it.
+#[tokio::test]
+async fn a_run_paused_at_an_error_continues_with_the_next_message() {
+    let workspace = Workspace::new();
+    let server = scripted(failing_then_done(503)).await;
+    let workflow = builder(&server, &workspace, failing_once_agent())
+        .error_recovery_policy(ErrorRecoveryPolicy::ReturnToCaller)
+        .build()
+        .unwrap();
+    let error = within(workflow.run_agent("coder", "Remember the word marble."))
+        .await
+        .unwrap_err();
+    let WorkflowError::AgentPaused { task_id, .. } = error else {
+        panic!("{error:?}");
+    };
+    let paused = workflow.agent_result(task_id).unwrap();
+    assert!(matches!(
+        workflow
+            .continue_agent_with(
+                &paused,
+                "Carry on.",
+                ContinueOptions::new().images(vec![arko_ai::Image::from_bytes(
+                    b"example image",
+                    "image/png"
+                )]),
+            )
+            .await,
+        Err(WorkflowError::BuilderInvalid(_))
+    ));
+    let resumed = within(workflow.continue_agent(&paused, "Carry on."))
+        .await
+        .unwrap();
+    assert_eq!(resumed.summary, "done");
+    assert_eq!(resumed.agent_run_id, task_id);
+    let last = user_text(server.bodies().last().unwrap());
+    assert!(last.contains("Remember the word marble."), "{last}");
+    assert!(last.contains("Carry on."), "{last}");
+}
+
 /// A pause `ReturnToCaller` returns carries the error's kind, for the
 /// caller and the `OnAgentPaused` hook, and a failure the caller decides
 /// keeps it.
@@ -1456,6 +1497,48 @@ async fn automatic_recovery_waits_out_a_usage_limit() {
             resets_at_unix_ms: Some(_)
         }]
     ));
+}
+
+/// Rate limits without a delay that outlast the agent's own wait for them
+/// are no plan limit, so `Automatic` sends the request again, as after an
+/// outage, rather than returning to the caller.
+#[tokio::test]
+async fn automatic_recovery_goes_on_after_rate_limits_without_a_delay() {
+    let workspace = Workspace::new();
+    let server = scripted(|index| {
+        if index < 2 {
+            Reply::Status {
+                status: 429,
+                retry_after: None,
+                body:
+                    json!({"error": {"message": "Too many requests", "type": "rate_limit_error"}})
+                        .to_string(),
+            }
+        } else {
+            done()
+        }
+    })
+    .await;
+    let mut config = agent_config("Friendly Coder");
+    config.llm_retry_config.jitter = false;
+    config.llm_retry_config.rate_limit_retry = Some(arko_agents::LLMRateLimitRetryConfig {
+        initial_delay_ms: 20,
+        max_delay_ms: 20,
+        max_wait_ms: 20,
+    });
+    let workflow = builder(&server, &workspace, config).build().unwrap();
+    let causes = pause_causes(&workflow);
+    let result = within(workflow.run_agent("coder", "Write it."))
+        .await
+        .unwrap();
+    assert_eq!(result.summary, "done");
+    assert_eq!(server.bodies().len(), 3);
+    assert_eq!(
+        seen(&causes).await,
+        [ErrorRecoveryCause::RetriesExhausted {
+            retry_after_ms: None
+        }]
+    );
 }
 
 /// The causes of the error-recovery pauses the workflow's agents report,

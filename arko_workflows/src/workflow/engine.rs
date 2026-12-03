@@ -4359,22 +4359,21 @@ impl WorkflowEngine {
         options: super::ContinueOptions,
         ctx: &Arc<SharedContext>,
     ) -> Result<AgentResult, WorkflowError> {
-        // A completion a verifier could not review (`VerifierFailed`). The
-        // prompt is the agent's next message (a cut back replaces it).
+        // A run paused at an error the policy left to the caller (a usage
+        // limit with no known reset, a completion a verifier could not review,
+        // a monitor's pause). The prompt is the agent's next message, as a
+        // message to a paused subagent is (a cut back replaces it).
         if options.cut_back_to.is_none()
             && previous.status == AgentRunStatus::Paused
             && matches!(
-                previous.task()?.current_state,
-                TaskState::AwaitingErrorRecoveryApproval {
-                    cause: arko_agents::ErrorRecoveryCause::Middleware,
-                    ..
-                }
+                AgentPause::of(&previous.task()?.current_state),
+                Some(AgentPause::ErrorRecovery { .. })
             )
         {
             if !options.images.is_empty() || options.config.is_some() || options.workspace.is_some()
             {
                 return Err(WorkflowError::BuilderInvalid(
-                    "a run whose completion a verifier could not review continues with its message alone. Continue it without images or a new configuration, then send them".to_string(),
+                    "a run paused at an error continues with its message alone. Continue it without images or a new configuration, then send them".to_string(),
                 ));
             }
             return self
@@ -4532,7 +4531,7 @@ impl WorkflowEngine {
         };
         if !resumable {
             return Err(WorkflowError::BuilderInvalid(
-                "only a completed or user-input-suspended agent run, or one a completion verifier could not review, can be continued. Resume a paused one with resume_agent, recover an interrupted one with recover_agent".to_string(),
+                "only a completed, user-input-suspended or error-paused agent run can be continued. Resume one paused for tool approval with resume_agent, recover an interrupted one with recover_agent".to_string(),
             ));
         }
         let agent_name = &previous.agent_name;

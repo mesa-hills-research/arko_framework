@@ -6,16 +6,16 @@ E {"UsageReported":{"billing":"metered","input_cost":0.0,"input_tokens":0,"outpu
 E {"ModelCallUsageReported":{"call_id":"fixture","context_usage_percent":0.0,"input_tokens":0,"max_input_tokens":1000,"model":"test","output_tokens":0,"provider":"test"}}
 S durable=0 msgs=2 native_results=0 native_calls=0 text_results=0 running=0 injections=0 handovers=0 state="InProgress" task=6f960ba02193fbff
 E {"AssistantResponseChunk":"I will look at the files first."}
-E {"ErrorEncountered":{"error_message":"Model response not usable (attempt 1/10): Your response did not contain a tool call. Use one of your tools in the format the system prompt describes, or complete_task if the task is finished.","requires_approval_to_retry":false,"tool_call_id":null}}
-E {"RetryScheduled":{"attempt":1,"delay_ms":0,"elapsed_ms":0,"rate_limit":false}}
+E {"ErrorEncountered":{"error_message":"The response couldn't be used. Your response did not contain a tool call. Use one of your tools in the format the system prompt describes, or complete_task if the task is finished.","requires_approval_to_retry":false,"tool_call_id":null}}
+E {"RetryScheduled":{"attempt":1,"delay_ms":0,"elapsed_ms":0,"max_attempts":10,"rate_limit":false}}
 S durable=0 msgs=3 native_results=0 native_calls=0 text_results=0 running=0 injections=0 handovers=0 state="InProgress" task=34d05d6b75ba764f
 R msgs=3 model=gpt-5.6-luna request=974c47566411842c
 E {"ModelRequestStarted":{"bytes_per_token":3.0,"model":"gpt-5.6-luna","sent_at":"<time>","sizes":{"assistant_text":31,"image_tokens":0,"images":0,"system_prompt":1416,"tool_calls":0,"tool_definitions":0,"tool_results":0,"user_text":160}}}
 E {"UsageReported":{"billing":"metered","input_cost":0.0,"input_tokens":0,"output_cost":0.0,"output_tokens":0,"total_cost":0.0}}
 E {"ModelCallUsageReported":{"call_id":"fixture","context_usage_percent":0.0,"input_delta_from_previous_call":0,"input_tokens":0,"max_input_tokens":1000,"model":"test","output_tokens":0,"provider":"test"}}
 S durable=0 msgs=4 native_results=0 native_calls=0 text_results=0 running=0 injections=0 handovers=0 state="InProgress" task=be4f80ac4f1ae80d
-E {"ErrorEncountered":{"error_message":"Model response not usable (attempt 2/10): Your tool call could not be read (Batch tool calls must all be for the same tool, found mixed types.). Write it again in the format the system prompt describes.","requires_approval_to_retry":false,"tool_call_id":null}}
-E {"RetryScheduled":{"attempt":2,"delay_ms":0,"elapsed_ms":0,"rate_limit":false}}
+E {"ErrorEncountered":{"error_message":"The response couldn't be used. Your tool call could not be read (Batch tool calls must all be for the same tool, found mixed types.). Write it again in the format the system prompt describes.","requires_approval_to_retry":false,"tool_call_id":null}}
+E {"RetryScheduled":{"attempt":2,"delay_ms":0,"elapsed_ms":0,"max_attempts":10,"rate_limit":false}}
 S durable=0 msgs=5 native_results=0 native_calls=0 text_results=0 running=0 injections=0 handovers=0 state="InProgress" task=8bd143c214ec0bed
 R msgs=5 model=gpt-5.6-luna request=7cff90ef12d2d1a9
 E {"ModelRequestStarted":{"bytes_per_token":3.0,"model":"gpt-5.6-luna","sent_at":"<time>","sizes":{"assistant_text":133,"image_tokens":0,"images":0,"system_prompt":1416,"tool_calls":0,"tool_definitions":0,"tool_results":0,"user_text":320}}}

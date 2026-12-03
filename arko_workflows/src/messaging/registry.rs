@@ -859,6 +859,7 @@ mod tests {
                 delay_ms: 30_000,
                 elapsed_ms: 0,
                 rate_limit: true,
+                max_attempts: None,
             },
         );
         // The error report that accompanies the wait doesn't end it.
@@ -1107,6 +1108,7 @@ mod tests {
                 delay_ms: 60_000,
                 elapsed_ms: 0,
                 rate_limit: true,
+                max_attempts: None,
             },
         );
         assert_eq!(registry.activity(&agents), running);
@@ -1147,6 +1149,7 @@ mod tests {
                 delay_ms: 0,
                 elapsed_ms: 0,
                 rate_limit: false,
+                max_attempts: None,
             },
         );
         assert_eq!(status_of(&registry, "worker"), AgentStatus::Running);

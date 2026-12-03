@@ -103,8 +103,12 @@ pub enum ErrorRecoveryCause {
     /// tool call, or output-based tool calls it couldn't read) up to the
     /// attempt limit.
     UnusableResponses,
-    /// A plan usage limit was reached. When it resets, in Unix
-    /// milliseconds, when the provider said.
+    /// A plan usage limit the provider reported reached, or a rate limit
+    /// asking for a longer wait than
+    /// [`LLMRateLimitRetryConfig::max_wait_ms`](crate::agent_config::LLMRateLimitRetryConfig::max_wait_ms).
+    /// When it resets, in Unix milliseconds, when the provider said. Rate
+    /// limits that kept a request waiting that long without a delay end
+    /// with `RetriesExhausted` instead.
     UsageLimit { resets_at_unix_ms: Option<u64> },
     /// The model or a filter around it refused the turn, after the opt-in
     /// refusal fallback, if configured, also refused. The input is in

@@ -307,6 +307,7 @@ fn retry_events_saved_before_the_rate_limit_flag_still_load() {
             delay_ms: 1000,
             elapsed_ms: 50,
             rate_limit: false,
+            max_attempts: None,
         }
     );
 }

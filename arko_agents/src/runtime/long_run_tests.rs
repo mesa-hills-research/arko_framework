@@ -454,9 +454,11 @@ async fn a_plan_usage_threshold_pause_is_not_repeated_after_a_resume() {
 }
 
 /// Rate limits without a delay are waited out with backoff, but not forever.
-/// After `max_wait_ms` of such waits they are handled as a usage limit.
+/// After `max_wait_ms` of such waits recovery ends as for other failures that
+/// may pass, since no provider said a plan's limit was reached or when it
+/// resets.
 #[tokio::test(start_paused = true)]
-async fn rate_limits_without_a_delay_hand_over_to_the_usage_limit_policy() {
+async fn rate_limits_without_a_delay_end_recovery_after_max_wait() {
     let (mut agent, mut events, _commands) = harness();
     let started = tokio::time::Instant::now();
     for _ in 0..100 {
@@ -474,14 +476,20 @@ async fn rate_limits_without_a_delay_hand_over_to_the_usage_limit_policy() {
         waited >= Duration::from_secs(15 * 60) && waited < Duration::from_secs(17 * 60),
         "{waited:?}"
     );
-    assert!(events_of(&mut events).iter().any(|event| matches!(
-        event,
-        AgentEvent::UsageLimitReached {
-            resets_at_unix_ms: None,
-            waiting_until_unix_ms: None,
+    assert!(matches!(
+        agent.task.current_state,
+        TaskState::AwaitingErrorRecoveryApproval {
+            cause: crate::task::ErrorRecoveryCause::RetriesExhausted {
+                retry_after_ms: None
+            },
             ..
         }
-    )));
+    ));
+    assert!(
+        !events_of(&mut events)
+            .iter()
+            .any(|event| matches!(event, AgentEvent::UsageLimitReached { .. }))
+    );
 }
 
 #[tokio::test(start_paused = true)]

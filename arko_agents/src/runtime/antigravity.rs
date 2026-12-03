@@ -23,6 +23,11 @@ pub(super) enum CliError {
 
 pub(super) const UNTRUSTED_AGENT: &str = "Antigravity didn't load Arko's agent.";
 
+/// How long a reached quota with no reset in agy's message waits for the
+/// plan's usage asked for as its turn started, which `agy -p /usage` reads in
+/// about two seconds.
+const QUOTA_USAGE_WAIT: Duration = Duration::from_secs(5);
+
 pub(super) enum CliSession {
     Claude(Box<cc::ClaudeSession>),
     Antigravity(Box<AntigravityRun>),
@@ -1007,12 +1012,27 @@ impl ExternalCliRun {
                     .take()
                     .and_then(|text| agy::turn_failure(&text, &result))
                 {
-                    self.discard_unfinished_stream().await?;
+                    let quota = agy::quota_reached(&message);
+                    if quota.is_some() {
+                        // The quota can end a turn whose earlier model calls
+                        // ran, and what they said stays.
+                        self.commit_antigravity_text(turn).await?;
+                        self.streamed_bytes = (0, 0);
+                        if let Some(usage) = result.usage {
+                            turn.count_usage(usage);
+                        }
+                    } else {
+                        self.discard_unfinished_stream().await?;
+                    }
                     if let Some(usage) = turn.folded_usage.take() {
                         self.antigravity_usage(usage, &result.stop_reason, turn.context_limit)
                             .await?;
                     }
-                    return self.antigravity_failed(message).await.map(Some);
+                    return match quota {
+                        Some(quota) => self.antigravity_quota_reached(message, quota).await,
+                        None => self.antigravity_failed(message).await,
+                    }
+                    .map(Some);
                 }
                 self.agy_retried = false;
                 if let Some(saved) = &mut self.task.antigravity_session {
@@ -1057,6 +1077,15 @@ impl ExternalCliRun {
         &mut self,
         turn: &mut AntigravityTurn,
     ) -> Result<(), ArkoAgentsError> {
+        // A reached quota ends the prompt, whatever comes before its end
+        // (such as a usage update), so it stays held until then.
+        if turn
+            .warning
+            .as_deref()
+            .is_some_and(|text| agy::quota_reached(text).is_some())
+        {
+            return Ok(());
+        }
         if let Some(text) = turn.warning.take() {
             self.streamed_bytes.0 += text.len();
             turn.text.push_str(&text);
@@ -1075,6 +1104,34 @@ impl ExternalCliRun {
             self.report(false).await;
         }
         Ok(())
+    }
+
+    /// The plan's quota is reached, which no retry gets past before it
+    /// resets. The turn fails as at a plan limit Claude Code reports, with
+    /// the reset agy gives, else the one the plan's usage shows for the
+    /// model's group.
+    async fn antigravity_quota_reached(
+        &mut self,
+        reason: String,
+        quota: agy::QuotaReached,
+    ) -> Result<SessionEnd, ArkoAgentsError> {
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let resets_at = match quota.resets_in {
+            Some(wait) => Some(now.saturating_add(wait.as_secs())),
+            None => {
+                self.take_usage_answer(QUOTA_USAGE_WAIT).await?;
+                self.plan_usage
+                    .as_ref()
+                    .and_then(antigravity_quota_reset)
+                    .filter(|at| *at > now)
+            }
+        };
+        self.limit_reached = Some(resets_at);
+        let end = self.session_failed(reason).await;
+        // agy says a quota is reached only as a turn fails, so it holds for
+        // this failure alone.
+        self.limit_reached = None;
+        end
     }
 
     async fn antigravity_failed(&mut self, reason: String) -> Result<SessionEnd, ArkoAgentsError> {
@@ -1137,6 +1194,23 @@ impl ExternalCliRun {
         self.emit(AgentEvent::ModelCallUsageReported(call)).await?;
         self.monitor_cache().await
     }
+}
+
+/// When the quota of the model's usage group (`active_limit`) resets, if one
+/// of its windows is used up, in Unix seconds. With several used up, the
+/// latest of their resets.
+fn antigravity_quota_reset(usage: &ai::PlanUsage) -> Option<u64> {
+    let active = usage.active_limit.as_deref()?;
+    usage
+        .antigravity_groups
+        .iter()
+        .find(|group| group.name == active)?
+        .buckets
+        .iter()
+        .filter(|bucket| bucket.remaining_fraction <= 0.0)
+        .filter_map(|bucket| chrono::DateTime::parse_from_rfc3339(&bucket.reset_time).ok())
+        .map(|at| at.timestamp().max(0) as u64)
+        .max()
 }
 
 /// How a new session's first prompt starts, before the record.

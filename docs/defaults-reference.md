@@ -66,8 +66,14 @@ holds the system prompt, tools and Antigravity's copy of the conversation. With 
 profile root, the next run resumes a session that finished its last turn. Without a
 root, after an interrupted turn or when the saved session can't be read, the next
 run starts from Arko's conversation record. This record leaves out earlier images
-and shortens long tool outputs. Prompt cache refresh is unsupported. See
-[`AntigravitySettings`](../arko_agents/src/antigravity.rs).
+and shortens long tool outputs. Prompt cache refresh is unsupported. A turn that ends at
+a reached plan quota pauses as a plan limit, with the reset agy gives or, failing that, the one
+the plan's usage shows. See [`AntigravitySettings`](../arko_agents/src/antigravity.rs).
+
+A workflow recovers from errors on its own (`ErrorRecoveryPolicy::Automatic`). After an
+agent's own retries run out, it waits and sends the request again, and at a plan usage limit
+it waits until the reset. A usage limit with no known reset pauses the agent for the caller
+instead. See [Approvals and error recovery](reference-map.md#approvals-and-error-recovery-arko_workflows).
 
 A client signs in to one ChatGPT account unless `LLMClient::with_chatgpt_accounts`
 installs an ordered list. The list fails over only when the backend refuses an account (a usage limit, or

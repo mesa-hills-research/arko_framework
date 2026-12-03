@@ -342,17 +342,89 @@ pub struct PromptUsage {
 
 /// Whether a turn failed upstream, and why. agy reports a failure as a text
 /// chunk starting with `⚠` (such as `⚠ INVALID_ARGUMENT (code 400): ...`) and
-/// ends the turn with `end_turn` and no usage. `text` is the reply text of
-/// the turn. The session then fails the same way on every prompt, so a fresh
-/// session is needed.
+/// ends the turn with `end_turn`. `text` is the reply text of the turn. Most
+/// failures come with no usage, and the session then fails the same way on
+/// every prompt, so a fresh session is needed. A plan quota reached
+/// ([`quota_reached`]) can also end a turn whose earlier model calls ran,
+/// with their usage.
 pub fn turn_failure(text: &str, result: &PromptResult) -> Option<String> {
-    if result.usage.is_some() || result.stop_reason != "end_turn" {
+    if result.stop_reason != "end_turn" {
         return None;
     }
-    text.rsplit_once('⚠')
+    let reason = text
+        .rsplit_once('⚠')
         .map(|(_, reason)| reason.trim())
-        .filter(|reason| !reason.is_empty())
-        .map(str::to_string)
+        .filter(|reason| !reason.is_empty())?;
+    (result.usage.is_none() || quota_reached(reason).is_some()).then(|| reason.to_string())
+}
+
+/// A plan quota agy reports reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaReached {
+    /// How long until the quota resets, when agy says. At most
+    /// [`MAX_SERVER_DELAY_HINT`](crate::retry::MAX_SERVER_DELAY_HINT).
+    pub resets_in: Option<Duration>,
+}
+
+/// Whether a failed turn's `reason` ([`turn_failure`]) says the plan's quota
+/// is reached, in agy's words for it: "Individual quota reached. Please
+/// upgrade your subscription to increase your limits. Resets in 4h30m50s.".
+/// Waiting until the reset is the only way past it, so the turn isn't sent
+/// again before. Another message that names a quota, such as a short
+/// per-minute limit, is no plan quota. `reason` may also be the warning as
+/// agy sends it, with its `⚠`.
+pub fn quota_reached(reason: &str) -> Option<QuotaReached> {
+    let reason = reason.rsplit_once('⚠').map_or(reason, |(_, after)| after);
+    // (ASCII lower case keeps every byte where it was.)
+    let lower = reason.trim().to_ascii_lowercase();
+    if !lower.starts_with("individual quota reached") {
+        return None;
+    }
+    const RESETS_IN: &str = "resets in ";
+    let resets_in = lower
+        .find(RESETS_IN)
+        .and_then(|at| agy_duration(&lower[at + RESETS_IN.len()..]))
+        .map(|wait| wait.min(crate::retry::MAX_SERVER_DELAY_HINT));
+    Some(QuotaReached { resets_in })
+}
+
+/// The time at the start of `text` as agy writes it, such as `4h30m50s`,
+/// `117h23m2s` or `45m`. Every number needs its unit, and the time ends at
+/// the end of `text` or at a character that is neither a letter nor a digit,
+/// with no more numbers after it ("1s 35m"). Anything else isn't read, rather
+/// than read in part.
+fn agy_duration(text: &str) -> Option<Duration> {
+    let mut seconds: u64 = 0;
+    let mut number: Option<u64> = None;
+    let mut parts = 0;
+    for (at, c) in text.char_indices() {
+        if let Some(digit) = c.to_digit(10) {
+            number = Some(
+                number
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(u64::from(digit)),
+            );
+            continue;
+        }
+        let unit = match c {
+            'd' => 24 * 60 * 60,
+            'h' => 60 * 60,
+            'm' => 60,
+            's' => 1,
+            c if c.is_alphanumeric() => return None,
+            _ => {
+                let rest = text[at..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                if rest.starts_with(|c: char| c.is_ascii_digit()) {
+                    return None;
+                }
+                break;
+            }
+        };
+        seconds = seconds.saturating_add(number.take()?.saturating_mul(unit));
+        parts += 1;
+    }
+    (parts > 0 && number.is_none()).then(|| Duration::from_secs(seconds))
 }
 
 /// Whether agy's log says it couldn't load `agent` and ran its default agent
@@ -1677,6 +1749,83 @@ for line in sys.stdin:
             Some("failed to construct executor: unknown component")
         );
         assert_eq!(turn_failure("", &failed), None);
+        // A model's own text that starts with the sign is its reply.
+        assert_eq!(
+            turn_failure("⚠ The example file may be stale.", &done),
+            None
+        );
+    }
+
+    /// agy's message for a reached plan quota, as it ends a turn, with or
+    /// without the usage of the turn's earlier model calls. The reset it
+    /// gives is read, and one too far off is capped.
+    #[test]
+    fn a_reached_quota_ends_the_turn_and_says_when_it_resets() {
+        const QUOTA: &str = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h30m50s.";
+        let text = format!("\n⚠ {QUOTA}\n");
+        let without = PromptResult::parse(&json!({"stopReason": "end_turn"}));
+        let with = PromptResult::parse(&json!({
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 3697, "outputTokens": 165, "totalTokens": 3862},
+        }));
+        for result in [&without, &with] {
+            assert_eq!(turn_failure(&text, result).as_deref(), Some(QUOTA));
+        }
+        assert_eq!(
+            quota_reached(QUOTA),
+            Some(QuotaReached {
+                resets_in: Some(Duration::from_secs(4 * 3600 + 30 * 60 + 50))
+            })
+        );
+        assert_eq!(quota_reached(&text), quota_reached(QUOTA));
+        let resets_in = |reason: &str| quota_reached(reason).unwrap().resets_in;
+        assert_eq!(
+            resets_in("Individual quota reached. Resets in 117h23m2s."),
+            Some(Duration::from_secs(117 * 3600 + 23 * 60 + 2))
+        );
+        assert_eq!(
+            resets_in("Individual quota reached. Resets in 45m."),
+            Some(Duration::from_secs(45 * 60))
+        );
+        assert_eq!(
+            resets_in("Individual quota reached. Resets in 900d."),
+            Some(crate::retry::MAX_SERVER_DELAY_HINT)
+        );
+        assert_eq!(resets_in("Individual quota reached."), None);
+        // A time not read whole isn't read in part.
+        for unread in [
+            "soon",
+            "1s35.",
+            "45",
+            "45 minutes",
+            "45mins",
+            "500ms",
+            "h4.",
+            "1s 35m.",
+            "1h, 20m",
+        ] {
+            assert_eq!(
+                resets_in(&format!("Individual quota reached. Resets in {unread}")),
+                None,
+                "{unread}"
+            );
+        }
+        // Other failures are no quota, a short limit that names one included.
+        assert_eq!(quota_reached("UNAVAILABLE (code 503): Try again"), None);
+        assert_eq!(
+            quota_reached(
+                "RESOURCE_EXHAUSTED (code 429): Per-minute quota reached. Retry in 2 seconds."
+            ),
+            None
+        );
+        assert_eq!(
+            quota_reached("Too many requests. Retry in 2 seconds."),
+            None
+        );
+        assert_eq!(
+            turn_failure("\n⚠ UNAVAILABLE (code 503): Try again\n", &with),
+            None
+        );
     }
 
     #[tokio::test]

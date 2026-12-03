@@ -1454,16 +1454,20 @@ async fn a_reply_streams_as_it_comes_and_retries_are_reported() {
                 attempt,
                 delay_ms,
                 rate_limit,
+                max_attempts,
                 ..
-            } => Some((*attempt, *delay_ms, *rate_limit)),
+            } => Some((*attempt, *delay_ms, *rate_limit, *max_attempts)),
             _ => None,
         })
         .collect();
-    assert_eq!(retries, [(1, 1500, false), (2, 3000, true)]);
+    assert_eq!(
+        retries,
+        [(1, 1500, false, Some(10)), (2, 3000, true, Some(10))]
+    );
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::ErrorEncountered { error_message, requires_approval_to_retry: false, .. }
-            if error_message.contains("overloaded, status 529") && error_message.contains("attempt 1 of 10")
+            if error_message == "Claude Code's request failed (overloaded, status 529)."
     )));
 }
 

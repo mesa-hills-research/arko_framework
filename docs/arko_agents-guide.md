@@ -1139,7 +1139,7 @@ unclassified ones, and in a task saved by an older version, and left out when `N
 | `MessageToUser` | The agent sent the user a message and carries on, from a `message_user` call (`tool_call_id` names it) or, with `text_reply_as_message`, a reply in plain text (`tool_call_id` is `None`, and the text has already streamed as `AssistantResponseChunk`). See [Tools](#tools). |
 | `ToolResultShortened` | A result was shortened before it went into the conversation (`reason` names the overflow guard, a cap, or overflow recovery). See [Tool result size](#tool-result-size). |
 | `ToolResult`, `ToolResultIntercepted`, `ToolRejected`, `UnavailableToolAttempted` | Tool outcomes. `ToolRejected` also reports calls that didn't run (timed out waiting for approval, withdrawn by Claude Code, left waiting when a Claude Code session ended, stopped, held, not reached, announced in an output-based turn that can't run them, or a `complete_task` refused after an earlier call of its turn was rejected or failed). |
-| `ErrorEncountered`, `RetryScheduled`, `UsageLimitReached` | Errors and recovery. `requires_approval_to_retry` marks a pause. `error_kind` is a failed model request's `arko_ai::ErrorKind`, when classified. `RetryScheduled` carries the attempt, delay, and elapsed milliseconds, and `rate_limit` when the retry waits out a provider rate limit. |
+| `ErrorEncountered`, `RetryScheduled`, `UsageLimitReached` | Errors and recovery. `requires_approval_to_retry` marks a pause. `error_kind` is a failed model request's `arko_ai::ErrorKind`, when classified. `RetryScheduled` carries the attempt, delay, and elapsed milliseconds, `rate_limit` when the retry waits out a provider rate limit, and `max_attempts`, the last attempt, when recovery counts them. The `ErrorEncountered` before it says what failed ("The request failed. …", "Rate limited. …", "The provider is over capacity. …", "The response couldn't be used. …"), and the pause after the last attempt starts "Gave up after 10 attempts." |
 | `ServiceWarning { text }` | A Claude Code agent's own message about a failed model request, such as "API Error: Connection lost mid-response." A host shows `text` as a warning line, apart from the reply. The conversation doesn't keep it. Claude Code ends the turn with an error that carries the same text, so an `ErrorEncountered` and a retry or pause follow. A host shows one line for the failure and shows those as a state, without repeating a message that holds the text of a `ServiceWarning` of the same turn. |
 | `OutputTokenLimitReached` | A response ended at its output-token limit, so its text may be cut short and a call still being written was dropped. The response is handled as usual. A host can tell the user, who can ask the agent to continue. |
 | `RefusalReceived`, `RefusedInput`, `RefusalFallback` | Refusals. |
@@ -1503,8 +1503,9 @@ signals) are retried after the provider's delay plus jitter, or with backoff fro
 retries resend the request unchanged, add nothing to the conversation, and neither use nor
 reset the attempt limit and elapsed budget. The budget's clock stops while they wait. Rate
 limits are waited out for at most `max_wait_ms` (15 minutes) in total per recovery
-episode. After that, or when a rate limit asks for a longer wait, the error is handled as
-a plan usage limit. A capacity error asking for a longer wait gets ordinary recovery.
+episode. After that, recovery ends with `RetriesExhausted`. A rate limit that asks for a
+longer wait is handled as a plan usage limit with that reset. A capacity error asking for
+a longer wait gets ordinary recovery.
 `LLMRateLimitRetryConfig` sets the backoff (`initial_delay_ms`, `max_delay_ms`) and
 `max_wait_ms`. `rate_limit_retry: None` (JSON `null`) gives both kinds of error ordinary
 recovery.
@@ -1673,7 +1674,8 @@ from the model's provider. The reply and the model's thinking stream as Claude C
 them (`AssistantResponseChunk` and `ReasoningChunk` from its partial messages, a few tokens at
 a time, while a subagent's stay its own), and Claude Code's retries of a failed request are
 reported as the runtime reports its own, with `ErrorEncountered` needing no decision, then
-`RetryScheduled` with the attempt, Claude Code's delay and whether it waits out a rate limit.
+`RetryScheduled` with the attempt, Claude Code's delay, whether it waits out a rate limit and
+Claude Code's most retries.
 
 ```rust
 use arko_agents::{ClaudeCodeSettings, ClaudeCodeTools};

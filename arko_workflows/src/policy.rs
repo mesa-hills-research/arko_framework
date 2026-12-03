@@ -127,9 +127,10 @@ pub enum ErrorRecoveryPolicy {
     ///   15 minutes while pauses repeat without a model response in between,
     ///   and is at least the delay the provider asked for.
     /// - For a plan usage limit, the driver waits until it resets (plus 5
-    ///   seconds, when the limit is reported again right after, at least the
-    ///   growing wait above), or, when the provider didn't say when, for the
-    ///   growing wait, and sends the request again unchanged.
+    ///   seconds, and when the limit is reported again right after, at least
+    ///   the growing wait above) and sends the request again unchanged. When
+    ///   the provider didn't say when it resets, the agent pauses for the
+    ///   caller, since a resend would only hit the limit again.
     ///
     /// Each wait gets up to 30 seconds (at most a quarter of it) added at
     /// random, so agents sharing a plan don't all resend at once.
@@ -418,9 +419,11 @@ impl ErrorRecoveryPolicy {
                 Duration::from_millis(resets_at.saturating_sub(now_unix_ms))
                     .saturating_add(waits.reset_margin),
             ),
+            // With no reset to wait for, a resend would only hit the limit
+            // again, so the caller decides when to go on.
             ErrorRecoveryCause::UsageLimit {
                 resets_at_unix_ms: None,
-            } => waits.backoff(repeat),
+            } => return RecoveryAction::ReturnToCaller,
             ErrorRecoveryCause::ToolError => Duration::ZERO,
             ErrorRecoveryCause::NonRetryable => {
                 return RecoveryAction::Fail(format!(
@@ -571,6 +574,7 @@ mod tests {
             ),
             RecoveryAction::ContinueAfter(Duration::from_secs(5))
         );
+        // With no reset to wait for, the caller decides.
         assert_eq!(
             action(
                 &automatic,
@@ -579,7 +583,7 @@ mod tests {
                 },
                 0
             ),
-            RecoveryAction::ContinueAfter(Duration::from_secs(30))
+            RecoveryAction::ReturnToCaller
         );
         assert_eq!(
             action(&automatic, ErrorRecoveryCause::ToolError, 0),
@@ -620,10 +624,14 @@ mod tests {
             ),
             RecoveryAction::Fail(_)
         ));
-        assert_eq!(
-            action(&limited, ErrorRecoveryCause::Monitor, 0),
-            RecoveryAction::ReturnToCaller
-        );
+        for cause in [
+            ErrorRecoveryCause::Monitor,
+            ErrorRecoveryCause::UsageLimit {
+                resets_at_unix_ms: None,
+            },
+        ] {
+            assert_eq!(action(&limited, cause, 0), RecoveryAction::ReturnToCaller);
+        }
 
         for cause in [
             exhausted(None),

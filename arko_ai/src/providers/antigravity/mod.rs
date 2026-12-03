@@ -13,9 +13,9 @@ mod usage;
 pub use acp::{
     ARKO_TOOL_PREFIX, AcpClient, AcpError, AcpEvent, AcpOptions, ArkoToolsOnly, ClientInfo,
     ConfigOption, ConfigValue, MAX_FRAME, NO_AUTO_UPDATE, NewSession, PermissionDecision,
-    PermissionOption, PermissionPolicy, PermissionRequest, PromptResult, PromptUsage, RpcError,
-    SessionUpdate, ToolCall, WIRE_LOG, agent_fell_back, config_values, image_block,
-    log_shows_fallback, text_block, turn_failure,
+    PermissionOption, PermissionPolicy, PermissionRequest, PromptResult, PromptUsage, QuotaReached,
+    RpcError, SessionUpdate, ToolCall, WIRE_LOG, agent_fell_back, config_values, image_block,
+    log_shows_fallback, quota_reached, text_block, turn_failure,
 };
 pub use locate::{check_sign_in, cli_version, find_agy, version_at_least};
 pub use profile::{

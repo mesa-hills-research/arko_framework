@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Antigravity
+
+- `antigravity::quota_reached` reads agy's message for a reached plan quota ("Individual quota
+  reached. … Resets in 4h30m50s.") and the time until the reset, as `QuotaReached`.
+  `turn_failure` gives that message as the turn's failure also when the turn's earlier model calls
+  reported usage, where before it took the message for the reply.
+
 ## 0.4.0 (2026-11-25)
 
 ### Models

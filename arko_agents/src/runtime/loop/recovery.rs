@@ -62,35 +62,29 @@ fn recovery_max_attempts(policy: LLMErrorPolicy, model_output: bool) -> u32 {
     }
 }
 
-/// What a failed request's recovery reports, namely the error, the attempt,
-/// and how it waits.
+/// What a failed request's recovery reports as it retries, namely what
+/// failed and the error. The retry that follows says on which attempt.
 fn recovery_message(
     wait: &RecoveryWait,
-    attempt: u32,
-    max_attempts: u32,
     error: &ai::Error,
     note: &Option<String>,
     fallback: bool,
 ) -> String {
-    let message = match wait {
-        RecoveryWait::Capacity(_) => format!(
-            "LLM capacity error (attempt {attempt}, waiting until service recovers). {error}"
-        ),
-        RecoveryWait::RateLimit(_) => {
-            let kind = if error.is_capacity_error() {
-                "capacity error"
-            } else {
-                "rate limit"
-            };
-            format!("LLM {kind} (attempt {attempt}, retrying when the provider allows). {error}")
+    let message = match (wait, note) {
+        (RecoveryWait::Capacity(_), _) => format!("The provider is over capacity. {error}"),
+        (RecoveryWait::RateLimit(_), _) if error.is_capacity_error() => {
+            format!("The provider is over capacity. {error}")
         }
-        RecoveryWait::Ordinary | RecoveryWait::UsageLimit => match note {
-            Some(note) => {
-                format!("Model response not usable (attempt {attempt}/{max_attempts}): {note}")
-            }
-            None => format!("LLM error (attempt {attempt}/{max_attempts}): {error}"),
-        },
+        (RecoveryWait::RateLimit(_), _) => format!("Rate limited. {error}"),
+        (_, Some(note)) => format!("The response couldn't be used. {note}"),
+        (_, None) => format!("The request failed. {error}"),
     };
+    with_fallback(message, fallback)
+}
+
+/// `message` about a request, said of the refusal fallback's when it was
+/// that model's.
+fn with_fallback(message: String, fallback: bool) -> String {
     if fallback {
         format!(
             "The refusal fallback model's request failed. It still has the refused input to answer. {message}"
@@ -109,10 +103,11 @@ fn recovery_stop(
     attempt: u32,
     max_attempts: u32,
     model_output: bool,
-) -> Option<(&'static str, ErrorRecoveryCause)> {
+) -> Option<(String, ErrorRecoveryCause)> {
     if !error.is_retryable() {
         Some((
-            "Failure requires a request, credential, or configuration change",
+            "Retrying won't fix this. The request, a credential or the configuration must change"
+                .to_string(),
             if matches!(error, ai::Error::Refusal(_)) {
                 ErrorRecoveryCause::Refusal
             } else {
@@ -121,7 +116,7 @@ fn recovery_stop(
         ))
     } else if !indefinite && attempt >= max_attempts {
         Some((
-            "Retry attempt limit exhausted",
+            format!("Gave up after {attempt} attempts"),
             if model_output {
                 ErrorRecoveryCause::UnusableResponses
             } else {
@@ -484,12 +479,14 @@ impl AgentLoop {
         }
         let elapsed = started.elapsed();
         let max_attempts = recovery_max_attempts(policy, model_output);
-        let message = recovery_message(&wait, attempt, max_attempts, &error, &note, fallback);
+        let message = recovery_message(&wait, &error, &note, fallback);
         let stop = recovery_stop(&error, indefinite, attempt, max_attempts, model_output);
         if let Some((reason, cause)) = stop {
+            // What failed follows why recovery stops, without the attempt.
+            let failure = note.clone().unwrap_or_else(|| error.to_string());
             return self
                 .finish_llm_recovery(
-                    format!("{reason}. {message}"),
+                    format!("{reason}. {}", with_fallback(failure, fallback)),
                     tool_call_id,
                     cause,
                     error_kind,
@@ -538,6 +535,8 @@ impl AgentLoop {
             delay_ms: delay.as_millis() as u64,
             elapsed_ms: elapsed.as_millis() as u64,
             rate_limit: error.is_rate_limit(),
+            // Waits that don't count attempts have no last one.
+            max_attempts: (!indefinite && max_attempts != u32::MAX).then_some(max_attempts),
         })
         .await?;
         if let Some(note) = &note {
@@ -579,6 +578,22 @@ impl AgentLoop {
                 .map(|at| (delay, at))
         });
         let Some((delay, retry_at)) = retry_at else {
+            // Rate limits that went on this long without a delay are no plan
+            // limit the provider reported, and with no reset to wait for,
+            // recovery ends as after other failures that may pass.
+            if reset_in.is_none() && !error.is_usage_limit() {
+                let error_kind = Some(error.kind()).filter(|kind| *kind != ai::ErrorKind::Unknown);
+                return self
+                    .finish_llm_recovery(
+                        format!("Rate limits kept the request waiting past its budget. {error}"),
+                        tool_call_id,
+                        ErrorRecoveryCause::RetriesExhausted {
+                            retry_after_ms: None,
+                        },
+                        error_kind,
+                    )
+                    .await;
+            }
             self.emit_event(AgentEvent::UsageLimitReached {
                 resets_at_unix_ms,
                 waiting_until_unix_ms: None,
