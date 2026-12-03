@@ -1503,8 +1503,9 @@ signals) are retried after the provider's delay plus jitter, or with backoff fro
 retries resend the request unchanged, add nothing to the conversation, and neither use nor
 reset the attempt limit and elapsed budget. The budget's clock stops while they wait. Rate
 limits are waited out for at most `max_wait_ms` (15 minutes) in total per recovery
-episode. After that, or when a rate limit asks for a longer wait, the error is handled as
-a plan usage limit. A capacity error asking for a longer wait gets ordinary recovery.
+episode. After that, recovery ends with `RetriesExhausted`. A rate limit that asks for a
+longer wait is handled as a plan usage limit with that reset. A capacity error asking for
+a longer wait gets ordinary recovery.
 `LLMRateLimitRetryConfig` sets the backoff (`initial_delay_ms`, `max_delay_ms`) and
 `max_wait_ms`. `rate_limit_retry: None` (JSON `null`) gives both kinds of error ordinary
 recovery.

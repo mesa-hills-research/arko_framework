@@ -1458,6 +1458,48 @@ async fn automatic_recovery_waits_out_a_usage_limit() {
     ));
 }
 
+/// Rate limits without a delay that outlast the agent's own wait for them
+/// are no plan limit, so `Automatic` sends the request again, as after an
+/// outage, rather than returning to the caller.
+#[tokio::test]
+async fn automatic_recovery_goes_on_after_rate_limits_without_a_delay() {
+    let workspace = Workspace::new();
+    let server = scripted(|index| {
+        if index < 2 {
+            Reply::Status {
+                status: 429,
+                retry_after: None,
+                body:
+                    json!({"error": {"message": "Too many requests", "type": "rate_limit_error"}})
+                        .to_string(),
+            }
+        } else {
+            done()
+        }
+    })
+    .await;
+    let mut config = agent_config("Friendly Coder");
+    config.llm_retry_config.jitter = false;
+    config.llm_retry_config.rate_limit_retry = Some(arko_agents::LLMRateLimitRetryConfig {
+        initial_delay_ms: 20,
+        max_delay_ms: 20,
+        max_wait_ms: 20,
+    });
+    let workflow = builder(&server, &workspace, config).build().unwrap();
+    let causes = pause_causes(&workflow);
+    let result = within(workflow.run_agent("coder", "Write it."))
+        .await
+        .unwrap();
+    assert_eq!(result.summary, "done");
+    assert_eq!(server.bodies().len(), 3);
+    assert_eq!(
+        seen(&causes).await,
+        [ErrorRecoveryCause::RetriesExhausted {
+            retry_after_ms: None
+        }]
+    );
+}
+
 /// The causes of the error-recovery pauses the workflow's agents report,
 /// as they are broadcast.
 fn pause_causes(workflow: &Workflow) -> Arc<parking_lot::Mutex<Vec<ErrorRecoveryCause>>> {

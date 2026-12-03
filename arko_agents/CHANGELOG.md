@@ -2,6 +2,11 @@
 
 ## 0.10.1
 
+- Rate limits without a delay that go on past `LLMRateLimitRetryConfig::max_wait_ms` end recovery
+  with `ErrorRecoveryCause::RetriesExhausted`, so a workflow's automatic recovery goes on as after
+  an outage. They were handled as a plan usage limit with no reset, which a workflow now returns
+  to its caller. `UsageLimit` is for a limit a provider reported, or a rate limit asking for a
+  longer wait, with its reset.
 - An Antigravity turn that ends at a reached plan quota pauses as a plan limit Claude Code reports
   does, with `AgentEvent::UsageLimitReached` and `ErrorRecoveryCause::UsageLimit`, and the reset agy
   gives or, failing that, the one the plan's usage shows for the model's group. It was retried in a

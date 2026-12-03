@@ -1133,8 +1133,10 @@ pub struct LLMRateLimitRetryConfig {
     pub max_delay_ms: u64,
     /// The longest provider delay followed as a short rate limit. A rate
     /// limit asking for a longer wait is handled as a usage limit
-    /// ([`LLMRetryConfig::usage_limit_policy`]). A capacity error asking for
-    /// one gets ordinary bounded recovery.
+    /// ([`LLMRetryConfig::usage_limit_policy`]). Rate limits without a
+    /// delay are waited out for this long in one episode, and then recovery
+    /// ends with `ErrorRecoveryCause::RetriesExhausted`. A capacity error
+    /// asking for a longer wait gets ordinary bounded recovery.
     pub max_wait_ms: u64,
 }
 

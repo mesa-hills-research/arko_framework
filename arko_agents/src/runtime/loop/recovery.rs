@@ -579,6 +579,22 @@ impl AgentLoop {
                 .map(|at| (delay, at))
         });
         let Some((delay, retry_at)) = retry_at else {
+            // Rate limits that went on this long without a delay are no plan
+            // limit the provider reported, and with no reset to wait for,
+            // recovery ends as after other failures that may pass.
+            if reset_in.is_none() && !error.is_usage_limit() {
+                let error_kind = Some(error.kind()).filter(|kind| *kind != ai::ErrorKind::Unknown);
+                return self
+                    .finish_llm_recovery(
+                        format!("Rate limits kept the request waiting past its budget. {error}"),
+                        tool_call_id,
+                        ErrorRecoveryCause::RetriesExhausted {
+                            retry_after_ms: None,
+                        },
+                        error_kind,
+                    )
+                    .await;
+            }
             self.emit_event(AgentEvent::UsageLimitReached {
                 resets_at_unix_ms,
                 waiting_until_unix_ms: None,
