@@ -2041,6 +2041,49 @@ fn mktemp_templates_name_their_path() {
     );
 }
 
+/// Only `mktemp` alone, with plain words, names its path. Another command
+/// in the substitution, a template that climbs out of the temporary
+/// directory, or a template after `--` that looks like an option, doesn't
+/// make a temporary path.
+#[test]
+fn mktemp_with_more_than_plain_words_is_only_known_when_it_runs() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (
+                Outside,
+                "d=$(mktemp -d >/dev/null; echo /home/ada; true /tmp/safe.XXXX) && rm -rf \"$d\"",
+            ),
+            (
+                Outside,
+                "d=$(mktemp -d /home/ada/.ssh/a.XXXX && true /tmp/safe.XXXX) && rm -rf \"$d\"",
+            ),
+            (
+                Outside,
+                "d=$(mktemp -d --tmpdir ../etc/x.XXXX) && rm -rf \"$d\"",
+            ),
+            (
+                Outside,
+                "d=$(mktemp -d --tmpdir ../home/ada/.ssh/x.XXXX) && rm -rf \"$d\"",
+            ),
+            (Outside, "d=$(mktemp -d -- -t.XXXX) && rm -rf \"$d\""),
+            (Outside, "d=$(mktemp -d a.XXXX b.XXXX) && rm -rf \"$d\""),
+            (Allowed, "d=$(mktemp -d --tmpdir run.XXXX) && rm -rf \"$d\""),
+        ],
+    );
+    expect_ruled(
+        &[CommandRule::deny("git push")],
+        &linux(),
+        ShellDialect::Posix,
+        &[
+            (false, "echo $(mktemp -d; git push)"),
+            (false, "echo $(mktemp -d $(git push))"),
+            (true, "echo $(mktemp -d)"),
+        ],
+    );
+}
+
 /// A path whose start is only known when the command runs is checked from
 /// the root too, as that start may be empty or `/`. A pattern after it is
 /// a parent of the home directory only when it could name the directory
