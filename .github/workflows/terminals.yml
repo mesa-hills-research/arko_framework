@@ -36,16 +36,17 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
-      # Keeps aws-lc and OpenSSL out of the dependency graph. --all-features
-      # also resolves optional dependencies (e.g. arko_workflows' pyo3 bindings).
       - name: Check formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
-      - name: Reject aws-lc and OpenSSL builds
+      # Keeps OpenSSL out of the dependency graph. TLS is rustls with aws-lc-rs.
+      # --all-features also resolves optional dependencies (e.g. arko_workflows'
+      # pyo3 bindings).
+      - name: Reject OpenSSL builds
         if: runner.os == 'Linux'
         run: |
           cargo metadata --locked --all-features --format-version 1 > "$RUNNER_TEMP/metadata.json"
-          banned=$(jq -r '.packages[].name' "$RUNNER_TEMP/metadata.json" | grep -xE 'aws-lc-sys|aws-lc-rs|openssl-sys' || true)
+          banned=$(jq -r '.packages[].name' "$RUNNER_TEMP/metadata.json" | grep -xE 'openssl-sys' || true)
           if [ -n "$banned" ]; then
             echo "::error::Unexpected native dependency: $banned"
             exit 1
