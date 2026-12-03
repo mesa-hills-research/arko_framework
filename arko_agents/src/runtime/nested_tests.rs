@@ -36,6 +36,8 @@ enum Ends {
     Fails,
     Refuses,
     Waits(Duration),
+    /// Returns once its stop fires, with why.
+    UntilStopped,
 }
 
 /// A tool with a path parameter that logs its calls.
@@ -96,6 +98,13 @@ impl Tool for Target {
             Ends::Waits(time) => {
                 tokio::time::sleep(*time).await;
                 Ok("waited".into())
+            }
+            Ends::UntilStopped => {
+                context.stop.stopping().await;
+                Ok(format!(
+                    "stopped: {}",
+                    context.stop.reason().unwrap_or_default()
+                ))
             }
         };
         running.2 = false;
@@ -882,6 +891,31 @@ async fn a_stop_drops_a_nested_call_that_runs() {
         }
     )));
     std::fs::remove_dir_all(workspace).unwrap();
+}
+
+/// A caller's own stop reaches a call it made that runs, so its tool can end
+/// work it does on a thread of its own. The calls share their records with
+/// those they came from.
+#[tokio::test]
+async fn a_callers_own_stop_reaches_a_call_that_runs() {
+    let log = Arc::new(Log::default());
+    let (events, _received) = mpsc::channel(100);
+    let calls = nested_calls(registry(&log, &[("a", Ends::UntilStopped)]), events);
+    let source = crate::stop::StopSource::new();
+    let run = tokio::spawn({
+        let calls = calls.with_stop(&source.signal());
+        async move { calls.call("a", HashMap::new()).await }
+    });
+    while !log.entries().contains(&"start a".to_string()) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!run.is_finished());
+    source.stop("The run ended.");
+    let outcome = timeout(Duration::from_secs(5), run).await.unwrap().unwrap();
+    assert_eq!(describe(&outcome), "finished: stopped: The run ended.");
+    assert_eq!(log.entries(), ["start a", "end a"]);
+    assert_eq!(calls.records().len(), 1);
 }
 
 /// A context made outside a runtime has no gate.
