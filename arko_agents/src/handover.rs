@@ -751,7 +751,8 @@ pub trait HandoverHook: Send + Sync {
     }
 
     /// Puts questions asked from inside a call to whoever answers the task's
-    /// questions, once the runtime numbered and recorded them. With
+    /// questions, once the runtime numbered and recorded them. The host
+    /// takes them when the future is first polled, before it waits. With
     /// `request.wait` it resolves with the answer itself, which the call
     /// returns, so the host delivers that answer no other way. Without, the
     /// host takes them as it takes `ask_user` with `wait: false`, and it

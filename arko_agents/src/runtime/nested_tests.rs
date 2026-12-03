@@ -1586,3 +1586,64 @@ async fn without_a_host_that_answers_a_nested_ask_is_refused() {
     );
     assert_eq!(task.questions.asked, 0);
 }
+
+/// A tool that starts a nested ask and drops it before the task's loop
+/// takes it, as a stop does.
+#[derive(Debug)]
+struct DropsItsAsk;
+
+#[async_trait]
+impl Tool for DropsItsAsk {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "caller".into(),
+            ..Caller {
+                log: Arc::default(),
+            }
+            .definition()
+        }
+    }
+
+    async fn execute(
+        &self,
+        context: &TaskContext<'_>,
+        _: HashMap<String, Value>,
+    ) -> Result<String, ToolError> {
+        let nested = context.nested.as_ref().unwrap();
+        let params = HashMap::from([(
+            "questions".to_string(),
+            serde_json::json!([{"question": "Which one?"}]),
+        )]);
+        let mut asking = Box::pin(nested.call("ask_user", params));
+        assert!(futures::poll!(asking.as_mut()).is_pending());
+        drop(asking);
+        Ok("Dropped before it asked.".into())
+    }
+}
+
+/// A nested ask stopped before the task's loop took it asks nothing: the
+/// task records no question, and the host hears of none.
+#[tokio::test]
+async fn a_nested_ask_stopped_before_it_was_taken_asks_nothing() {
+    let workspace = workspace();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DropsItsAsk));
+    registry.register(Arc::new(crate::tool::builtins::AskUserTool));
+    let (mut agent, _events, _commands) = agent(asking_config(), registry, &workspace);
+    let hook = Answers::with(Ok("An answer."));
+    agent.handover_hook = Some(hook.clone());
+    agent
+        .scripted_responses
+        .get_mut()
+        .unwrap()
+        .extend([turn(vec![caller_call(serde_json::json!([]))]), complete()]);
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(workspace).unwrap();
+    assert_eq!(outer_result(&task), "Dropped before it asked.");
+    assert!(hook.asked.lock().unwrap().is_empty());
+    assert!(hook.recorded.lock().unwrap().is_empty());
+    assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
+}

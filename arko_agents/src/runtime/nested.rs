@@ -81,7 +81,13 @@ pub(super) enum QuestionRequest {
         why: Option<String>,
         reply: oneshot::Sender<String>,
     },
+    /// The call that asked `ids` was stopped after they were recorded and
+    /// before the host took them, so no one will see them. They are closed.
+    Withdraw { ids: Vec<String> },
 }
+
+/// Why questions the host never took were closed.
+const WITHDRAWN: &str = "The call that asked them was stopped before they were asked.";
 
 /// A nested `ask_user`'s questions as the loop numbered them, whether the
 /// agent waits for the answer, and the call's result when it doesn't.
@@ -106,12 +112,12 @@ pub(super) fn take_question(
             wait,
             reply,
         } => {
-            let last = crate::handover::last_question_number(
-                hook,
-                task,
-                questions.len() as u32,
-                taken,
-            );
+            // A call stopped before the loop took its request asked nothing.
+            if reply.is_closed() {
+                return None;
+            }
+            let last =
+                crate::handover::last_question_number(hook, task, questions.len() as u32, taken);
             let (asked, wait, result) = crate::questions::plan_ask(
                 last,
                 questions,
@@ -120,14 +126,20 @@ pub(super) fn take_question(
             );
             // Open, though not waited for by the task, which goes on.
             task.questions.record(&asked, false);
+            let planned = PlannedAsk {
+                asked: asked.clone(),
+                wait,
+                result,
+            };
+            if reply.send(planned).is_err() {
+                // The call stopped meanwhile.
+                let ids: Vec<&str> = asked.iter().map(|question| question.id.as_str()).collect();
+                task.questions.settle(&ids);
+                return None;
+            }
             if let Some(hook) = hook {
                 hook.questions_asked(task, &asked, wait);
             }
-            let _ = reply.send(PlannedAsk {
-                asked,
-                wait,
-                result,
-            });
             None
         }
         QuestionRequest::Answered { ids } => {
@@ -142,9 +154,34 @@ pub(super) fn take_question(
             None
         }
         QuestionRequest::Close { ids, why, reply } => {
+            if reply.is_closed() {
+                return None;
+            }
             let (ids, result) = crate::questions::take_close(&mut task.questions, ids);
             let _ = reply.send(result);
             (!ids.is_empty()).then_some(AgentEvent::QuestionsClosed { ids, why })
+        }
+        QuestionRequest::Withdraw { ids } => {
+            let (ids, _) = crate::questions::take_close(&mut task.questions, ids);
+            (!ids.is_empty()).then(|| AgentEvent::QuestionsClosed {
+                ids,
+                why: Some(WITHDRAWN.into()),
+            })
+        }
+    }
+}
+
+/// Withdraws a nested ask's questions if its call is dropped after the loop
+/// recorded them and before the host took them.
+struct Unpublished<'a> {
+    requests: &'a mpsc::UnboundedSender<QuestionRequest>,
+    ids: Option<Vec<String>>,
+}
+
+impl Drop for Unpublished<'_> {
+    fn drop(&mut self) {
+        if let Some(ids) = self.ids.take() {
+            let _ = self.requests.send(QuestionRequest::Withdraw { ids });
         }
     }
 }
@@ -455,11 +492,16 @@ impl NestedCalls {
         else {
             return lost();
         };
+        let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
+        // Until the host has taken them, a stop withdraws them.
+        let mut unpublished = Unpublished {
+            requests: &desk.requests,
+            ids: Some(ids.clone()),
+        };
         let Some(hook) = &desk.hook else {
             return lost();
         };
-        let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
-        let asking = hook.ask_in_call(CallQuestions {
+        let mut asking = hook.ask_in_call(CallQuestions {
             task_id: self.environment.task_id,
             agent_name: self.environment.agent_name.clone(),
             questions: crate::questions::questions_text(&asked),
@@ -467,7 +509,14 @@ impl NestedCalls {
             wait,
             context_arrived: self.environment.call_signal(),
         });
-        match asking.await {
+        // The host takes them as the ask is first polled.
+        let first = futures::poll!(&mut asking);
+        unpublished.ids = None;
+        let answered = match first {
+            std::task::Poll::Ready(answered) => answered,
+            std::task::Poll::Pending => asking.await,
+        };
+        match answered {
             Ok(_) if !wait => NestedOutcome::Finished(ToolOutput::text(result)),
             Ok(answer) => {
                 let _ = desk.requests.send(QuestionRequest::Answered { ids });
