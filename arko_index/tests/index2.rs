@@ -78,3 +78,43 @@ fn sharded_build_is_identical_and_ranks_like_v1() {
         }
     }
 }
+
+/// A build whose stop has fired writes nothing, leaves the published
+/// generation as it was, and says why it stopped.
+#[test]
+fn a_stopped_build_writes_nothing_and_keeps_the_published_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let r = root.path();
+    fs::write(r.join("lib.rs"), "fn first() { one(); }\n").unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let options = Options::default();
+    index2::build(r, state.path(), &options, &index2::BuildOptions::default()).unwrap();
+    let published = fs::read_to_string(state.path().join("CURRENT2")).unwrap();
+    let before = generation_files(state.path());
+    let entries = |state: &Path| {
+        let mut names: Vec<String> = fs::read_dir(state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let listed = entries(state.path());
+    fs::write(r.join("more.rs"), "fn second() { two(); }\n").unwrap();
+    let stop = arko_index::dense::StopSignal::new();
+    stop.stop("the call was stopped");
+    let settings = index2::BuildOptions::default().with_stop(&stop);
+    let Err(error) = index2::build(r, state.path(), &options, &settings) else {
+        panic!("a stopped build published");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the build was stopped (the call was stopped)"
+    );
+    assert_eq!(
+        fs::read_to_string(state.path().join("CURRENT2")).unwrap(),
+        published
+    );
+    assert_eq!(generation_files(state.path()), before);
+    assert_eq!(entries(state.path()), listed);
+}

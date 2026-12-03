@@ -389,6 +389,10 @@ pub struct BuildOptions<'a> {
     /// Embed the chunks too (dense search). `None` means lexical only. Embedding
     /// calls the embedder's provider, which may bill for it.
     pub dense: Option<DenseBuild<'a>>,
+    /// When it is stopped, the build stops before its next file, or before it
+    /// writes anything, and publishes nothing. It returns an error naming the
+    /// reason, and the generation it began is removed.
+    pub stop: Option<&'a StopSignal>,
 }
 impl Default for BuildOptions<'_> {
     fn default() -> Self {
@@ -398,6 +402,7 @@ impl Default for BuildOptions<'_> {
             rules: FileRules::default(),
             lexical_scope: false,
             dense: None,
+            stop: None,
         }
     }
 }
@@ -421,6 +426,21 @@ impl<'a> BuildOptions<'a> {
     pub fn with_dense(mut self, dense: DenseBuild<'a>) -> Self {
         self.dense = Some(dense);
         self
+    }
+    pub fn with_stop(mut self, stop: &'a StopSignal) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+    /// An error once [`stop`](Self::stop) is stopped.
+    fn check_stop(&self) -> Result<(), Error> {
+        match self.stop {
+            Some(stop) if stop.is_stopped() => Err(format!(
+                "the build was stopped ({})",
+                stop.reason().unwrap_or_else(|| "no reason given".into())
+            )
+            .into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -460,6 +480,7 @@ pub fn index_with(
             rules: rules.clone(),
             lexical_scope: false,
             dense: None,
+            stop: None,
         },
     )
 }
@@ -483,6 +504,7 @@ pub fn build(
         embed_text: dense.map_or(EmbedText::default(), |d| d.embed_text),
     };
     rules.validate()?;
+    settings.check_stop()?;
     let root = root.canonicalize()?;
     if !root.is_dir() {
         return Err("index root must be a directory".into());
@@ -499,6 +521,7 @@ pub fn build(
         .write(true)
         .open(state_dir.join(".index.lock"))?;
     crate::fsio::lock_or_in_use(&lock, "index state")?;
+    settings.check_stop()?;
     File::options()
         .create(true)
         .truncate(false)
@@ -560,6 +583,7 @@ pub fn build(
     } = files::list_files(&root, Some(&state_dir), rules)?;
     let weights = par::source_weights(&listed, threads);
     phases.push(("walk_s", clock.elapsed().as_secs_f64()));
+    settings.check_stop()?;
     // Postings are accumulated by `shards` threads, each owning the terms that hash to
     // it, so no single thread touches every posting. With one thread, everything is inline.
     let shards = if threads > 1 { threads } else { 1 };
@@ -598,6 +622,7 @@ pub fn build(
             |i| weights.get(i).copied().unwrap_or(1),
             |item| file_docs(item, options, shards, cached.as_ref(), doc_text),
             |f| {
+                settings.check_stop()?;
                 match f.skip {
                     Some(skip) => {
                         report.skipped.extend(skip);
@@ -758,6 +783,7 @@ pub fn build(
     for p in &runs {
         std::fs::remove_file(p)?;
     }
+    settings.check_stop()?;
     // For embeddings, this gathers every doc's vector key, borrows any missing texts
     // from donor caches when no embedding run holds the lock, and records the coverage
     // the store gives this generation.
@@ -884,6 +910,7 @@ pub fn build(
     };
     atomic_write(&dir, "meta.json", &serde_json::to_vec(&meta)?)?;
     crate::files::sync_dir(&state_dir)?;
+    settings.check_stop()?;
     atomic_write(&state_dir, "CURRENT2", generation.as_bytes())?;
     unpublished.generation = None;
     phases.push(("merge_publish_s", clock.elapsed().as_secs_f64()));
