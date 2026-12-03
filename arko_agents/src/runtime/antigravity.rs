@@ -1077,6 +1077,15 @@ impl ExternalCliRun {
         &mut self,
         turn: &mut AntigravityTurn,
     ) -> Result<(), ArkoAgentsError> {
+        // A reached quota ends the prompt, whatever comes before its end
+        // (such as a usage update), so it stays held until then.
+        if turn
+            .warning
+            .as_deref()
+            .is_some_and(|text| agy::quota_reached(text).is_some())
+        {
+            return Ok(());
+        }
         if let Some(text) = turn.warning.take() {
             self.streamed_bytes.0 += text.len();
             turn.text.push_str(&text);

@@ -598,6 +598,27 @@ async fn antigravity_pauses_at_a_quota_reached_within_a_turn() {
     assert_eq!(fake.logged("prompt").len(), 1, "{}", fake.log());
 }
 
+/// A usage update between the quota's message and the prompt's end leaves
+/// the message held, so the turn still ends at the quota.
+#[tokio::test]
+async fn antigravity_holds_a_quota_until_its_prompt_ends() {
+    let fake = Fake::new(json!([
+        [
+            {"text": format!("\n⚠ {QUOTA} Resets in 45m.\n")},
+            {"update": {"sessionUpdate": "usage_update", "used": 92, "size": 12345}}
+        ],
+        [{"text": "Must not run."}]
+    ]));
+    let (events, cause, _) = until_paused(&fake).await;
+    assert!((2_696..=2_700).contains(&reset_in(&cause)), "{cause:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::AssistantResponseChunk(_)))
+    );
+    assert_eq!(fake.logged("prompt").len(), 1, "{}", fake.log());
+}
+
 /// When agy's message gives no reset, the plan's usage does: the latest
 /// reset of the model group's windows that are used up.
 #[tokio::test]
