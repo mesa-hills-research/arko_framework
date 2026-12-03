@@ -3523,7 +3523,7 @@ fn subagent_prompt(
         None => format!("agent `{}`", record.caller_agent),
     };
     text.push_str(&format!(
-        "\n\n# Working as an agent run\nYou are agent run {}, started by {} (your lead) to carry out the task above while it goes on with its own work. Your report (your complete_task summary) goes to your lead when you finish. Keep it under about 16 KB, and put long detail in a file and give its path. While you work, message_agent with to \"lead\" sends your lead a message (a finding it needs now, or a question only it can answer), and wait_for_agents waits for its answer. Its messages reach you at your next step.",
+        "\n\n# Working as an agent run\nYou are agent run {}, started by {} (your lead) to carry out the task above while it goes on with its own work. Your report (your complete_task summary) goes to your lead when you finish. Keep it under about 16 KB, and put long detail in a file inside your working directory and give its path. While you work, message_agent with to \"lead\" sends your lead a message (a finding it needs now, or a question only it can answer), and wait_for_agents waits for its answer. Its messages reach you at your next step.",
         record.handle, lead
     ));
     if config.questions_to_lead {
