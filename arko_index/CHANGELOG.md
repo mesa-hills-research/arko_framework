@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `StopSignal::linked` follows another stop, which it asks at each check, so a program's own stop
+  reaches a build or an embedding run the moment it fires.
+
 ## 0.3.3 (2026-11-25)
 
 ### Borrowed embeddings

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Questions from inside a call
+
+- A run's host takes questions its agent asks from inside a call, such as code that calls
+  `ask_user`. A subagent whose questions go to its lead asks the lead, and any other run asks the
+  user input handler through `UserInputHandler::respond_in_call`, whose answer is the call's
+  result. Its default answers with `respond`. A call that doesn't wait leaves its questions with
+  the handler as `ask_user` with `wait: false` does, and a stop of the workflow ends a wait.
+
 ### The wait tools say how long a wait lasts
 
 - `wait_for_agents` says it ends when other context, such as a note, arrives, and that with
