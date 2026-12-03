@@ -182,9 +182,13 @@ impl Workflow {
     /// Continue a completed agent with its prior conversation and stable run
     /// identity instead of starting again from an empty context, or answer
     /// an agent waiting for input (`AgentRunStatus::WaitingForInput`) with
-    /// `prompt`. An agent whose completion a verifier could not review
-    /// ([`WorkflowError::VerifierFailed`]) continues with `prompt` as its
-    /// next message.
+    /// `prompt`. An agent paused at an error-recovery decision (an
+    /// [`AgentPause::ErrorRecovery`](crate::policy::AgentPause::ErrorRecovery)
+    /// pause, such as a usage limit with no known reset, or
+    /// [`WorkflowError::VerifierFailed`]) continues with `prompt` as its next
+    /// message, as [`resume_agent`](Self::resume_agent) with
+    /// [`AgentResume::ContinueAfterError`](crate::policy::AgentResume::ContinueAfterError)
+    /// does with a note.
     pub async fn continue_agent(
         &self,
         previous: &AgentResult,
@@ -197,8 +201,8 @@ impl Workflow {
     /// [`continue_agent`](Self::continue_agent) with `options`. Images go
     /// with `prompt`, after its text in the same message
     /// ([`ContinueOptions::images`]). Images the agent's model can't take
-    /// are refused, and so are images for a run continued after its
-    /// completion verifier failed (`BuilderInvalid`).
+    /// are refused, and so are images and a new configuration or workspace
+    /// for a run paused at an error (`BuilderInvalid`).
     pub async fn continue_agent_with(
         &self,
         previous: &AgentResult,

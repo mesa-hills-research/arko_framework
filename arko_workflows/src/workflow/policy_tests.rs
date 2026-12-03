@@ -725,6 +725,47 @@ async fn return_to_caller_pauses_at_recovery_and_resume_continues_or_fails() {
     }
 }
 
+/// A run paused at an error goes on with the caller's next message, in the
+/// same conversation and run, as a message to a paused subagent does. Images
+/// can't go with it.
+#[tokio::test]
+async fn a_run_paused_at_an_error_continues_with_the_next_message() {
+    let workspace = Workspace::new();
+    let server = scripted(failing_then_done(503)).await;
+    let workflow = builder(&server, &workspace, failing_once_agent())
+        .error_recovery_policy(ErrorRecoveryPolicy::ReturnToCaller)
+        .build()
+        .unwrap();
+    let error = within(workflow.run_agent("coder", "Remember the word marble."))
+        .await
+        .unwrap_err();
+    let WorkflowError::AgentPaused { task_id, .. } = error else {
+        panic!("{error:?}");
+    };
+    let paused = workflow.agent_result(task_id).unwrap();
+    assert!(matches!(
+        workflow
+            .continue_agent_with(
+                &paused,
+                "Carry on.",
+                ContinueOptions::new().images(vec![arko_ai::Image::from_bytes(
+                    b"example image",
+                    "image/png"
+                )]),
+            )
+            .await,
+        Err(WorkflowError::BuilderInvalid(_))
+    ));
+    let resumed = within(workflow.continue_agent(&paused, "Carry on."))
+        .await
+        .unwrap();
+    assert_eq!(resumed.summary, "done");
+    assert_eq!(resumed.agent_run_id, task_id);
+    let last = user_text(server.bodies().last().unwrap());
+    assert!(last.contains("Remember the word marble."), "{last}");
+    assert!(last.contains("Carry on."), "{last}");
+}
+
 /// A pause `ReturnToCaller` returns carries the error's kind, for the
 /// caller and the `OnAgentPaused` hook, and a failure the caller decides
 /// keeps it.
