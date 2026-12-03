@@ -1115,15 +1115,15 @@ impl ExternalCliRun {
         reason: String,
         quota: agy::QuotaReached,
     ) -> Result<SessionEnd, ArkoAgentsError> {
-        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let resets_at = match quota.resets_in {
-            Some(wait) => Some(now.saturating_add(wait.as_secs())),
+            Some(wait) => Some(reset_after(now_ms, wait)),
             None => {
                 self.take_usage_answer(QUOTA_USAGE_WAIT).await?;
                 self.plan_usage
                     .as_ref()
                     .and_then(antigravity_quota_reset)
-                    .filter(|at| *at > now)
+                    .filter(|at| at.saturating_mul(1000) > now_ms)
             }
         };
         self.limit_reached = Some(resets_at);
@@ -1196,9 +1196,16 @@ impl ExternalCliRun {
     }
 }
 
+/// The Unix second of a reset `wait` after `now_ms` (Unix milliseconds),
+/// rounded up, so the reset is never earlier than agy says.
+fn reset_after(now_ms: u64, wait: Duration) -> u64 {
+    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    now_ms.saturating_add(wait_ms).div_ceil(1000)
+}
+
 /// When the quota of the model's usage group (`active_limit`) resets, if one
-/// of its windows is used up, in Unix seconds. With several used up, the
-/// latest of their resets.
+/// of its windows is used up, in Unix seconds rounded up. With several used
+/// up, the latest of their resets.
 fn antigravity_quota_reset(usage: &ai::PlanUsage) -> Option<u64> {
     let active = usage.active_limit.as_deref()?;
     usage
@@ -1209,7 +1216,7 @@ fn antigravity_quota_reset(usage: &ai::PlanUsage) -> Option<u64> {
         .iter()
         .filter(|bucket| bucket.remaining_fraction <= 0.0)
         .filter_map(|bucket| chrono::DateTime::parse_from_rfc3339(&bucket.reset_time).ok())
-        .map(|at| at.timestamp().max(0) as u64)
+        .map(|at| (at.timestamp_millis().max(0) as u64).div_ceil(1000))
         .max()
 }
 
@@ -1363,4 +1370,34 @@ fn cut_middle(text: &str, most: usize) -> String {
     let tail: String = text.chars().skip(count - most / 4).collect();
     let left_out = count - head.chars().count() - tail.chars().count();
     format!("{head}\n[… {left_out} characters left out …]\n{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reset agy gives as a wait is rounded up to the second after it, so
+    /// a turn never waits less than agy says.
+    #[test]
+    fn a_quotas_reset_is_never_earlier_than_agy_says() {
+        let second = Duration::from_secs(1);
+        assert_eq!(reset_after(1_000_000, second), 1_001);
+        assert_eq!(reset_after(1_000_001, second), 1_002);
+        assert_eq!(reset_after(1_000_999, second), 1_002);
+        for now_ms in [0, 1, 999, 1_000, 1_796_300_000_123] {
+            for wait in [
+                Duration::ZERO,
+                second,
+                Duration::from_millis(1_500),
+                Duration::from_secs(5_734),
+            ] {
+                let due = now_ms + wait.as_millis() as u64;
+                let at = reset_after(now_ms, wait);
+                assert!(
+                    at * 1000 >= due && at * 1000 < due + 1000,
+                    "{now_ms} {wait:?}"
+                );
+            }
+        }
+    }
 }

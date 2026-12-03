@@ -549,7 +549,7 @@ async fn antigravity_pauses_at_a_reached_quota_until_it_resets() {
     ]));
     let (events, cause, task) = until_paused(&fake).await;
     let reset = reset_in(&cause);
-    assert!((5_730..=5_734).contains(&reset), "{reset}");
+    assert!((5_730..=5_735).contains(&reset), "{reset}");
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::UsageLimitReached { resets_at_unix_ms: Some(_), error_message, .. }
@@ -575,7 +575,7 @@ async fn antigravity_pauses_at_a_quota_reached_within_a_turn() {
     ]]));
     let (events, cause, task) = until_paused(&fake).await;
     let reset = reset_in(&cause);
-    assert!((2_696..=2_700).contains(&reset), "{reset}");
+    assert!((2_696..=2_701).contains(&reset), "{reset}");
     assert!(!events.iter().any(|event| matches!(
         event,
         AgentEvent::ServiceWarning { .. }
@@ -610,7 +610,7 @@ async fn antigravity_holds_a_quota_until_its_prompt_ends() {
         [{"text": "Must not run."}]
     ]));
     let (events, cause, _) = until_paused(&fake).await;
-    assert!((2_696..=2_700).contains(&reset_in(&cause)), "{cause:?}");
+    assert!((2_696..=2_701).contains(&reset_in(&cause)), "{cause:?}");
     assert!(
         !events
             .iter()
