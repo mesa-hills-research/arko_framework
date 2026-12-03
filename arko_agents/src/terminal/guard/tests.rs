@@ -2072,6 +2072,164 @@ fn an_unknown_start_is_checked_from_the_root_by_what_follows() {
     }
 }
 
+// ------------------------------------------------------------ file writes
+
+/// A new directory in the temporary directory, removed when dropped.
+#[cfg(unix)]
+struct Scratch(PathBuf);
+
+#[cfg(unix)]
+impl Scratch {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("arko-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A home directory in a temporary directory, with `.ssh`,
+/// `Desktop/app/src`, the link `Desktop/app/keys` to `.ssh` and the link
+/// `Desktop/app/gone` to a missing file, and `scratch` beside it as the
+/// temporary directory. The host is started in `start`, below the home.
+#[cfg(unix)]
+fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
+    use std::os::unix::fs::symlink;
+    let temp = Scratch::new();
+    let root = temp.0.clone();
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/app/src")).unwrap();
+    std::fs::create_dir_all(root.join("scratch")).unwrap();
+    symlink(home.join(".ssh"), home.join("Desktop/app/keys")).unwrap();
+    symlink(home.join("missing"), home.join("Desktop/app/gone")).unwrap();
+    let text = |path: &Path| path.display().to_string();
+    let host = host(
+        linux_style(),
+        &text(&home.join(start)),
+        &text(&home),
+        &[&text(&root.join("scratch"))],
+        &[("HOME", &text(&home))],
+    );
+    (temp, home, host)
+}
+
+/// The file tools write where commands may write: deep in a home working
+/// directory's folders and in temporary directories, not in its hidden
+/// files and folders, also through a link or a `~` path, and never in a
+/// protected place.
+#[cfg(unix)]
+#[test]
+fn file_writes_are_judged_like_commands() {
+    let (_temp, home, host) = home_on_disk("");
+    let off = CommandGuard::default();
+    let on = CommandGuard {
+        allow_outside_workspace: true,
+        ..CommandGuard::default()
+    };
+    let write = |guard: &CommandGuard, path: &str| {
+        guard.check_write_on(&host, &host, "write_file", path, &home)
+    };
+    let scratch = home.parent().unwrap().join("scratch/run/probe.py");
+    for path in [
+        "Desktop/app/src/main.rs",
+        "Desktop/app/.gitignore",
+        "notes.txt",
+        &scratch.display().to_string(),
+    ] {
+        assert_eq!(write(&off, path), Ok(()), "{path}");
+    }
+    for path in [
+        ".bashrc",
+        ".ssh/authorized_keys",
+        "~/.ssh/config",
+        "Desktop/app/keys/authorized_keys",
+    ] {
+        let refusal = write(&off, path).expect_err(path);
+        assert!(!refusal.protected, "{path}");
+        assert!(
+            refusal
+                .message
+                .contains("Hidden files and folders in the home directory"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal
+                .message
+                .starts_with("Refused: `write_file` would write to"),
+            "{}",
+            refusal.message
+        );
+        assert_eq!(write(&on, path), Ok(()), "{path}");
+    }
+    let gone = write(&on, "Desktop/app/gone").unwrap_err();
+    assert!(
+        gone.message.contains("can't be followed"),
+        "{}",
+        gone.message
+    );
+    for guard in [&off, &on] {
+        let refusal = write(guard, "/etc/hosts").unwrap_err();
+        assert!(refusal.protected);
+        assert!(
+            refusal.message.contains("The file tools can't write to"),
+            "{}",
+            refusal.message
+        );
+    }
+}
+
+/// A worker working in its own folder writes in the session's folder as
+/// the session's agents would.
+#[cfg(unix)]
+#[test]
+fn file_writes_may_reach_the_sessions_folder() {
+    let (_temp, home, mut host) = home_on_disk("Desktop/app/src");
+    let guard = CommandGuard::default();
+    let own = home.join("Desktop/app/src");
+    let sibling = "../../notes/plan.md";
+    let refusal = guard
+        .check_write_on(&host, &host, "edit_file", sibling, &own)
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("outside the working directory"),
+        "{}",
+        refusal.message
+    );
+    host.add_folder(AbsPath::parse(
+        host.style,
+        &home.display().to_string(),
+        None,
+    ));
+    assert_eq!(
+        guard.check_write_on(&host, &host, "edit_file", sibling, &own),
+        Ok(())
+    );
+    let refusal = guard
+        .check_write_on(&host, &host, "edit_file", "../../../.profile", &own)
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("such as `.profile`"),
+        "{}",
+        refusal.message
+    );
+    let refusal = guard
+        .check_write_on(&host, &host, "edit_file", "/opt/x", &own)
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("outside the working directories"),
+        "{}",
+        refusal.message
+    );
+}
+
 #[test]
 fn patterns_match_names_as_the_shell_does() {
     let linux = linux_style();

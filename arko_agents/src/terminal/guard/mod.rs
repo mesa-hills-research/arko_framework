@@ -129,7 +129,7 @@ impl CommandGuard {
             return Ok(());
         }
         self.check_on(
-            &Host::from_environment(self, working_directory),
+            &Host::from_environment(self, working_directory, None, false),
             dialect,
             command,
         )
@@ -170,6 +170,105 @@ impl CommandGuard {
         outside.map_or(Ok(()), |finding| Err(finding.refusal(host, self.hint())))
     }
 
+    /// Checks a file tool's write to `path` (`write_file`, `edit_file`),
+    /// named as `tool` got it while working in `working_directory`, with
+    /// `session` as the folder the session works in when the tool's agent
+    /// works elsewhere (a worker in its own workspace). The guard judges it
+    /// as it judges a command that writes to that path, so the file tools
+    /// and commands may change the same places.
+    ///
+    /// It reads the disk to judge where the path really leads, with links
+    /// resolved, besides the path as written, and a path that starts with
+    /// `~` as the home directory's too, as programs may read it so. A path
+    /// through a link that can't be followed is refused.
+    pub fn check_write(
+        &self,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+        session: Option<&Path>,
+    ) -> Result<(), CommandRefusal> {
+        if self.dangerously_allow_all_commands {
+            return Ok(());
+        }
+        self.check_write_on(
+            &Host::from_environment(self, working_directory, session, false),
+            &Host::from_environment(self, working_directory, session, true),
+            tool,
+            path,
+            working_directory,
+        )
+    }
+
+    /// [`check_write`](Self::check_write) on `written`, with `real` to
+    /// judge real paths by.
+    fn check_write_on(
+        &self,
+        written: &Host,
+        real: &Host,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+    ) -> Result<(), CommandRefusal> {
+        let path = path.trim();
+        let mut readings = vec![working_directory.join(path)];
+        let home_relative =
+            path == "~" || path.starts_with("~/") || (cfg!(windows) && path.starts_with("~\\"));
+        if home_relative && let Some(home) = written.home_text() {
+            readings.push(Path::new(&home).join(path[1..].trim_start_matches(['/', '\\'])));
+        }
+        let mut outside = None;
+        for reading in readings {
+            let as_written = crate::utils::normalize_path(&reading);
+            let real_path = match crate::utils::effective_path(&reading) {
+                Ok(real_path) => real_path,
+                Err(error) => {
+                    return Err(CommandRefusal {
+                        message: format!(
+                            "Refused: `{tool}` would write to `{}`, through a link that can't be followed ({error}). Name the file by its real path.",
+                            as_written.display()
+                        ),
+                        target: as_written.display().to_string(),
+                        protected: false,
+                    });
+                }
+            };
+            let through_link = real_path != as_written;
+            let places = [(written, as_written, None)].into_iter().chain(
+                through_link.then(|| (real, real_path, Some("where its links lead".to_string()))),
+            );
+            for (host, place, note) in places {
+                let Some(path) = AbsPath::parse(host.style, &place.to_string_lossy(), None) else {
+                    continue;
+                };
+                let located = Located {
+                    path: Some(path.clone()),
+                    span: Span::Exact,
+                    pattern: String::new(),
+                    speculative: false,
+                };
+                let class = host.judge(&located, Op::Write);
+                let finding = Finding {
+                    program: tool.to_string(),
+                    op: Op::Write,
+                    target: path.display(host.style),
+                    class: class.clone(),
+                    note,
+                };
+                match class {
+                    Class::Allowed => {}
+                    Class::Protected(_) => return Err(finding.refusal(host, self.hint())),
+                    Class::Outside(_) => {
+                        if !self.allow_outside_workspace && outside.is_none() {
+                            outside = Some(finding.refusal(host, self.hint()));
+                        }
+                    }
+                }
+            }
+        }
+        outside.map_or(Ok(()), Err)
+    }
+
     fn hint(&self) -> &str {
         self.outside_hint
             .as_deref()
@@ -185,7 +284,8 @@ struct Host {
     style: PathStyle,
     /// Where relative paths start.
     workspace: Option<AbsPath>,
-    /// The folders being in which allows changes, and what each allows.
+    /// The folders being in which allows changes, and what each allows: the
+    /// working directory, and the session's folder when that is elsewhere.
     folders: Vec<Folder>,
     home: Option<AbsPath>,
     temp: Vec<AbsPath>,
@@ -278,7 +378,16 @@ impl Host {
         self
     }
 
-    fn from_environment(guard: &CommandGuard, working_directory: &Path) -> Self {
+    /// What the guard knows of this machine, with `working_directory` and
+    /// `session` as the folders being in which allows changes. With `real`,
+    /// each folder it is told of is taken by its real path, with links
+    /// resolved, where it exists, to judge real paths by.
+    fn from_environment(
+        guard: &CommandGuard,
+        working_directory: &Path,
+        session: Option<&Path>,
+        real: bool,
+    ) -> Self {
         let style = PathStyle::host();
         let env: HashMap<String, String> = std::env::vars_os()
             .map(|(name, value)| {
@@ -293,6 +402,11 @@ impl Host {
                 path.to_path_buf()
             } else {
                 std::env::current_dir().ok()?.join(path)
+            };
+            let path = if real {
+                std::fs::canonicalize(&path).unwrap_or(path)
+            } else {
+                path
             };
             AbsPath::parse(style, &path.to_string_lossy(), None)
         };
@@ -332,8 +446,10 @@ impl Host {
             .iter()
             .filter_map(|path| absolute(path))
             .collect();
-        Self::new(style, absolute(working_directory), home, temp, allowed, env)
-            .with_general(general)
+        let mut host = Self::new(style, absolute(working_directory), home, temp, allowed, env)
+            .with_general(general);
+        host.add_folder(session.and_then(absolute));
+        host
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -433,7 +549,7 @@ impl Host {
 
     fn classify_path(&self, path: &AbsPath, op: Op, speculative: bool) -> Class {
         let style = self.style;
-        let writes = matches!(op, Op::Overwrite | Op::Append);
+        let writes = matches!(op, Op::Overwrite | Op::Append | Op::Write);
         if style.windows {
             let is_nul = path
                 .parts
@@ -847,8 +963,12 @@ enum Op {
     Move,
     Overwrite,
     Append,
-    Permissions { recursive: bool },
+    Permissions {
+        recursive: bool,
+    },
     Disk,
+    /// A file tool's write, which creates or replaces a file.
+    Write,
 }
 
 impl Op {
@@ -857,7 +977,7 @@ impl Op {
             Op::Delete => "delete",
             Op::Move => "move",
             Op::Overwrite => "overwrite",
-            Op::Append => "write to",
+            Op::Append | Op::Write => "write to",
             Op::Permissions { .. } => "change the permissions of",
             Op::Disk => "reformat or repartition",
         }
@@ -889,6 +1009,7 @@ impl Finding {
             .unwrap_or_default();
         let verb = self.op.verb();
         let action = format!("`{}` would {verb} `{}`", self.program, self.target);
+        let files = self.op == Op::Write;
         // The folders being in which allows changes, as in "inside {where}".
         let folders: Vec<String> = host
             .folders
@@ -902,9 +1023,13 @@ impl Finding {
                 "them",
             ),
         };
-        let may = format!(
-            "Commands may delete, move or overwrite files inside {them} or in a temporary directory."
-        );
+        let may = if files {
+            format!("The file tools may write files inside {them} or in a temporary directory.")
+        } else {
+            format!(
+                "Commands may delete, move or overwrite files inside {them} or in a temporary directory."
+            )
+        };
         let named = |folder: &AbsPath| {
             if host
                 .home
@@ -918,9 +1043,15 @@ impl Finding {
         };
         let (message, protected) = match self.class {
             Class::Protected(reason) => (
-                format!(
-                    "Refused: {action}, which is {reason}{note}. Terminal commands can't delete, move, overwrite or reformat the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
-                ),
+                if files {
+                    format!(
+                        "Refused: {action}, which is {reason}{note}. The file tools can't write to the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
+                    )
+                } else {
+                    format!(
+                        "Refused: {action}, which is {reason}{note}. Terminal commands can't delete, move, overwrite or reformat the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
+                    )
+                },
                 true,
             ),
             Class::Outside(why) => (
@@ -932,8 +1063,13 @@ impl Finding {
                         "Refused: {action}, a path only known when the command runs{note}. Write out the paths that commands delete, move or overwrite, inside {place} or a temporary directory. {hint}"
                     ),
                     Why::Nothing { folder, reason } => format!(
-                        "Refused: {action}{note}. The working directory `{}` is {reason}, so being in it allows no changes. Commands may delete, move or overwrite files only in a temporary directory. {hint}",
-                        folder.display(style)
+                        "Refused: {action}{note}. The working directory `{}` is {reason}, so being in it allows no changes. {} {hint}",
+                        folder.display(style),
+                        if files {
+                            "The file tools may write files only in a temporary directory."
+                        } else {
+                            "Commands may delete, move or overwrite files only in a temporary directory."
+                        }
                     ),
                     Why::Hidden { folder, name } if name == ANY_CHILD => format!(
                         "Refused: {action}{note}, which may match hidden files and folders in {}. They hold settings, keys and installed programs. {hint}",
