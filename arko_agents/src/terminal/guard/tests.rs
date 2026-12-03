@@ -2032,6 +2032,43 @@ fn folders_of_volumes_and_temporary_directories_as_working_directories() {
     );
 }
 
+/// A move changes its destination too, or what goes into it when it is a
+/// directory.
+#[test]
+fn moves_are_judged_by_their_destination_too() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (Outside, "mv Desktop/app/tmp.txt ~/.bashrc"),
+            (Outside, "mv Desktop/app/key ~/.ssh/"),
+            (Outside, "mv -t ~/.ssh Desktop/app/key"),
+            (Outside, "mv --target-directory=.ssh Desktop/app/key"),
+            (Protected, "mv Desktop/app/tmp.txt /etc/passwd"),
+            (Allowed, "mv Desktop/app/notes.txt ~"),
+            (Allowed, "mv Desktop/app/a.txt Desktop/app/b.txt"),
+            (Allowed, "mv -t Desktop/app/out Desktop/app/a.txt"),
+            (Allowed, "mv Desktop/app/build.log /tmp/"),
+        ],
+    );
+    expect(
+        &linux(),
+        ShellDialect::Posix,
+        &[
+            (Outside, "mv build/app ../other/"),
+            (Allowed, "mv old.txt new.txt"),
+        ],
+    );
+    expect(
+        &windows_top_level(),
+        ShellDialect::Cmd,
+        &[
+            (Allowed, r"move a.txt b.txt"),
+            (Outside, r"move a.txt D:\Other\a.txt"),
+        ],
+    );
+}
+
 /// A standard folder, such as Desktop, holds projects directly, so started
 /// there, commands may change what's inside a project but not delete or
 /// move the project.

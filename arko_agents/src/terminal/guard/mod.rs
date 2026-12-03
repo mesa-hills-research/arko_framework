@@ -522,6 +522,9 @@ impl Host {
         };
         match place.span {
             Span::Exact | Span::Contents => self.classify(path, op, place.speculative),
+            // As the guard can't tell a directory from a file, judged as an
+            // entry inside it, which is as hidden or protected as the path.
+            Span::Into => self.classify(&path.child(), op, place.speculative),
             Span::Child => {
                 let holds_home = self.home.as_ref().is_some_and(|home| {
                     path.contains(self.style, home) && !path.equals(self.style, home)
@@ -928,7 +931,8 @@ impl Located {
                     format!("{shown}{separator}*")
                 }
             }
-            (Some(path), Span::Child) => path.child().display(style),
+            (Some(path), Span::Child) => path.child_named(&self.pattern).display(style),
+            (Some(path), Span::Into) => path.display(style),
         }
     }
 }
@@ -940,6 +944,9 @@ enum Span {
     Contents,
     /// Some of the entries inside the path, as with `dir/*.log`.
     Child,
+    /// The path, or an entry inside it when it is a directory, as with the
+    /// destination of `mv`.
+    Into,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1595,6 +1602,19 @@ impl Analysis<'_> {
     // ------------------------------------------------------------ targets
 
     fn target(&mut self, dialect: ShellDialect, scope: &Scope, word: &Word, op: Op, program: &str) {
+        self.target_as(dialect, scope, word, op, program, Span::Exact);
+    }
+
+    /// [`target`](Self::target), with `span` for a path named exactly.
+    fn target_as(
+        &mut self,
+        dialect: ShellDialect,
+        scope: &Scope,
+        word: &Word,
+        op: Op,
+        program: &str,
+        span: Span,
+    ) {
         let mut resolved = self.resolve(dialect, scope, word);
         if resolved.aborts || resolved.text.is_empty() {
             return;
@@ -1626,9 +1646,18 @@ impl Analysis<'_> {
         } else {
             None
         };
-        for place in self.host.locate(&resolved.text, scope.cwd.as_ref()) {
+        for mut place in self.host.locate(&resolved.text, scope.cwd.as_ref()) {
+            if place.span == Span::Exact {
+                place.span = span;
+            }
             self.record(&place, op, program, &resolved.text, note.clone());
         }
+    }
+
+    /// The destination `word` of a move, which the moved entries overwrite,
+    /// or go inside when it is a directory.
+    fn target_into(&mut self, dialect: ShellDialect, scope: &Scope, word: &Word, program: &str) {
+        self.target_as(dialect, scope, word, Op::Overwrite, program, Span::Into);
     }
 
     /// The temporary directory, for PowerShell's `Temp:` drive.
@@ -2321,16 +2350,17 @@ impl Analysis<'_> {
                 }
             }
             "mv" => {
-                let target_directory = rest
-                    .iter()
-                    .filter_map(Word::literal)
-                    .any(|flag| flag == "-t" || flag.starts_with("--target-directory"));
+                let target_directory = mv_target_directory(rest);
                 let mut operands =
                     posix_operands(rest, &["-t", "-S", "--suffix", "--target-directory"]);
-                if !target_directory {
-                    operands.pop();
-                }
+                let destination = match target_directory {
+                    Some(directory) => Some(directory),
+                    None => operands.pop().cloned(),
+                };
                 self.targets(DIALECT, scope, &operands, Op::Move, program);
+                if let Some(destination) = destination {
+                    self.target_into(DIALECT, scope, &destination, program);
+                }
             }
             "git" => self.git(program, rest, scope),
             "rsync" => self.rsync(program, rest, scope),
@@ -2629,8 +2659,11 @@ impl Analysis<'_> {
             }
             "move" => {
                 let mut operands = cmd_operands(rest);
-                operands.pop();
+                let destination = operands.pop();
                 self.targets(DIALECT, scope, &operands, Op::Move, program);
+                if let Some(destination) = destination {
+                    self.target_into(DIALECT, scope, destination, program);
+                }
             }
             "format" => self.targets(DIALECT, scope, &cmd_operands(rest), Op::Disk, program),
             "diskpart" => self.disk(program, "a disk"),
@@ -2835,6 +2868,29 @@ fn variable_name(dialect: ShellDialect, name: &str) -> String {
 }
 
 /// The word without `prefix` when its text starts with it.
+/// The directory `mv`'s `-t` or `--target-directory` names, which it moves
+/// its operands into.
+fn mv_target_directory(rest: &[Word]) -> Option<Word> {
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        match word.literal().as_deref() {
+            Some("--") => return None,
+            Some("-t" | "--target-directory") => return words.next().cloned(),
+            _ => {}
+        }
+        let joined = strip_word_prefix(word, "--target-directory=").or_else(|| {
+            let short = word
+                .literal()
+                .is_none_or(|text| text.starts_with("-t") && text.len() > 2);
+            short.then(|| strip_word_prefix(word, "-t")).flatten()
+        });
+        if joined.is_some() {
+            return joined;
+        }
+    }
+    None
+}
+
 fn strip_word_prefix(word: &Word, prefix: &str) -> Option<Word> {
     let Some(Piece::Text(text)) = word.pieces.first() else {
         return None;
