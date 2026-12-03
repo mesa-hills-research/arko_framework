@@ -4483,10 +4483,9 @@ impl ExternalCliRun {
             self.task.id
         );
         let kind = ai::ErrorKind::from_claude_code(error, status, None, "");
+        // What failed. The retry that follows says it retries.
         self.emit(AgentEvent::ErrorEncountered {
-            error_message: format!(
-                "Claude Code's request failed ({what}). It retries (attempt {attempt}{attempts})."
-            ),
+            error_message: format!("Claude Code's request failed ({what})."),
             requires_approval_to_retry: false,
             tool_call_id: None,
             error_kind: Some(kind).filter(|kind| *kind != ai::ErrorKind::Unknown),
