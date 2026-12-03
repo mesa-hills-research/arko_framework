@@ -2,6 +2,12 @@
 
 ## 0.10.1
 
+- An Antigravity turn that ends at a reached plan quota pauses as a plan limit Claude Code reports
+  does, with `AgentEvent::UsageLimitReached` and `ErrorRecoveryCause::UsageLimit`, and the reset agy
+  gives or, failing that, the one the plan's usage shows for the model's group. It was retried in a
+  new session, then paused as `RetriesExhausted`, which automatic recovery sent again every 30
+  seconds to 15 minutes until the user stopped it. A quota reached after the turn's first model
+  calls ran was taken for the agent's reply.
 - `HandoverThreshold::with_each` sets a threshold per run from its configuration and task ID.
   It takes precedence over the shared and configured thresholds and still respects `with_most`.
 - `terminal_control wait` without `revision` waits for the job's end or its request for input,

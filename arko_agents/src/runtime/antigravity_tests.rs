@@ -499,6 +499,148 @@ async fn antigravity_uses_a_fresh_session_after_a_failed_turn() {
     assert!(events.iter().any(|event| matches!(event, AgentEvent::ServiceWarning { text } if text.contains("Retrying in a new session"))));
 }
 
+/// agy's message for a reached plan quota.
+const QUOTA: &str =
+    "Individual quota reached. Please upgrade your subscription to increase your limits.";
+
+/// Runs `fake` until the task pauses for error recovery, and returns the
+/// events, the pause's cause and the task.
+async fn until_paused(fake: &Fake) -> (Vec<AgentEvent>, crate::ErrorRecoveryCause, Task) {
+    let mut run = Run::start(fake.task(chat()));
+    let events = run
+        .until(|event| {
+            matches!(
+                event,
+                AgentEvent::TaskStateChanged(TaskState::AwaitingErrorRecoveryApproval { .. })
+            )
+        })
+        .await;
+    let Some(AgentEvent::TaskStateChanged(TaskState::AwaitingErrorRecoveryApproval {
+        cause, ..
+    })) = events.last()
+    else {
+        panic!("No pause. {}", fake.log());
+    };
+    let cause = cause.clone();
+    run.commands.send(UserCommand::CancelTask).await.unwrap();
+    let (task, _) = run.finish().await;
+    (events, cause, task)
+}
+
+/// The reset a pause at a usage limit gives, in seconds from now.
+fn reset_in(cause: &crate::ErrorRecoveryCause) -> i64 {
+    let crate::ErrorRecoveryCause::UsageLimit {
+        resets_at_unix_ms: Some(at),
+    } = cause
+    else {
+        panic!("{cause:?}");
+    };
+    *at as i64 / 1000 - chrono::Utc::now().timestamp()
+}
+
+/// A reached quota fails the turn as a plan limit, with the reset agy
+/// gives. Nothing sends it again before the reset, in this session or a new
+/// one, and the warning isn't the reply.
+#[tokio::test]
+async fn antigravity_pauses_at_a_reached_quota_until_it_resets() {
+    let fake = Fake::new(json!([
+        [{"fail": format!("{QUOTA} Resets in 1h35m34s.")}],
+        [{"text": "Must not run."}]
+    ]));
+    let (events, cause, task) = until_paused(&fake).await;
+    let reset = reset_in(&cause);
+    assert!((5_730..=5_734).contains(&reset), "{reset}");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::UsageLimitReached { resets_at_unix_ms: Some(_), error_message, .. }
+            if error_message.starts_with(QUOTA)
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ServiceWarning { .. } | AgentEvent::AssistantResponseChunk(_)
+    )));
+    assert_eq!(fake.logged("prompt").len(), 1, "{}", fake.log());
+    assert!(!fake.log().contains("Must not run."));
+    assert!(!matches!(task.current_state, TaskState::Completed { .. }));
+}
+
+/// A quota reached after the turn's first model calls ran ends the turn as
+/// well, with their usage, and what they said stays. The warning isn't the
+/// reply.
+#[tokio::test]
+async fn antigravity_pauses_at_a_quota_reached_within_a_turn() {
+    let fake = Fake::new(json!([[
+        {"thought": "Check the example.", "usage": {"inputTokens": 100, "outputTokens": 10}},
+        {"text": format!("\n⚠ {QUOTA} Resets in 45m.\n")}
+    ]]));
+    let (events, cause, task) = until_paused(&fake).await;
+    let reset = reset_in(&cause);
+    assert!((2_696..=2_700).contains(&reset), "{reset}");
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ServiceWarning { .. }
+            | AgentEvent::AssistantResponseChunk(_)
+            | AgentEvent::StreamedOutputDiscarded { .. }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ReasoningChunk(_)))
+    );
+    assert_eq!(task.usage_history.len(), 1);
+    assert_eq!(task.usage_history[0].input_tokens, 100);
+    assert!(
+        task.conversation
+            .messages
+            .iter()
+            .all(|message| message.role != arko_ai::Role::Assistant)
+    );
+    assert_eq!(fake.logged("prompt").len(), 1, "{}", fake.log());
+}
+
+/// When agy's message gives no reset, the plan's usage does: the latest
+/// reset of the model group's windows that are used up.
+#[tokio::test]
+async fn antigravity_takes_a_quotas_reset_from_the_plan_usage() {
+    let at = |hours: i64| {
+        (chrono::Utc::now() + chrono::Duration::hours(hours))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let bucket = |window: &str, remaining: f64, reset: String| {
+        json!({"id": window, "name": window, "window": window,
+               "remaining_fraction": remaining, "reset_time": reset})
+    };
+    let group = |name: &str, models: &str, buckets: Vec<Value>| {
+        json!({"name": name, "description": format!("Models within this group: {models}"),
+               "buckets": buckets})
+    };
+    let usage = json!({"command": {"name": "usage", "data": {"groups": [
+        group("Gemini Models", "Gemini 4 Neon, Gemini 3.8 Flash", vec![
+            bucket("weekly", 0.4, at(90)),
+            bucket("5h", 0.0, at(2)),
+        ]),
+        group("Claude and GPT models", "Claude Opus 5.5", vec![bucket("5h", 0.0, at(4))]),
+    ]}}});
+    let fake = Fake::new(json!({
+        "usage": usage,
+        "turns": [[{"fail": QUOTA}], [{"text": "Must not run."}]]
+    }));
+    let (_, cause, _) = until_paused(&fake).await;
+    let reset = reset_in(&cause);
+    assert!((7_195..=7_200).contains(&reset), "{reset}");
+    assert_eq!(fake.logged("prompt").len(), 1, "{}", fake.log());
+
+    // With neither, the reset isn't known.
+    let fake = Fake::new(json!([[{"fail": QUOTA}]]));
+    let (_, cause, _) = until_paused(&fake).await;
+    assert_eq!(
+        cause,
+        crate::ErrorRecoveryCause::UsageLimit {
+            resets_at_unix_ms: None
+        }
+    );
+}
+
 #[tokio::test]
 async fn antigravity_refuses_a_fallback_before_the_first_prompt() {
     let fake = Fake::new(json!({"fallback": true, "turns": [[{"text": "Must not run."}]]}));

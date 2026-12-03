@@ -5133,14 +5133,14 @@ impl ExternalCliRun {
         };
     }
 
-    /// Waits for the answer to the latest ask, up to [`USAGE_END_WAIT`], and
-    /// reports what it shows. A session closes right after its last turn,
-    /// so the answer to the ask as a turn ends is taken here.
-    async fn take_usage_answer(&mut self) -> Result<(), ArkoAgentsError> {
+    /// Waits for the answer to the latest ask, up to `wait`, and reports
+    /// what it shows. A session closes right after its last turn, so the
+    /// answer to the ask as a turn ends is taken here.
+    async fn take_usage_answer(&mut self, wait: Duration) -> Result<(), ArkoAgentsError> {
         let Some(reply) = self.usage_reply.take() else {
             return Ok(());
         };
-        let answer = tokio::time::timeout(USAGE_END_WAIT, reply)
+        let answer = tokio::time::timeout(wait, reply)
             .await
             .ok()
             .and_then(Result::ok);
@@ -5466,7 +5466,7 @@ impl ExternalCliRun {
             && self.plan_usage.is_some()
         {
             self.ask_usage(session).await;
-            self.take_usage_answer().await?;
+            self.take_usage_answer(USAGE_END_WAIT).await?;
         }
         // A retry series ends with its turn, also one that failed, and so
         // does a response that streamed without finishing.
