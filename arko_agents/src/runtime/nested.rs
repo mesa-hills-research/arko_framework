@@ -67,10 +67,13 @@ impl QuestionDesk {
 /// What a nested `ask_user` or `close_questions` asks of the task's loop.
 pub(super) enum QuestionRequest {
     /// Number `questions` and record them as open, and reply with them.
+    /// `requests` takes their withdrawal if the call goes before the host
+    /// took them.
     Ask {
         questions: Vec<Question>,
         wait: bool,
         reply: oneshot::Sender<PlannedAsk>,
+        requests: mpsc::UnboundedSender<QuestionRequest>,
     },
     /// The answer to `ids` came. Those the host no longer has open are
     /// settled.
@@ -91,10 +94,13 @@ const WITHDRAWN: &str = "The call that asked them was stopped before they were a
 
 /// A nested `ask_user`'s questions as the loop numbered them, whether the
 /// agent waits for the answer, and the call's result when it doesn't.
+/// Until the call disarms it, dropping it (the call went, with the plan or
+/// before the host took the questions) withdraws them.
 pub(super) struct PlannedAsk {
     asked: Vec<AskedQuestion>,
     wait: bool,
     result: String,
+    unpublished: Unpublished,
 }
 
 /// Takes `request` for the loop of `task`, whose host is `hook`, and which
@@ -111,6 +117,7 @@ pub(super) fn take_question(
             questions,
             wait,
             reply,
+            requests,
         } => {
             // A call stopped before the loop took its request asked nothing.
             if reply.is_closed() {
@@ -126,14 +133,19 @@ pub(super) fn take_question(
             );
             // Open, though not waited for by the task, which goes on.
             task.questions.record(&asked, false);
+            let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
             let planned = PlannedAsk {
                 asked: asked.clone(),
                 wait,
                 result,
+                unpublished: Unpublished {
+                    requests,
+                    ids: Some(ids.clone()),
+                },
             };
-            if reply.send(planned).is_err() {
-                // The call stopped meanwhile.
-                let ids: Vec<&str> = asked.iter().map(|question| question.id.as_str()).collect();
+            if let Err(mut planned) = reply.send(planned) {
+                // The call went meanwhile, and the host never heard of them.
+                planned.unpublished.ids = None;
                 task.questions.settle(&ids);
                 return None;
             }
@@ -173,12 +185,12 @@ pub(super) fn take_question(
 
 /// Withdraws a nested ask's questions if its call is dropped after the loop
 /// recorded them and before the host took them.
-struct Unpublished<'a> {
-    requests: &'a mpsc::UnboundedSender<QuestionRequest>,
+pub(super) struct Unpublished {
+    requests: mpsc::UnboundedSender<QuestionRequest>,
     ids: Option<Vec<String>>,
 }
 
-impl Drop for Unpublished<'_> {
+impl Drop for Unpublished {
     fn drop(&mut self) {
         if let Some(ids) = self.ids.take() {
             let _ = self.requests.send(QuestionRequest::Withdraw { ids });
@@ -480,24 +492,22 @@ impl NestedCalls {
             questions,
             wait,
             reply,
+            requests: desk.requests.clone(),
         };
         if desk.requests.send(request).is_err() {
             return lost();
         }
+        // Until the host has taken them, a stop withdraws them.
         let Ok(PlannedAsk {
             asked,
             wait,
             result,
+            mut unpublished,
         }) = planned.await
         else {
             return lost();
         };
         let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
-        // Until the host has taken them, a stop withdraws them.
-        let mut unpublished = Unpublished {
-            requests: &desk.requests,
-            ids: Some(ids.clone()),
-        };
         let Some(hook) = &desk.hook else {
             return lost();
         };

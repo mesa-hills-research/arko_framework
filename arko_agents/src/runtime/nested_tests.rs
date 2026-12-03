@@ -1647,3 +1647,94 @@ async fn a_nested_ask_stopped_before_it_was_taken_asks_nothing() {
     assert!(hook.recorded.lock().unwrap().is_empty());
     assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
 }
+
+/// A host that tells when the task recorded questions, and counts the asks
+/// it took.
+#[derive(Default)]
+struct Recording {
+    recorded: tokio::sync::Notify,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::handover::HandoverHook for Recording {
+    fn takes_questions_in_calls(&self) -> bool {
+        true
+    }
+
+    fn questions_asked(&self, _: &Task, _: &[crate::questions::AskedQuestion], _: bool) {
+        self.recorded.notify_one();
+    }
+
+    fn ask_in_call(
+        &self,
+        _: crate::questions::CallQuestions,
+    ) -> futures::future::BoxFuture<'static, Result<String, String>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok("An answer.".into()) })
+    }
+}
+
+/// A tool whose nested ask is dropped once the task recorded its questions
+/// and before the call read the loop's reply.
+struct DropsItsPlan(Arc<Recording>);
+
+impl std::fmt::Debug for DropsItsPlan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DropsItsPlan")
+    }
+}
+
+#[async_trait]
+impl Tool for DropsItsPlan {
+    fn definition(&self) -> ToolDefinition {
+        DropsItsAsk.definition()
+    }
+
+    async fn execute(
+        &self,
+        context: &TaskContext<'_>,
+        _: HashMap<String, Value>,
+    ) -> Result<String, ToolError> {
+        let nested = context.nested.as_ref().unwrap();
+        let params = HashMap::from([(
+            "questions".to_string(),
+            serde_json::json!([{"question": "Which one?"}]),
+        )]);
+        let mut asking = Box::pin(nested.call("ask_user", params));
+        assert!(futures::poll!(asking.as_mut()).is_pending());
+        self.0.recorded.notified().await;
+        drop(asking);
+        Ok("Dropped with its plan unread.".into())
+    }
+}
+
+/// A nested ask dropped after the task recorded its questions, and before
+/// the host took them, closes them, so none stays open that no one saw.
+#[tokio::test]
+async fn a_nested_ask_dropped_before_the_host_took_it_closes_its_questions() {
+    let workspace = workspace();
+    let hook = Arc::new(Recording::default());
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DropsItsPlan(hook.clone())));
+    registry.register(Arc::new(crate::tool::builtins::AskUserTool));
+    let (mut agent, mut events, _commands) = agent(asking_config(), registry, &workspace);
+    agent.handover_hook = Some(hook.clone());
+    agent
+        .scripted_responses
+        .get_mut()
+        .unwrap()
+        .extend([turn(vec![caller_call(serde_json::json!([]))]), complete()]);
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(workspace).unwrap();
+    assert_eq!(outer_result(&task), "Dropped with its plan unread.");
+    assert_eq!(hook.asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
+    let events = drain(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::QuestionsClosed { ids, .. } if ids == &["q1".to_string()]
+    )));
+}

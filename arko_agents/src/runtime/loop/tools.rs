@@ -306,7 +306,12 @@ impl AgentLoop {
                     if let Some(stopped) = stopped {
                         if interruptible {
                             // The calls still running are dropped, and those
-                            // that finished keep their outcomes.
+                            // that finished keep their outcomes. Questions
+                            // they leave unasked are withdrawn.
+                            drop(calls);
+                            while let Ok(request) = questions.try_recv() {
+                                self.take_nested_question(request).await;
+                            }
                             return GroupRun { outcomes, stop: Some(stopped) };
                         }
                         // Taken after the calls return, and later commands
