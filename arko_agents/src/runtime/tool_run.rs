@@ -287,13 +287,14 @@ pub(super) async fn run_tool(
 /// outer call's stop signal. The middleware's `before` and `after` see it,
 /// and it runs under its time limit, in the foreground, with no images
 /// kept, no interception and no [`NestedCalls`] of its own. Its context
-/// signal never fires, since only the outer call's end lets the model read
-/// what arrived. `starting` is called once `before` lets it run, as the
-/// tool starts.
+/// signal is `context_arrived`, the outer call's, so a call that waits ends
+/// as the outer call would. `starting` is called once `before` lets it run,
+/// as the tool starts.
 pub(super) async fn run_nested(
     environment: Arc<RunEnvironment>,
     run: ToolRun,
     stop: StopSignal,
+    context_arrived: ContextSignal,
     starting: impl FnOnce(),
 ) -> RunOutcome {
     if let Some(outcome) = before(&environment, &run).await {
@@ -303,7 +304,7 @@ pub(super) async fn run_nested(
     let signals = CallSignals {
         stop,
         moved: MoveSignal::never(),
-        context_arrived: ContextSignal::never(),
+        context_arrived,
     };
     execute(environment, run, signals, None, true).await
 }
@@ -414,6 +415,7 @@ fn execute(
                 run.tool_call_id,
                 &run.tool_name,
                 signals.stop.clone(),
+                signals.context_arrived.clone(),
             )),
             _ => None,
         };

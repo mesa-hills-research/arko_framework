@@ -14,7 +14,7 @@ use crate::task::Task;
 use crate::tool::builtins::{
     ASK_USER_TOOL_NAME, CLOSE_QUESTIONS_TOOL_NAME, COMPLETE_TASK_TOOL_NAME,
 };
-use crate::tool::{ToolBackground, ToolOutput, ToolRegistry};
+use crate::tool::{ContextSignal, ToolBackground, ToolOutput, ToolRegistry};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -250,9 +250,9 @@ pub enum NestedOutcome {
 ///    stop fires too when the call is dropped before its tool returns, so
 ///    work the tool left on a thread of its own ends with it. It doesn't
 ///    move to the background, and it gets no `nested` of its own. Its
-///    `context_arrived` never fires, since the model reads what arrived
-///    only once the outer call ends, so the outer call watches its own
-///    signal and decides when to return.
+///    `context_arrived` is the outer call's, so a call that waits ends as
+///    the outer call would, with its usual result, and the outer call
+///    decides when to return so the model reads what arrived.
 /// 5. Calls run one at a time, in the order they were made.
 /// 6. Each emits [`AgentEvent::NestedToolCallStarted`] and
 ///    [`AgentEvent::NestedToolCallFinished`], naming the outer call. A
@@ -269,6 +269,9 @@ pub struct NestedCalls {
     outer_tool_call_id: Uuid,
     outer_tool_name: String,
     stop: StopSignal,
+    /// The outer call's, which a call that waits ends at, as the outer call
+    /// would.
+    context_arrived: ContextSignal,
     /// Held while a call runs, so calls run one at a time in order.
     order: Arc<tokio::sync::Mutex<()>>,
     /// The first stop or pause a call met, for the outer call.
@@ -315,13 +318,14 @@ impl std::fmt::Debug for NestedCalls {
 
 impl NestedCalls {
     /// The calls of the outer call `outer_tool_call_id` of `outer_tool_name`,
-    /// which stop with `stop`.
+    /// which stop with `stop` and see the outer call's `context_arrived`.
     pub(super) fn new(
         environment: Arc<RunEnvironment>,
         gate: Arc<Gate>,
         outer_tool_call_id: Uuid,
         outer_tool_name: &str,
         stop: StopSignal,
+        context_arrived: ContextSignal,
     ) -> Self {
         Self {
             environment,
@@ -329,6 +333,7 @@ impl NestedCalls {
             outer_tool_call_id,
             outer_tool_name: outer_tool_name.to_string(),
             stop,
+            context_arrived,
             order: Arc::default(),
             halt: Arc::default(),
             records: Arc::default(),
@@ -531,7 +536,7 @@ impl NestedCalls {
             questions: crate::questions::questions_text(&asked),
             asked,
             wait,
-            context_arrived: self.environment.call_signal(),
+            context_arrived: self.context_arrived.clone(),
         });
         // The host takes them as the ask is first polled.
         let first = futures::poll!(&mut asking);
@@ -611,11 +616,14 @@ impl NestedCalls {
             message_to_agent: None,
             recovering: false,
         };
-        let outcome =
-            tool_run::run_nested(self.environment.clone(), run, self.stop.clone(), || {
-                self.started(tool_call_id, tool_name)
-            })
-            .await;
+        let outcome = tool_run::run_nested(
+            self.environment.clone(),
+            run,
+            self.stop.clone(),
+            self.context_arrived.clone(),
+            || self.started(tool_call_id, tool_name),
+        )
+        .await;
         let (state, ended) = match outcome {
             RunOutcome::Finished { output, .. } => (
                 NestedState::Ran { failed: false },

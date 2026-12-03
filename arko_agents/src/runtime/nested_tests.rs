@@ -39,6 +39,8 @@ enum Ends {
     /// Leaves work on a task of its own, which logs when the call's stop
     /// fires, and waits as long as it says.
     Detached(Duration),
+    /// Returns once context arrives for the model.
+    UntilContext,
 }
 
 /// A tool with a path parameter that logs its calls.
@@ -99,6 +101,10 @@ impl Tool for Target {
             Ends::Waits(time) => {
                 tokio::time::sleep(*time).await;
                 Ok("waited".into())
+            }
+            Ends::UntilContext => {
+                context.context_arrived.arrived().await;
+                Ok("context arrived".into())
             }
             Ends::Detached(time) => {
                 let stop = context.stop.clone();
@@ -1136,11 +1142,36 @@ fn nested_calls(registry: ToolRegistry, events: mpsc::Sender<AgentEvent>) -> Nes
     nested_calls_with(registry, events, None)
 }
 
+/// [`nested_calls`] of an outer call whose context signal is `context`.
+fn nested_calls_seeing(
+    registry: ToolRegistry,
+    events: mpsc::Sender<AgentEvent>,
+    context: crate::tool::ContextSignal,
+) -> NestedCalls {
+    nested_calls_of(registry, events, None, context)
+}
+
 /// [`nested_calls`] with `middleware`.
 fn nested_calls_with(
     registry: ToolRegistry,
     events: mpsc::Sender<AgentEvent>,
     middleware: Option<Arc<dyn ToolExecutionMiddleware>>,
+) -> NestedCalls {
+    nested_calls_of(
+        registry,
+        events,
+        middleware,
+        crate::tool::ContextSignal::never(),
+    )
+}
+
+/// [`nested_calls_with`] of an outer call whose context signal is
+/// `context`.
+fn nested_calls_of(
+    registry: ToolRegistry,
+    events: mpsc::Sender<AgentEvent>,
+    middleware: Option<Arc<dyn ToolExecutionMiddleware>>,
+    context: crate::tool::ContextSignal,
 ) -> NestedCalls {
     let config = config(ToolCallingMode::Native, &tools());
     let gate = Arc::new(super::super::nested::Gate {
@@ -1173,6 +1204,7 @@ fn nested_calls_with(
         Uuid::new_v4(),
         "caller",
         crate::stop::StopSignal::never(),
+        context,
     )
 }
 
@@ -1754,4 +1786,24 @@ fn the_tools_a_call_may_reach_are_listed_by_name() {
     for refused in ["caller", "complete_task"] {
         assert!(!names.contains(&refused.to_string()), "{names:?}");
     }
+}
+
+/// A call that waits from inside a call sees the outer call's context
+/// signal, so it ends as the outer call would, with its own result.
+#[tokio::test]
+async fn a_nested_wait_ends_when_context_arrives_for_the_outer_call() {
+    let log = Arc::new(Log::default());
+    let (events, _received) = mpsc::channel(100);
+    let source = ContextSource::new();
+    let calls = nested_calls_seeing(
+        registry(&log, &[("a", Ends::UntilContext)]),
+        events,
+        source.signal(),
+    );
+    let run = tokio::spawn(async move { calls.call("a", HashMap::new()).await });
+    logged(&log, "start a").await;
+    assert!(!run.is_finished());
+    source.notify();
+    let outcome = timeout(Duration::from_secs(5), run).await.unwrap().unwrap();
+    assert_eq!(describe(&outcome), "finished: context arrived");
 }
