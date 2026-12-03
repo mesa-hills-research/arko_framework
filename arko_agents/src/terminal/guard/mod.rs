@@ -197,6 +197,26 @@ impl CommandGuard {
         self.check_write_on(&real, tool, path, working_directory)
     }
 
+    /// Checks the folder `path` as the workspace of a worker that `tool`
+    /// starts while working in `working_directory`, with `session` as in
+    /// [`check_write`](Self::check_write). The worker changes files inside
+    /// it, so the folder is judged as a write to an entry in it would be, by
+    /// its real path: in a home working directory, a worker can't start in
+    /// `~/.ssh`, but may in the home directory or a project.
+    pub fn check_workspace(
+        &self,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+        session: Option<&Path>,
+    ) -> Result<(), CommandRefusal> {
+        if self.dangerously_allow_all_commands {
+            return Ok(());
+        }
+        let real = Host::from_environment(self, working_directory, session, true);
+        self.check_on_disk(&real, tool, path, working_directory, Op::Workspace)
+    }
+
     /// [`check_write`](Self::check_write), with `real` as what the guard
     /// knows of the machine, its folders by their real paths.
     fn check_write_on(
@@ -205,6 +225,20 @@ impl CommandGuard {
         tool: &str,
         path: &str,
         working_directory: &Path,
+    ) -> Result<(), CommandRefusal> {
+        self.check_on_disk(real, tool, path, working_directory, Op::Write)
+    }
+
+    /// `op` by `tool` on `path`, named while working in `working_directory`,
+    /// judged by its real path on `real`. A workspace is judged as an entry
+    /// inside it.
+    fn check_on_disk(
+        &self,
+        real: &Host,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+        op: Op,
     ) -> Result<(), CommandRefusal> {
         let path = path.trim();
         let cant_follow = |shown: &Path, error: &dyn std::fmt::Display| CommandRefusal {
@@ -246,15 +280,19 @@ impl CommandGuard {
             seen.push(place.clone());
             let located = Located {
                 path: Some(path.clone()),
-                span: Span::Exact,
+                span: if op == Op::Workspace {
+                    Span::Into
+                } else {
+                    Span::Exact
+                },
                 pattern: String::new(),
                 speculative: false,
             };
-            let class = real.judge(&located, Op::Write);
+            let class = real.judge(&located, op);
             let through_link = place != crate::utils::normalize_path(&reading);
             let finding = Finding {
                 program: tool.to_string(),
-                op: Op::Write,
+                op,
                 target: path.display(real.style),
                 class: class.clone(),
                 note: through_link.then(|| "where its links lead".to_string()),
@@ -1027,6 +1065,8 @@ enum Op {
     Disk,
     /// A file tool's write, which creates or replaces a file.
     Write,
+    /// Starting a worker that works in the folder.
+    Workspace,
 }
 
 impl Op {
@@ -1036,6 +1076,7 @@ impl Op {
             Op::Move => "move",
             Op::Overwrite => "overwrite",
             Op::Append | Op::Write => "write to",
+            Op::Workspace => "start a worker in",
             Op::Permissions { .. } => "change the permissions of",
             Op::Disk => "reformat or repartition",
         }
@@ -1068,6 +1109,7 @@ impl Finding {
         let verb = self.op.verb();
         let action = format!("`{}` would {verb} `{}`", self.program, self.target);
         let files = self.op == Op::Write;
+        let workers = self.op == Op::Workspace;
         // The folders being in which allows changes, as in "inside {where}".
         let folders: Vec<String> = host
             .folders
@@ -1083,6 +1125,8 @@ impl Finding {
         };
         let may = if files {
             format!("The file tools may write files inside {them} or in a temporary directory.")
+        } else if workers {
+            format!("Workers may start inside {them} or in a temporary directory.")
         } else {
             format!(
                 "Commands may delete, move or overwrite files inside {them} or in a temporary directory."
@@ -1105,6 +1149,10 @@ impl Finding {
                     format!(
                         "Refused: {action}, which is {reason}{note}. The file tools can't write to the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
                     )
+                } else if workers {
+                    format!(
+                        "Refused: {action}, which is {reason}{note}. Workers can't start in the filesystem root, drive roots, the home directory's parents, top-level or system directories, mounted volumes, or devices."
+                    )
                 } else {
                     format!(
                         "Refused: {action}, which is {reason}{note}. Terminal commands can't delete, move, overwrite or reformat the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
@@ -1125,6 +1173,8 @@ impl Finding {
                         folder.display(style),
                         if files {
                             "The file tools may write files only in a temporary directory."
+                        } else if workers {
+                            "Workers may start only in a temporary directory."
                         } else {
                             "Commands may delete, move or overwrite files only in a temporary directory."
                         }

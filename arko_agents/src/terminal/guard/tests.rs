@@ -2389,6 +2389,42 @@ fn file_writes_are_judged_like_commands() {
     }
 }
 
+/// A worker's workspace is judged as a write inside it: in a home working
+/// directory a worker may start in the home directory or a project, not in
+/// a hidden folder, also through a link, nor in a protected place.
+#[cfg(unix)]
+#[test]
+fn workspaces_are_judged_like_writes_inside_them() {
+    let (_temp, home, host) = home_on_disk("");
+    let guard = CommandGuard::default();
+    let start = |path: &str| guard.check_on_disk(&host, "start_agent", path, &home, Op::Workspace);
+    for path in ["", ".", "Desktop/app", "Desktop/app/src"] {
+        assert_eq!(start(path), Ok(()), "{path}");
+    }
+    for path in [
+        ".ssh",
+        "~/.ssh",
+        "Desktop/app/keys",
+        "Desktop/app/a/d/../link",
+    ] {
+        let refusal = start(path).expect_err(path);
+        assert!(
+            refusal
+                .message
+                .starts_with("Refused: `start_agent` would start a worker in"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("such as `.ssh`"),
+            "{}",
+            refusal.message
+        );
+    }
+    let refusal = start("/etc").unwrap_err();
+    assert!(refusal.protected, "{}", refusal.message);
+}
+
 /// A working directory through a link takes writes by its real path, and a
 /// relative one is the current directory's.
 #[cfg(unix)]
