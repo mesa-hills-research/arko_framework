@@ -385,12 +385,15 @@ pub fn quota_reached(reason: &str) -> Option<QuotaReached> {
 }
 
 /// The time at the start of `text` as agy writes it, such as `4h30m50s`,
-/// `117h23m2s` or `45m`.
+/// `117h23m2s` or `45m`. Every number needs its unit, and the time ends at
+/// the end of `text` or at a character that is neither a letter nor a digit,
+/// with no more numbers after it ("1s 35m"). Anything else isn't read, rather
+/// than read in part.
 fn agy_duration(text: &str) -> Option<Duration> {
     let mut seconds: u64 = 0;
     let mut number: Option<u64> = None;
     let mut parts = 0;
-    for c in text.chars() {
+    for (at, c) in text.char_indices() {
         if let Some(digit) = c.to_digit(10) {
             number = Some(
                 number
@@ -405,15 +408,19 @@ fn agy_duration(text: &str) -> Option<Duration> {
             'h' => 60 * 60,
             'm' => 60,
             's' => 1,
-            _ => break,
+            c if c.is_alphanumeric() => return None,
+            _ => {
+                let rest = text[at..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                if rest.starts_with(|c: char| c.is_ascii_digit()) {
+                    return None;
+                }
+                break;
+            }
         };
-        let Some(count) = number.take() else {
-            break;
-        };
-        seconds = seconds.saturating_add(count.saturating_mul(unit));
+        seconds = seconds.saturating_add(number.take()?.saturating_mul(unit));
         parts += 1;
     }
-    (parts > 0).then(|| Duration::from_secs(seconds))
+    (parts > 0 && number.is_none()).then(|| Duration::from_secs(seconds))
 }
 
 /// Whether agy's log says it couldn't load `agent` and ran its default agent
@@ -1780,7 +1787,24 @@ for line in sys.stdin:
             Some(crate::retry::MAX_SERVER_DELAY_HINT)
         );
         assert_eq!(resets_in("Individual quota reached."), None);
-        assert_eq!(resets_in("Individual quota reached. Resets in soon."), None);
+        // A time not read whole isn't read in part.
+        for unread in [
+            "soon",
+            "1s35.",
+            "45",
+            "45 minutes",
+            "45mins",
+            "500ms",
+            "h4.",
+            "1s 35m.",
+            "1h, 20m",
+        ] {
+            assert_eq!(
+                resets_in(&format!("Individual quota reached. Resets in {unread}")),
+                None,
+                "{unread}"
+            );
+        }
         // Other failures are no quota.
         assert_eq!(quota_reached("UNAVAILABLE (code 503): Try again"), None);
         assert_eq!(
