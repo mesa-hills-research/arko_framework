@@ -638,7 +638,8 @@ happens when an agent would otherwise stop for a person:
   default, `ErrorRecoveryPolicy::Automatic`, recovers without an attempt limit.** After
   an outage it waits (30 seconds, growing to 15 minutes while failures repeat) and
   sends the request again unchanged. At a plan usage limit it waits until the limit
-  resets. After tool errors it continues. It fails the run with a clear reason on
+  resets, and when the provider didn't say when, the agent pauses for the caller. After
+  tool errors it continues. It fails the run with a clear reason on
   errors that retrying can't fix (authentication, invalid requests), on refusals that
   stand after the agent's refusal fallback, and on responses the runtime can't use.
   A `Middleware` pause, including an execution-middleware hook error, always returns

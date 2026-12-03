@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### A usage limit with no known reset returns to the caller
+
+- Under `ErrorRecoveryPolicy::Automatic` and `Limited`, a pause at a plan usage limit whose
+  provider didn't say when it resets (`ErrorRecoveryCause::UsageLimit { resets_at_unix_ms: None }`)
+  pauses the agent for the caller, and the run call returns `AgentPaused`. It was sent again after
+  a wait growing from 30 seconds to 15 minutes, which only hit the limit again, without end. A
+  subagent fails, and a message continues it. A usage limit with a known reset still waits for it.
+
 ### The wait tools say how long a wait lasts
 
 - `wait_for_agents` says it ends when other context, such as a note, arrives, and that with

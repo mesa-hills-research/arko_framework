@@ -1681,7 +1681,7 @@ Workflows run without human input by default. The managed paths (`run_agent`, `c
 
 | `ErrorRecoveryPolicy` | Behaviour |
 |---|---|
-| `Automatic` (default) | After the agent's own retries run out, outages wait 30 s, doubling to 15 min while pauses repeat (and at least the provider's requested delay), then resend unchanged. Plan usage limits wait until the reset plus 5 s. Tool errors continue at once. Each wait gets up to 30 s of random extra time. Non-retryable errors, refusals and unusable responses fail the task with a reason. The failure keeps the error's kind (`AgentResult::failure_kind`), whatever it is. Monitor pauses and failed verifier reviews return to the caller. Nothing is added to the conversation. |
+| `Automatic` (default) | After the agent's own retries run out, outages wait 30 s, doubling to 15 min while pauses repeat (and at least the provider's requested delay), then resend unchanged. Plan usage limits wait until the reset plus 5 s, and one with no known reset returns to the caller. Tool errors continue at once. Each wait gets up to 30 s of random extra time. Non-retryable errors, refusals and unusable responses fail the task with a reason. The failure keeps the error's kind (`AgentResult::failure_kind`), whatever it is. Monitor pauses and failed verifier reviews return to the caller. Nothing is added to the conversation. |
 | `Limited { max }` | As `Automatic`, for at most `max` recoveries per call that drives the agent. After that, a pause it would recover from fails the task. `0` recovers nothing. |
 | `ReturnToCaller` | Every error-recovery pause returns `AgentPaused` with `AgentPause::ErrorRecovery` (`VerifierFailed` for a completion its verifier couldn't review). |
 
