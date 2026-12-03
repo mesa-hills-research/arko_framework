@@ -292,6 +292,7 @@ impl Host {
             None => vec![Located {
                 path: Some(path),
                 span: Span::Exact,
+                pattern: String::new(),
                 speculative: false,
             }],
             Some((prefix, part)) => {
@@ -304,6 +305,7 @@ impl Host {
                     } else {
                         Span::Child
                     },
+                    pattern: part.to_string(),
                     speculative: false,
                 }]
             }
@@ -320,8 +322,12 @@ impl Host {
         match place.span {
             Span::Exact | Span::Contents => self.classify(path, op, place.speculative),
             Span::Child => {
+                // The pattern names one of the entries on the way to the
+                // home directory only if it could match its name.
                 let holds_home = self.home.as_ref().is_some_and(|home| {
-                    path.contains(self.style, home) && !path.equals(self.style, home)
+                    path.contains(self.style, home)
+                        && !path.equals(self.style, home)
+                        && could_match(&place.pattern, &home.parts[path.parts.len()], self.style)
                 });
                 if holds_home {
                     return Class::Protected("a parent of the home directory");
@@ -479,11 +485,61 @@ impl Host {
     }
 }
 
+/// Whether the shell pattern `pattern` could match `name`. A value only
+/// known when the command runs matches anything, and a bracket expression
+/// any one character.
+fn could_match(pattern: &str, name: &str, style: PathStyle) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let same =
+        |a: char, b: char| a == b || (style.ignore_case && a.to_lowercase().eq(b.to_lowercase()));
+    // `matches[j]` is whether the pattern so far matches the first `j`
+    // characters of the name.
+    let mut matches = vec![false; name.len() + 1];
+    matches[0] = true;
+    let mut i = 0;
+    while i < pattern.len() {
+        let c = pattern[i];
+        let mut next = vec![false; name.len() + 1];
+        match c {
+            '*' | MAYBE_EMPTY | NONEMPTY => {
+                // Any run of characters, at least one for a value that isn't
+                // empty.
+                let at_least = usize::from(c == NONEMPTY);
+                let mut reached = false;
+                for (j, slot) in next.iter_mut().enumerate().skip(at_least) {
+                    reached |= matches[j - at_least];
+                    *slot = reached;
+                }
+            }
+            '?' => next[1..].copy_from_slice(&matches[..name.len()]),
+            '[' if !style.windows && pattern[i + 1..].contains(&']') => {
+                next[1..].copy_from_slice(&matches[..name.len()]);
+                // Past the bracket expression, whose first `]` is part of it.
+                i += 2;
+                while i < pattern.len() && pattern[i] != ']' {
+                    i += 1;
+                }
+            }
+            literal => {
+                for (j, slot) in next.iter_mut().enumerate().skip(1) {
+                    *slot = matches[j - 1] && same(literal, name[j - 1]);
+                }
+            }
+        }
+        matches = next;
+        i += 1;
+    }
+    matches[name.len()]
+}
+
 #[derive(Debug, Clone)]
 struct Located {
     /// `None` means the path is only known when the command runs.
     path: Option<AbsPath>,
     span: Span,
+    /// For [`Span::Child`], the pattern that names the entries.
+    pattern: String,
     /// The path assumes an unknown value is empty.
     speculative: bool,
 }
@@ -493,6 +549,7 @@ impl Located {
         Self {
             path: None,
             span: Span::Exact,
+            pattern: String::new(),
             speculative: false,
         }
     }
@@ -1148,6 +1205,7 @@ impl Analysis<'_> {
             Some(cwd) => vec![Located {
                 path: Some(cwd.clone()),
                 span: Span::Contents,
+                pattern: String::new(),
                 speculative: false,
             }],
             None => vec![Located::unknown()],
@@ -1193,6 +1251,7 @@ impl Analysis<'_> {
             places.push(Located {
                 path: scope.cwd.clone(),
                 span,
+                pattern: String::new(),
                 speculative: false,
             });
         }
@@ -2008,6 +2067,7 @@ impl Analysis<'_> {
             let place = Located {
                 path: directory,
                 span: Span::Contents,
+                pattern: String::new(),
                 speculative: false,
             };
             self.record(&place, Op::Delete, program, ".", None);

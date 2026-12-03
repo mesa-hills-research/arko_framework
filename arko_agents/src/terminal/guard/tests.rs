@@ -1777,3 +1777,69 @@ fn mktemp_templates_name_their_path() {
         ],
     );
 }
+
+/// A path whose start is only known when the command runs is checked from
+/// the root too, as that start may be empty or `/`. A pattern after it is
+/// a parent of the home directory only when it could name the directory
+/// that holds the home directory.
+#[test]
+fn an_unknown_start_is_checked_from_the_root_by_what_follows() {
+    let guard = CommandGuard {
+        allow_outside_workspace: true,
+        ..CommandGuard::default()
+    };
+    for (expected, command) in [
+        (
+            Allowed,
+            r#"dest=$1; tmp="$(dirname "$dest")/.$(basename "$dest").pool-new"; mv -T "$tmp" "$dest""#,
+        ),
+        (
+            Allowed,
+            r#"target=$1; mv "${target%/*}/.${target##*/}.install.$$" "$target""#,
+        ),
+        (Protected, r#"rm -rf "$(dirname "$0")"/.."#),
+        (Protected, r#"X=$1; rm -rf "$X"/h*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/home/b*"#),
+    ] {
+        assert_eq!(
+            verdict(&guard, &linux(), ShellDialect::Posix, command),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn patterns_match_names_as_the_shell_does() {
+    let linux = linux_style();
+    let mac = PathStyle {
+        windows: false,
+        ignore_case: true,
+    };
+    for (pattern, name, style, expected) in [
+        ("h*", "home", linux, true),
+        ("*", "", linux, true),
+        ("\u{2}", "", linux, false),
+        ("\u{2}e", "home", linux, true),
+        ("h?me", "home", linux, true),
+        ("[gh]ome", "home", linux, true),
+        ("[]x]ome", "home", linux, true),
+        ("[]x]ome", "hhome", linux, false),
+        (".\u{1}.pool-new", "home", linux, false),
+        ("\u{1}.pool-new", "home", linux, false),
+        ("H*", "home", linux, false),
+        ("H*", "home", mac, true),
+        (
+            "*a*a*a*a*a*a*a*a*a*a*b",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            linux,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            could_match(pattern, name, style),
+            expected,
+            "{pattern:?} {name:?}"
+        );
+    }
+}
