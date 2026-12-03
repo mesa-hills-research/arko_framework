@@ -367,13 +367,17 @@ pub struct QuotaReached {
 }
 
 /// Whether a failed turn's `reason` ([`turn_failure`]) says the plan's quota
-/// is reached, as in "Individual quota reached. Please upgrade your
-/// subscription to increase your limits. Resets in 4h30m50s.". Waiting until
-/// the reset is the only way past it, so the turn isn't sent again before.
+/// is reached, in agy's words for it: "Individual quota reached. Please
+/// upgrade your subscription to increase your limits. Resets in 4h30m50s.".
+/// Waiting until the reset is the only way past it, so the turn isn't sent
+/// again before. Another message that names a quota, such as a short
+/// per-minute limit, is no plan quota. `reason` may also be the warning as
+/// agy sends it, with its `⚠`.
 pub fn quota_reached(reason: &str) -> Option<QuotaReached> {
+    let reason = reason.rsplit_once('⚠').map_or(reason, |(_, after)| after);
     // (ASCII lower case keeps every byte where it was.)
-    let lower = reason.to_ascii_lowercase();
-    if !lower.contains("quota reached") {
+    let lower = reason.trim().to_ascii_lowercase();
+    if !lower.starts_with("individual quota reached") {
         return None;
     }
     const RESETS_IN: &str = "resets in ";
@@ -1773,6 +1777,7 @@ for line in sys.stdin:
                 resets_in: Some(Duration::from_secs(4 * 3600 + 30 * 60 + 50))
             })
         );
+        assert_eq!(quota_reached(&text), quota_reached(QUOTA));
         let resets_in = |reason: &str| quota_reached(reason).unwrap().resets_in;
         assert_eq!(
             resets_in("Individual quota reached. Resets in 117h23m2s."),
@@ -1805,8 +1810,14 @@ for line in sys.stdin:
                 "{unread}"
             );
         }
-        // Other failures are no quota.
+        // Other failures are no quota, a short limit that names one included.
         assert_eq!(quota_reached("UNAVAILABLE (code 503): Try again"), None);
+        assert_eq!(
+            quota_reached(
+                "RESOURCE_EXHAUSTED (code 429): Per-minute quota reached. Retry in 2 seconds."
+            ),
+            None
+        );
         assert_eq!(
             quota_reached("Too many requests. Retry in 2 seconds."),
             None
