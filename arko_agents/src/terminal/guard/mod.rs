@@ -625,6 +625,7 @@ impl Host {
         if !style.windows {
             let mount = (path.parts.len() == 2
                 && matches!(path.parts[0].as_str(), "Volumes" | "mnt" | "media"))
+                || (path.parts.len() == 3 && path.parts[0] == "media")
                 || (path.parts.len() == 4 && path.parts[0] == "run" && path.parts[1] == "media");
             if mount {
                 return Class::Protected("a mounted volume");
@@ -766,12 +767,13 @@ impl Host {
 
     /// How many levels inside `folder` hold whole projects, or folders of
     /// them, when it is a general folder. Deleting and moving start below
-    /// them. The home directory, a drive and a mounted volume have two
-    /// (`~/Desktop/app`, `~/code/app`, `D:\Work\app`), other general
-    /// folders one (`~/Desktop/app` in Desktop). The filesystem root, the
-    /// folders that hold homes or drives, and the temporary directories
-    /// aren't general here. The first are protected, and anything inside the
-    /// temporary directories may change.
+    /// them. The home directory, a drive, a mounted volume and the folders
+    /// that hold volumes have two (`~/Desktop/app`, `~/code/app`,
+    /// `D:\Work\app`, `/mnt/data/app`), other general folders one
+    /// (`~/Desktop/app` in Desktop). A temporary directory has none, as
+    /// anything inside it may change, but not the directory itself. The
+    /// filesystem root and the folder that holds the homes aren't general
+    /// here, as they are protected.
     fn levels(&self, folder: &AbsPath) -> Option<usize> {
         let style = self.style;
         if self
@@ -782,15 +784,24 @@ impl Host {
             return Some(2);
         }
         if self.temp.iter().any(|temp| temp.equals(style, folder)) {
-            return None;
+            return Some(0);
         }
-        let parts = &folder.parts;
+        let parts: Vec<&str> = folder.parts.iter().map(String::as_str).collect();
         let drive = if style.windows {
             parts.is_empty() && folder.root != r"\\.\"
         } else {
-            matches!(parts.len(), 2 if matches!(parts[0].as_str(), "Volumes" | "mnt" | "media"))
-                || (parts.len() == 3 && parts[0] == "media")
-                || (parts.len() == 4 && parts[0] == "run" && parts[1] == "media")
+            // The folders that hold volumes, and the volumes.
+            matches!(
+                parts.as_slice(),
+                ["Volumes" | "mnt"]
+                    | ["Volumes" | "mnt", _]
+                    | ["media"]
+                    | ["media", _]
+                    | ["media", _, _]
+                    | ["run", "media"]
+                    | ["run", "media", _]
+                    | ["run", "media", _, _]
+            )
         };
         if drive {
             return Some(2);

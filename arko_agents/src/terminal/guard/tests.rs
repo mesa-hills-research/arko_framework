@@ -1968,6 +1968,67 @@ fn drive_roots_as_working_directories() {
     assert!(message.contains("`/` is the filesystem root"), "{message}");
 }
 
+/// The folders that hold volumes and the temporary directories, as working
+/// directories, keep their volumes and what's near their top.
+#[test]
+fn folders_of_volumes_and_temporary_directories_as_working_directories() {
+    let in_folder = |folder: &str| {
+        host(
+            linux_style(),
+            folder,
+            "/home/ada",
+            &["/tmp", "/var/tmp"],
+            &[("HOME", "/home/ada")],
+        )
+    };
+    expect(
+        &in_folder("/mnt"),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf /mnt/data"),
+            (Outside, "rm -rf /mnt/data/project"),
+            (Outside, "rm -rf /mnt/c/Windows/System32"),
+            (Allowed, "rm -rf /mnt/data/project/src/x"),
+        ],
+    );
+    expect(
+        &in_folder("/Volumes"),
+        ShellDialect::Posix,
+        &[(Outside, "rm -rf /Volumes/Data/project")],
+    );
+    expect(
+        &in_folder("/media"),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf /media/ada/USB"),
+            (Outside, "rm -rf /media/ada/USB/project"),
+        ],
+    );
+    expect(
+        &in_folder("/run/media/ada"),
+        ShellDialect::Posix,
+        &[(Outside, "rm -rf /run/media/ada/USB/project")],
+    );
+    expect(
+        &in_folder("/tmp"),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf /tmp"),
+            (Protected, "rm -rf *"),
+            (Allowed, "rm -rf build"),
+            (Allowed, "rm -rf /tmp/run-1/*"),
+        ],
+    );
+    let on = CommandGuard {
+        allow_outside_workspace: true,
+        ..CommandGuard::default()
+    };
+    assert_eq!(
+        verdict(&on, &linux(), ShellDialect::Posix, "rm -rf /media/ada/USB"),
+        Protected
+    );
+}
+
 /// A standard folder, such as Desktop, holds projects directly, so started
 /// there, commands may change what's inside a project but not delete or
 /// move the project.
