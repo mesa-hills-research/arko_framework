@@ -241,9 +241,15 @@ impl CommandGuard {
         op: Op,
     ) -> Result<(), CommandRefusal> {
         let path = path.trim();
+        let what = if op == Op::Workspace {
+            "folder"
+        } else {
+            "file"
+        };
         let cant_follow = |shown: &Path, error: &dyn std::fmt::Display| CommandRefusal {
             message: format!(
-                "Refused: `{tool}` would write to `{}`, which the guard can't follow to its end ({error}). Name the file by its real path.",
+                "Refused: `{tool}` would {} `{}`, which the guard can't follow to its end ({error}). Name the {what} by its real path.",
+                op.verb(),
                 shown.display()
             ),
             target: shown.display().to_string(),

@@ -2423,6 +2423,14 @@ fn workspaces_are_judged_like_writes_inside_them() {
     }
     let refusal = start("/etc").unwrap_err();
     assert!(refusal.protected, "{}", refusal.message);
+    let gone = start("Desktop/app/gone").unwrap_err();
+    assert!(
+        gone.message
+            .starts_with("Refused: `start_agent` would start a worker in")
+            && gone.message.ends_with("Name the folder by its real path."),
+        "{}",
+        gone.message
+    );
 }
 
 /// A working directory through a link takes writes by its real path, and a
