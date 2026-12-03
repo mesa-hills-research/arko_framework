@@ -650,7 +650,11 @@ fn posix(chars: &[char]) -> Vec<Command> {
 /// output otherwise.
 fn substitution(inner: &[char]) -> Piece {
     let text: String = inner.iter().collect();
-    let words: Vec<&str> = text.split_whitespace().collect();
+    // (Words on one line only, as a line break starts another command.)
+    let words: Vec<&str> = text
+        .split([' ', '\t'])
+        .filter(|word| !word.is_empty())
+        .collect();
     match words.as_slice() {
         ["pwd"] | ["pwd", "-L" | "-P"] => Piece::WorkingDirectory,
         ["mktemp", rest @ ..] => mktemp(rest).unwrap_or(Piece::Substitution(text)),
@@ -689,7 +693,12 @@ fn mktemp(arguments: &[&str]) -> Option<Piece> {
             options = false;
         } else if options && word.len() > 1 && word.starts_with('-') {
             if let Some(value) = word.strip_prefix("--tmpdir=") {
-                directory = Some(value);
+                // (An empty one is the temporary directory.)
+                if value.is_empty() {
+                    in_temp = true;
+                } else {
+                    directory = Some(value);
+                }
             } else if word == "--tmpdir" {
                 in_temp = true;
             } else if word == "--suffix" {

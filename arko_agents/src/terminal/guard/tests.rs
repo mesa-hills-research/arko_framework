@@ -2170,6 +2170,12 @@ fn mktemp_with_more_than_plain_words_is_only_known_when_it_runs() {
             ),
             (Outside, "d=$(mktemp -d -- -t.XXXX) && rm -rf \"$d\""),
             (Outside, "d=$(mktemp -d a.XXXX b.XXXX) && rm -rf \"$d\""),
+            (Outside, "d=$(mktemp -d --tmpdir\npwd) && rm -rf $d"),
+            (Outside, "d=$(mktemp -d --tmpdir\r\npwd) && rm -rf $d"),
+            (
+                Allowed,
+                "d=$(mktemp -d --tmpdir= run.XXXX) && rm -rf \"$d\"",
+            ),
             (Allowed, "d=$(mktemp -d --tmpdir run.XXXX) && rm -rf \"$d\""),
         ],
     );
@@ -2180,6 +2186,7 @@ fn mktemp_with_more_than_plain_words_is_only_known_when_it_runs() {
         &[
             (false, "echo $(mktemp -d; git push)"),
             (false, "echo $(mktemp -d $(git push))"),
+            (false, "echo $(mktemp -d\ngit push)"),
             (true, "echo $(mktemp -d)"),
         ],
     );
