@@ -281,7 +281,7 @@ fn entry(path: &Path, root: &Path) -> std::io::Result<Option<PathBuf>> {
 /// `symlink_metadata`, and a dangling link written `link/` would look like a
 /// missing name. A name that exists only as a link whose target is missing
 /// is refused.
-fn effective_path(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn effective_path(path: &Path) -> std::io::Result<PathBuf> {
     use std::io::ErrorKind;
     let path: PathBuf = path.components().collect();
     let mut prefix = path.as_path();

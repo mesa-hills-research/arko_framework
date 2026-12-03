@@ -3,6 +3,12 @@
 //! directory or its parents, top-level and system directories, mounted
 //! volumes, or devices. Paths outside the working directory need opt-in.
 //!
+//! A working directory that holds many unrelated things, such as the home
+//! directory, a drive or Desktop, is a general folder. There commands may
+//! change what's inside its ordinary folders, but not delete or move what is
+//! near its top, where one folder may be a whole project, nor touch its
+//! hidden files and folders (`~/.ssh`, `~/.bashrc`).
+//!
 //! This is a guard against accidents, not a sandbox. It reads the command
 //! text, including the shell's own words, variables it can resolve, `cd`, redirections,
 //! pipelines, and nested `sh -c`, `cmd /c`, and `powershell -Command`
@@ -56,7 +62,9 @@ impl ShellDialect {
 /// or a path outside the working directory.
 #[derive(Debug, Clone, Default)]
 pub struct CommandGuard {
-    /// Allow destructive commands on paths outside the working directory.
+    /// Allow destructive commands on paths outside the working directory,
+    /// and in a general working directory near its top or in its hidden
+    /// files and folders (see [`general_folders`](Self::general_folders)).
     /// Protected paths stay refused.
     pub allow_outside_workspace: bool,
     /// Paths outside the working directory that destructive commands may
@@ -64,6 +72,19 @@ pub struct CommandGuard {
     /// the job's working directory. Protected paths can't be allowed here,
     /// except a top-level directory named exactly.
     pub allowed_paths: Vec<PathBuf>,
+    /// Folders that hold many unrelated things, such as Desktop and
+    /// Documents, besides those the guard knows by itself (the home
+    /// directory, drive roots and mounted volumes). In a working directory
+    /// that is one of them, commands may change what's inside its folders,
+    /// but may not delete or move what's directly in it or touch its hidden
+    /// files and folders. In the home directory and on a drive, which hold
+    /// folders of projects, deleting and moving start a level further down.
+    pub general_folders: Vec<PathBuf>,
+    /// The sentence that ends a refusal [`allow_outside_workspace`](Self::allow_outside_workspace)
+    /// would lift, saying how the user allows it, such as "Only the user
+    /// can allow it, with /outside on." By default it is "Only the user can
+    /// allow it."
+    pub outside_hint: Option<String>,
     /// Turn the guard off. Every command runs as written, including ones
     /// that delete the filesystem root or the home directory, and the
     /// `rules` don't apply.
@@ -108,7 +129,7 @@ impl CommandGuard {
             return Ok(());
         }
         self.check_on(
-            &Host::from_environment(self, working_directory),
+            &Host::from_environment(self, working_directory, None, false),
             dialect,
             command,
         )
@@ -136,8 +157,8 @@ impl CommandGuard {
         let mut outside = None;
         for finding in analysis.findings {
             match finding.class {
-                Class::Protected(_) => return Err(finding.refusal(host)),
-                Class::Outside if !self.allow_outside_workspace && outside.is_none() => {
+                Class::Protected(_) => return Err(finding.refusal(host, self.hint())),
+                Class::Outside(_) if !self.allow_outside_workspace && outside.is_none() => {
                     outside = Some(finding);
                 }
                 _ => {}
@@ -146,7 +167,159 @@ impl CommandGuard {
         if let Some(refusal) = analysis.refusal {
             return Err(refusal);
         }
-        outside.map_or(Ok(()), |finding| Err(finding.refusal(host)))
+        outside.map_or(Ok(()), |finding| Err(finding.refusal(host, self.hint())))
+    }
+
+    /// Checks a file tool's write to `path` (`write_file`, `edit_file`),
+    /// named as `tool` got it while working in `working_directory`, with
+    /// `session` as the folder the session works in when the tool's agent
+    /// works elsewhere (a worker in its own workspace). The guard judges it
+    /// as it judges a command that writes to that path, so the file tools
+    /// and commands may change the same places.
+    ///
+    /// It reads the disk to judge the file the write would really change,
+    /// with links resolved, as the tool names it (with `..` taken by name)
+    /// and as the system reads it (with `..` after the link before it). A
+    /// path that starts with `~` is judged as the home directory's too, as
+    /// programs may read it so. A path the guard can't follow to its end,
+    /// such as one through a link to nowhere, is refused.
+    pub fn check_write(
+        &self,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+        session: Option<&Path>,
+    ) -> Result<(), CommandRefusal> {
+        if self.dangerously_allow_all_commands {
+            return Ok(());
+        }
+        let real = Host::from_environment(self, working_directory, session, true);
+        self.check_write_on(&real, tool, path, working_directory)
+    }
+
+    /// Checks the folder `path` as the workspace of a worker that `tool`
+    /// starts while working in `working_directory`, with `session` as in
+    /// [`check_write`](Self::check_write). The worker changes files inside
+    /// it, so the folder is judged as a write to an entry in it would be, by
+    /// its real path: in a home working directory, a worker can't start in
+    /// `~/.ssh`, but may in the home directory or a project.
+    pub fn check_workspace(
+        &self,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+        session: Option<&Path>,
+    ) -> Result<(), CommandRefusal> {
+        if self.dangerously_allow_all_commands {
+            return Ok(());
+        }
+        let real = Host::from_environment(self, working_directory, session, true);
+        self.check_on_disk(&real, tool, path, working_directory, Op::Workspace)
+    }
+
+    /// [`check_write`](Self::check_write), with `real` as what the guard
+    /// knows of the machine, its folders by their real paths.
+    fn check_write_on(
+        &self,
+        real: &Host,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+    ) -> Result<(), CommandRefusal> {
+        self.check_on_disk(real, tool, path, working_directory, Op::Write)
+    }
+
+    /// `op` by `tool` on `path`, named while working in `working_directory`,
+    /// judged by its real path on `real`. A workspace is judged as an entry
+    /// inside it.
+    fn check_on_disk(
+        &self,
+        real: &Host,
+        tool: &str,
+        path: &str,
+        working_directory: &Path,
+        op: Op,
+    ) -> Result<(), CommandRefusal> {
+        let path = path.trim();
+        let what = if op == Op::Workspace {
+            "folder"
+        } else {
+            "file"
+        };
+        let cant_follow = |shown: &Path, error: &dyn std::fmt::Display| CommandRefusal {
+            message: format!(
+                "Refused: `{tool}` would {} `{}`, which the guard can't follow to its end ({error}). Name the {what} by its real path.",
+                op.verb(),
+                shown.display()
+            ),
+            target: shown.display().to_string(),
+            protected: false,
+        };
+        let working_directory = if working_directory.as_os_str().is_empty() {
+            std::env::current_dir()
+        } else {
+            std::path::absolute(working_directory)
+        }
+        .map_err(|error| cant_follow(Path::new(path), &error))?;
+        let mut written = vec![working_directory.join(path)];
+        let home_relative =
+            path == "~" || path.starts_with("~/") || (cfg!(windows) && path.starts_with("~\\"));
+        if home_relative && let Some(home) = real.home_text() {
+            written.push(Path::new(&home).join(path[1..].trim_start_matches(['/', '\\'])));
+        }
+        // Each path as the tool opens it, with `..` taken by name, and as the
+        // system reads it.
+        let readings = written
+            .iter()
+            .flat_map(|path| [crate::utils::normalize_path(path), path.clone()]);
+        let mut seen = Vec::new();
+        let mut outside = None;
+        for reading in readings {
+            let place = crate::utils::effective_path(&reading)
+                .map_err(|error| cant_follow(&reading, &error))?;
+            if seen.contains(&place) {
+                continue;
+            }
+            let Some(path) = AbsPath::parse(real.style, &place.to_string_lossy(), None) else {
+                return Err(cant_follow(&reading, &"not a full path"));
+            };
+            seen.push(place.clone());
+            let located = Located {
+                path: Some(path.clone()),
+                span: if op == Op::Workspace {
+                    Span::Into
+                } else {
+                    Span::Exact
+                },
+                pattern: String::new(),
+                speculative: false,
+            };
+            let class = real.judge(&located, op);
+            let through_link = place != crate::utils::normalize_path(&reading);
+            let finding = Finding {
+                program: tool.to_string(),
+                op,
+                target: path.display(real.style),
+                class: class.clone(),
+                note: through_link.then(|| "where its links lead".to_string()),
+            };
+            match class {
+                Class::Allowed => {}
+                Class::Protected(_) => return Err(finding.refusal(real, self.hint())),
+                Class::Outside(_) => {
+                    if !self.allow_outside_workspace && outside.is_none() {
+                        outside = Some(finding.refusal(real, self.hint()));
+                    }
+                }
+            }
+        }
+        outside.map_or(Ok(()), Err)
+    }
+
+    fn hint(&self) -> &str {
+        self.outside_hint
+            .as_deref()
+            .unwrap_or("Only the user can allow it.")
     }
 }
 
@@ -156,14 +329,36 @@ impl CommandGuard {
 /// directory, the home and temporary directories, and the environment.
 struct Host {
     style: PathStyle,
+    /// Where relative paths start.
     workspace: Option<AbsPath>,
-    /// False when the working directory is itself protected (a home
-    /// directory or a root), so being inside it allows nothing.
-    workspace_usable: bool,
+    /// The folders being in which allows changes, and what each allows: the
+    /// working directory, and the session's folder when that is elsewhere.
+    folders: Vec<Folder>,
     home: Option<AbsPath>,
     temp: Vec<AbsPath>,
     allowed: Vec<AbsPath>,
+    /// General folders besides the home directory and drives.
+    general: Vec<AbsPath>,
     env: HashMap<String, String>,
+}
+
+/// A folder being in which allows changes in it, by its [`Grant`].
+#[derive(Debug, Clone)]
+struct Folder {
+    path: AbsPath,
+    grant: Grant,
+}
+
+/// What being in a working folder allows commands to change in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grant {
+    /// Everything in it.
+    All,
+    /// What is far enough inside its ordinary folders, as it is a general
+    /// folder (see [`Host::levels`]).
+    General,
+    /// Nothing, as it is itself this protected place.
+    Nothing(&'static str),
 }
 
 impl Host {
@@ -177,29 +372,69 @@ impl Host {
     ) -> Self {
         let mut host = Self {
             style,
-            workspace,
-            workspace_usable: false,
+            workspace: workspace.clone(),
+            folders: Vec::new(),
             home,
             temp,
             allowed,
+            general: Vec::new(),
             env,
         };
-        // A workspace that is itself a protected place (a root, the home
-        // directory, a system directory) grants nothing. One right under the
-        // root, such as `D:\Work` or `/data`, is fine. The rule that keeps
-        // top-level directories from being deleted guards the directory
-        // itself, not what's inside it, so it doesn't count here. Speculative
-        // paths skip it the same way.
-        host.workspace_usable = host.workspace.as_ref().is_some_and(|workspace| {
-            !matches!(
-                host.classify_path(workspace, Op::Delete, true),
-                Class::Protected(_)
-            )
-        });
+        host.add_folder(workspace);
         host
     }
 
-    fn from_environment(guard: &CommandGuard, working_directory: &Path) -> Self {
+    /// Adds `folder` to the folders being in which allows changes, by what
+    /// it is.
+    fn add_folder(&mut self, folder: Option<AbsPath>) {
+        let Some(path) = folder else {
+            return;
+        };
+        if self
+            .folders
+            .iter()
+            .any(|known| known.path.equals(self.style, &path))
+        {
+            return;
+        }
+        // A general folder allows what's far enough inside it. Any other
+        // that is itself a protected place (a root, a system directory)
+        // grants nothing. One right under the root, such as `D:\Work` or
+        // `/data`, is fine. The rule that keeps top-level directories from
+        // being deleted guards the directory itself, not what's inside it, so
+        // it doesn't count here. Speculative paths skip it the same way.
+        let grant = if self.levels(&path).is_some() {
+            Grant::General
+        } else {
+            match self.classify_path(&path, Op::Delete, true) {
+                Class::Protected(reason) => Grant::Nothing(reason),
+                _ => Grant::All,
+            }
+        };
+        self.folders.push(Folder { path, grant });
+    }
+
+    /// The same, with `folders` as the general folders besides the home
+    /// directory and drives.
+    fn with_general(mut self, folders: Vec<AbsPath>) -> Self {
+        self.general = folders;
+        let folders: Vec<AbsPath> = self.folders.drain(..).map(|folder| folder.path).collect();
+        for folder in folders {
+            self.add_folder(Some(folder));
+        }
+        self
+    }
+
+    /// What the guard knows of this machine, with `working_directory` and
+    /// `session` as the folders being in which allows changes. With `real`,
+    /// each folder it is told of is taken by its real path, with links
+    /// resolved, where it exists, to judge real paths by.
+    fn from_environment(
+        guard: &CommandGuard,
+        working_directory: &Path,
+        session: Option<&Path>,
+        real: bool,
+    ) -> Self {
         let style = PathStyle::host();
         let env: HashMap<String, String> = std::env::vars_os()
             .map(|(name, value)| {
@@ -214,6 +449,11 @@ impl Host {
                 path.to_path_buf()
             } else {
                 std::env::current_dir().ok()?.join(path)
+            };
+            let path = if real {
+                crate::utils::effective_path(&path).unwrap_or(path)
+            } else {
+                path
             };
             AbsPath::parse(style, &path.to_string_lossy(), None)
         };
@@ -248,7 +488,15 @@ impl Host {
             .iter()
             .filter_map(|path| absolute(&working_directory.join(path)))
             .collect();
-        Self::new(style, absolute(working_directory), home, temp, allowed, env)
+        let general = guard
+            .general_folders
+            .iter()
+            .filter_map(|path| absolute(path))
+            .collect();
+        let mut host = Self::new(style, absolute(working_directory), home, temp, allowed, env)
+            .with_general(general);
+        host.add_folder(session.and_then(absolute));
+        host
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -292,6 +540,7 @@ impl Host {
             None => vec![Located {
                 path: Some(path),
                 span: Span::Exact,
+                pattern: String::new(),
                 speculative: false,
             }],
             Some((prefix, part)) => {
@@ -304,6 +553,7 @@ impl Host {
                     } else {
                         Span::Child
                     },
+                    pattern: part.to_string(),
                     speculative: false,
                 }]
             }
@@ -314,33 +564,56 @@ impl Host {
         let Some(path) = &place.path else {
             return match op {
                 Op::Append | Op::Permissions { recursive: false } => Class::Allowed,
-                _ => Class::Outside,
+                _ => Class::Outside(Why::Unknown),
             };
         };
         match place.span {
             Span::Exact | Span::Contents => self.classify(path, op, place.speculative),
+            // As the guard can't tell a directory from a file, judged as the
+            // entry the moved one becomes inside it, which is as hidden or
+            // protected as the path.
+            Span::Into => self.classify(&self.entry(path, &place.pattern), op, place.speculative),
             Span::Child => {
                 let holds_home = self.home.as_ref().is_some_and(|home| {
                     path.contains(self.style, home) && !path.equals(self.style, home)
                 });
-                if holds_home {
-                    return Class::Protected("a parent of the home directory");
+                // At a root, the pattern may name the home directory's
+                // parents, system directories, mounted volumes or any other
+                // top-level directory, unless it names only hidden entries.
+                // Below one, it names the next parent of the home directory
+                // only if it could match its name.
+                let names_home = if path.parts.is_empty() {
+                    !place.pattern.starts_with('.')
+                } else {
+                    holds_home
+                        && self.home.as_ref().is_some_and(|home| {
+                            could_match(&place.pattern, &home.parts[path.parts.len()], self.style)
+                        })
+                };
+                if names_home {
+                    return Class::Protected(if holds_home {
+                        "a parent of the home directory"
+                    } else {
+                        "a top-level directory"
+                    });
                 }
-                self.classify(&path.child(), op, place.speculative)
+                self.classify(&self.entry(path, &place.pattern), op, place.speculative)
             }
         }
     }
 
     fn classify(&self, path: &AbsPath, op: Op, speculative: bool) -> Class {
         match (op, self.classify_path(path, op, speculative)) {
-            (Op::Append | Op::Permissions { recursive: false }, Class::Outside) => Class::Allowed,
+            (Op::Append | Op::Permissions { recursive: false }, Class::Outside(_)) => {
+                Class::Allowed
+            }
             (_, class) => class,
         }
     }
 
     fn classify_path(&self, path: &AbsPath, op: Op, speculative: bool) -> Class {
         let style = self.style;
-        let writes = matches!(op, Op::Overwrite | Op::Append);
+        let writes = matches!(op, Op::Overwrite | Op::Append | Op::Write);
         if style.windows {
             let is_nul = path
                 .parts
@@ -416,6 +689,7 @@ impl Host {
         if !style.windows {
             let mount = (path.parts.len() == 2
                 && matches!(path.parts[0].as_str(), "Volumes" | "mnt" | "media"))
+                || (path.parts.len() == 3 && path.parts[0] == "media")
                 || (path.parts.len() == 4 && path.parts[0] == "run" && path.parts[1] == "media");
             if mount {
                 return Class::Protected("a mounted volume");
@@ -458,16 +732,14 @@ impl Host {
         if system {
             return Class::Protected("a system directory");
         }
-        Class::Outside
+        self.in_folders(path, op)
     }
 
     fn granted(&self, path: &AbsPath) -> bool {
         let style = self.style;
-        (self.workspace_usable
-            && self
-                .workspace
-                .as_ref()
-                .is_some_and(|workspace| workspace.contains(style, path)))
+        self.folders
+            .iter()
+            .any(|folder| folder.grant == Grant::All && folder.path.contains(style, path))
             || self
                 .temp
                 .iter()
@@ -477,6 +749,225 @@ impl Host {
                 .iter()
                 .any(|allowed| allowed.contains(style, path))
     }
+
+    /// Whether being in a working folder that is general allows `op` on
+    /// `path`, which no grant covers, and why not otherwise.
+    fn in_folders(&self, path: &AbsPath, op: Op) -> Class {
+        let mut refusal = None;
+        for folder in &self.folders {
+            if !folder.path.contains(self.style, path) {
+                continue;
+            }
+            let class = match folder.grant {
+                Grant::All => Class::Allowed,
+                Grant::General => self.in_general(&folder.path, path, op),
+                Grant::Nothing(reason) => Class::Outside(Why::Nothing {
+                    folder: folder.path.clone(),
+                    reason,
+                }),
+            };
+            if class == Class::Allowed {
+                return class;
+            }
+            refusal.get_or_insert(class);
+        }
+        refusal.unwrap_or(Class::Outside(Why::Elsewhere))
+    }
+
+    /// Whether `op` on `path` in the general working folder `workspace` is
+    /// allowed. Each general folder from `workspace` down to `path` keeps
+    /// its hidden entries, and deletes and moves to what is far enough
+    /// inside it (see [`levels`](Self::levels)). Another user's home stays
+    /// out of reach.
+    fn in_general(&self, workspace: &AbsPath, path: &AbsPath, op: Op) -> Class {
+        let style = self.style;
+        let other_user = self.home.as_ref().is_some_and(|home| {
+            home.parts.len() >= 2
+                && path.parts.len() >= home.parts.len()
+                && home
+                    .parent()
+                    .is_some_and(|homes| homes.contains(style, path))
+                && !home.contains(style, path)
+        });
+        if other_user {
+            return Class::Outside(Why::OtherUser);
+        }
+        let deep = matches!(
+            op,
+            Op::Delete | Op::Move | Op::Permissions { recursive: true } | Op::Disk
+        );
+        for length in workspace.parts.len()..=path.parts.len() {
+            let folder = AbsPath {
+                root: path.root.clone(),
+                parts: path.parts[..length].to_vec(),
+            };
+            let Some(levels) = self.levels(&folder) else {
+                continue;
+            };
+            let rest = &path.parts[length..];
+            if let Some(name) = rest.first()
+                && self.hidden(&folder, name)
+            {
+                return Class::Outside(Why::Hidden {
+                    folder,
+                    name: name.clone(),
+                });
+            }
+            if deep && rest.len() <= levels {
+                let mut example = path.clone();
+                example
+                    .parts
+                    .extend((rest.len()..=levels).map(|_| "…".to_string()));
+                return Class::Outside(Why::Shallow {
+                    folder,
+                    depth: rest.len(),
+                    levels,
+                    example,
+                });
+            }
+        }
+        Class::Allowed
+    }
+
+    /// How many levels inside `folder` hold whole projects, or folders of
+    /// them, when it is a general folder. Deleting and moving start below
+    /// them. The home directory, a drive, a mounted volume and the folders
+    /// that hold volumes have two (`~/Desktop/app`, `~/code/app`,
+    /// `D:\Work\app`, `/mnt/data/app`), other general folders one
+    /// (`~/Desktop/app` in Desktop). A temporary directory has none, as
+    /// anything inside it may change, but not the directory itself. The
+    /// filesystem root and the folder that holds the homes aren't general
+    /// here, as they are protected.
+    fn levels(&self, folder: &AbsPath) -> Option<usize> {
+        let style = self.style;
+        if self
+            .home
+            .as_ref()
+            .is_some_and(|home| home.equals(style, folder))
+        {
+            return Some(2);
+        }
+        if self.temp.iter().any(|temp| temp.equals(style, folder)) {
+            return Some(0);
+        }
+        let parts: Vec<&str> = folder.parts.iter().map(String::as_str).collect();
+        let drive = if style.windows {
+            parts.is_empty() && folder.root != r"\\.\"
+        } else {
+            // The folders that hold volumes, and the volumes.
+            matches!(
+                parts.as_slice(),
+                ["Volumes" | "mnt"]
+                    | ["Volumes" | "mnt", _]
+                    | ["media"]
+                    | ["media", _]
+                    | ["media", _, _]
+                    | ["run", "media"]
+                    | ["run", "media", _]
+                    | ["run", "media", _, _]
+            )
+        };
+        if drive {
+            return Some(2);
+        }
+        self.general
+            .iter()
+            .any(|general| general.equals(style, folder))
+            .then_some(1)
+    }
+
+    /// Whether `name`, in the general folder `folder`, is hidden. A name
+    /// that starts with a dot is, and so is `~/Library` on macOS and
+    /// `AppData` in a Windows home, which hold settings the same way.
+    fn hidden(&self, folder: &AbsPath, name: &str) -> bool {
+        name.starts_with('.')
+            || self
+                .settings(folder)
+                .is_some_and(|settings| name.eq_ignore_ascii_case(settings))
+    }
+
+    /// The folder that holds settings in `folder` when it is the home
+    /// directory, `Library` on macOS and `AppData` on Windows.
+    fn settings(&self, folder: &AbsPath) -> Option<&'static str> {
+        let style = self.style;
+        let home = self
+            .home
+            .as_ref()
+            .is_some_and(|home| home.equals(style, folder));
+        if !home {
+            None
+        } else if style.windows {
+            Some("AppData")
+        } else if style.ignore_case {
+            Some("Library")
+        } else {
+            None
+        }
+    }
+
+    /// The entry inside `folder` that `pattern` names, a name or a shell
+    /// pattern. A pattern that may name a hidden entry gives one, so that it
+    /// is judged as hidden: one that starts with a dot or with a value only
+    /// known when the command runs, one that could name the folder of
+    /// settings, and on Windows one that starts with `*` or `?`, which match
+    /// a leading dot there. The other shells' `*` and `?` don't.
+    fn entry(&self, folder: &AbsPath, pattern: &str) -> AbsPath {
+        let wild = |c: char| {
+            matches!(c, '*' | '?' | MAYBE_EMPTY | NONEMPTY) || (!self.style.windows && c == '[')
+        };
+        if !pattern.is_empty() && !pattern.contains(wild) {
+            return folder.child_named(pattern);
+        }
+        let hidden = pattern.starts_with(['.', MAYBE_EMPTY, NONEMPTY])
+            || (self.style.windows && pattern.starts_with(['*', '?']))
+            || self
+                .settings(folder)
+                .is_some_and(|settings| could_match(pattern, settings, self.style));
+        if hidden {
+            folder.child_named(&format!(".{ANY_CHILD}"))
+        } else {
+            folder.child()
+        }
+    }
+}
+
+/// Whether the shell pattern `pattern` could match `name`. A value only
+/// known when the command runs matches any text, and a pattern with a
+/// bracket expression matches any name.
+fn could_match(pattern: &str, name: &str, style: PathStyle) -> bool {
+    if !style.windows && pattern.contains('[') {
+        return true;
+    }
+    let name: Vec<char> = name.chars().collect();
+    let same =
+        |a: char, b: char| a == b || (style.ignore_case && a.to_lowercase().eq(b.to_lowercase()));
+    // `matches[j]` is whether the pattern so far matches the first `j`
+    // characters of the name.
+    let mut matches = vec![false; name.len() + 1];
+    matches[0] = true;
+    for c in pattern.chars() {
+        let mut next = vec![false; name.len() + 1];
+        match c {
+            '*' | MAYBE_EMPTY | NONEMPTY => {
+                // Any run of characters, at least one for a value that isn't
+                // empty.
+                let at_least = usize::from(c == NONEMPTY);
+                let mut reached = false;
+                for (j, slot) in next.iter_mut().enumerate().skip(at_least) {
+                    reached |= matches[j - at_least];
+                    *slot = reached;
+                }
+            }
+            '?' => next[1..].copy_from_slice(&matches[..name.len()]),
+            literal => {
+                for (j, slot) in next.iter_mut().enumerate().skip(1) {
+                    *slot = matches[j - 1] && same(literal, name[j - 1]);
+                }
+            }
+        }
+        matches = next;
+    }
+    matches[name.len()]
 }
 
 #[derive(Debug, Clone)]
@@ -484,6 +975,8 @@ struct Located {
     /// `None` means the path is only known when the command runs.
     path: Option<AbsPath>,
     span: Span,
+    /// For [`Span::Child`], the pattern that names the entries.
+    pattern: String,
     /// The path assumes an unknown value is empty.
     speculative: bool,
 }
@@ -493,6 +986,7 @@ impl Located {
         Self {
             path: None,
             span: Span::Exact,
+            pattern: String::new(),
             speculative: false,
         }
     }
@@ -510,7 +1004,8 @@ impl Located {
                     format!("{shown}{separator}*")
                 }
             }
-            (Some(path), Span::Child) => path.child().display(style),
+            (Some(path), Span::Child) => path.child_named(&self.pattern).display(style),
+            (Some(path), Span::Into) => path.display(style),
         }
     }
 }
@@ -522,13 +1017,46 @@ enum Span {
     Contents,
     /// Some of the entries inside the path, as with `dir/*.log`.
     Child,
+    /// The path, or an entry inside it when it is a directory, as with the
+    /// destination of `mv`.
+    Into,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Class {
     Allowed,
-    Outside,
+    /// Allowed only with outside access, for this reason.
+    Outside(Why),
     Protected(&'static str),
+}
+
+/// Why a path needs outside access.
+#[derive(Debug, Clone, PartialEq)]
+enum Why {
+    /// It is outside the working folders, the temporary directories and
+    /// the allowed paths.
+    Elsewhere,
+    /// It is only known when the command runs.
+    Unknown,
+    /// It is in a working folder that is itself a protected place, for this
+    /// reason, so being in it allows nothing.
+    Nothing {
+        folder: AbsPath,
+        reason: &'static str,
+    },
+    /// It is the hidden entry `name` of the general folder `folder`, or in
+    /// it.
+    Hidden { folder: AbsPath, name: String },
+    /// It is `depth` levels inside the general folder `folder`, where
+    /// deleting and moving start below `levels`, as in `example`.
+    Shallow {
+        folder: AbsPath,
+        depth: usize,
+        levels: usize,
+        example: AbsPath,
+    },
+    /// It is in another user's home directory.
+    OtherUser,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -537,8 +1065,14 @@ enum Op {
     Move,
     Overwrite,
     Append,
-    Permissions { recursive: bool },
+    Permissions {
+        recursive: bool,
+    },
     Disk,
+    /// A file tool's write, which creates or replaces a file.
+    Write,
+    /// Starting a worker that works in the folder.
+    Workspace,
 }
 
 impl Op {
@@ -547,12 +1081,17 @@ impl Op {
             Op::Delete => "delete",
             Op::Move => "move",
             Op::Overwrite => "overwrite",
-            Op::Append => "write to",
+            Op::Append | Op::Write => "write to",
+            Op::Workspace => "start a worker in",
             Op::Permissions { .. } => "change the permissions of",
             Op::Disk => "reformat or repartition",
         }
     }
 }
+
+/// The note on a path that is only partly known, which a refusal of a path
+/// only known when the command runs already says.
+const PARTLY_KNOWN: &str = "part of the path is only known when the command runs";
 
 struct Finding {
     program: String,
@@ -563,37 +1102,119 @@ struct Finding {
 }
 
 impl Finding {
-    fn refusal(self, host: &Host) -> CommandRefusal {
+    /// The refusal, which ends with `hint` when outside access would lift
+    /// it.
+    fn refusal(self, host: &Host, hint: &str) -> CommandRefusal {
+        let style = host.style;
+        let unknown = self.class == Class::Outside(Why::Unknown);
         let note = self
             .note
+            .filter(|note| !(unknown && note == PARTLY_KNOWN))
             .map(|note| format!(" ({note})"))
             .unwrap_or_default();
-        let action = format!(
-            "`{}` would {} `{}`",
-            self.program,
-            self.op.verb(),
-            self.target
-        );
+        let verb = self.op.verb();
+        let action = format!("`{}` would {verb} `{}`", self.program, self.target);
+        let files = self.op == Op::Write;
+        let workers = self.op == Op::Workspace;
+        // The folders being in which allows changes, as in "inside {where}".
+        let folders: Vec<String> = host
+            .folders
+            .iter()
+            .map(|folder| format!("`{}`", folder.path.display(style)))
+            .collect();
+        let (place, them) = match folders.as_slice() {
+            [one] => (format!("the working directory {one}"), "it"),
+            many => (
+                format!("the working directories {}", many.join(" and ")),
+                "them",
+            ),
+        };
+        let may = if files {
+            format!("The file tools may write files inside {them} or in a temporary directory.")
+        } else if workers {
+            format!("Workers may start inside {them} or in a temporary directory.")
+        } else {
+            format!(
+                "Commands may delete, move or overwrite files inside {them} or in a temporary directory."
+            )
+        };
+        let named = |folder: &AbsPath| {
+            if host
+                .home
+                .as_ref()
+                .is_some_and(|home| home.equals(style, folder))
+            {
+                "the home directory".to_string()
+            } else {
+                format!("`{}`", folder.display(style))
+            }
+        };
         let (message, protected) = match self.class {
             Class::Protected(reason) => (
-                format!(
-                    "Refused: {action}, which is {reason}{note}. Terminal commands can't delete, move, overwrite or reformat the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
-                ),
+                if files {
+                    format!(
+                        "Refused: {action}, which is {reason}{note}. The file tools can't write to the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
+                    )
+                } else if workers {
+                    format!(
+                        "Refused: {action}, which is {reason}{note}. Workers can't start in the filesystem root, drive roots, the home directory's parents, top-level or system directories, mounted volumes, or devices."
+                    )
+                } else {
+                    format!(
+                        "Refused: {action}, which is {reason}{note}. Terminal commands can't delete, move, overwrite or reformat the filesystem root, drive roots, the home directory or its parents, top-level or system directories, mounted volumes, or devices."
+                    )
+                },
                 true,
             ),
-            _ => {
-                let workspace = host
-                    .workspace
-                    .as_ref()
-                    .map(|workspace| workspace.display(host.style))
-                    .unwrap_or_default();
-                (
-                    format!(
-                        "Refused {action} because it is outside the working directory `{workspace}`{note}. Keep commands that delete, move or overwrite files inside the working directory or a temporary directory. Other paths need the user's permission in the terminal settings."
+            Class::Outside(why) => (
+                match why {
+                    Why::Elsewhere => {
+                        format!("Refused: {action}, which is outside {place}{note}. {may} {hint}")
+                    }
+                    Why::Unknown => format!(
+                        "Refused: {action}, a path only known when the command runs{note}. Write out the paths that commands delete, move or overwrite, inside {place} or a temporary directory. {hint}"
                     ),
-                    false,
-                )
-            }
+                    Why::Nothing { folder, reason } => format!(
+                        "Refused: {action}{note}. The working directory `{}` is {reason}, so being in it allows no changes. {} {hint}",
+                        folder.display(style),
+                        if files {
+                            "The file tools may write files only in a temporary directory."
+                        } else if workers {
+                            "Workers may start only in a temporary directory."
+                        } else {
+                            "Commands may delete, move or overwrite files only in a temporary directory."
+                        }
+                    ),
+                    Why::Hidden { folder, name } => format!(
+                        "Refused: {action}{note}. Hidden files and folders in {}, such as `{name}`, hold settings, keys and installed programs. {hint}",
+                        named(&folder)
+                    ),
+                    Why::Shallow { depth: 0, .. } => format!(
+                        "Refused: {action}, a folder that holds many unrelated things{note}. {hint}"
+                    ),
+                    Why::Shallow {
+                        folder,
+                        depth,
+                        levels,
+                        example,
+                    } => format!(
+                        "Refused: {action}, which may {}{note}. Commands may {verb} only what is at least {} levels into {}, such as `{}`. {hint}",
+                        if depth == levels {
+                            "be a whole project"
+                        } else {
+                            "hold whole projects"
+                        },
+                        if levels == 1 { "two" } else { "three" },
+                        named(&folder),
+                        example.display(style)
+                    ),
+                    Why::OtherUser => format!(
+                        "Refused: {action}, which is in another user's home directory{note}. {hint}"
+                    ),
+                },
+                false,
+            ),
+            Class::Allowed => unreachable!("allowed paths aren't refused"),
         };
         CommandRefusal {
             message,
@@ -1066,6 +1687,22 @@ impl Analysis<'_> {
     // ------------------------------------------------------------ targets
 
     fn target(&mut self, dialect: ShellDialect, scope: &Scope, word: &Word, op: Op, program: &str) {
+        self.target_as(dialect, scope, word, op, program, Span::Exact, &[]);
+    }
+
+    /// [`target`](Self::target), with `span` for a path named exactly. For
+    /// [`Span::Into`], each of `names` is an entry that may go inside it.
+    #[allow(clippy::too_many_arguments)]
+    fn target_as(
+        &mut self,
+        dialect: ShellDialect,
+        scope: &Scope,
+        word: &Word,
+        op: Op,
+        program: &str,
+        span: Span,
+        names: &[String],
+    ) {
         let mut resolved = self.resolve(dialect, scope, word);
         if resolved.aborts || resolved.text.is_empty() {
             return;
@@ -1093,13 +1730,66 @@ impl Analysis<'_> {
                 }
             ))
         } else if resolved.unknown {
-            Some("part of the path is only known when the command runs".to_string())
+            Some(PARTLY_KNOWN.to_string())
         } else {
             None
         };
-        for place in self.host.locate(&resolved.text, scope.cwd.as_ref()) {
+        for mut place in self.host.locate(&resolved.text, scope.cwd.as_ref()) {
+            if place.span == Span::Exact && span == Span::Into {
+                place.span = span;
+                for name in names {
+                    place.pattern = name.clone();
+                    self.record(&place, op, program, &resolved.text, note.clone());
+                }
+                continue;
+            }
+            if place.span == Span::Exact {
+                place.span = span;
+            }
             self.record(&place, op, program, &resolved.text, note.clone());
         }
+    }
+
+    /// The destination `word` of a move of `moved`, which the moved entries
+    /// overwrite, or go inside by their names when it is a directory.
+    fn target_into(
+        &mut self,
+        dialect: ShellDialect,
+        scope: &Scope,
+        word: &Word,
+        moved: &[&Word],
+        program: &str,
+    ) {
+        let style = self.host.style;
+        let mut names: Vec<String> = moved
+            .iter()
+            .map(|moved| {
+                let text = self.resolve(dialect, scope, moved).text;
+                let text = text.trim_end_matches(|c| style.is_separator(c));
+                let name = text
+                    .rsplit(|c| style.is_separator(c))
+                    .next()
+                    .unwrap_or_default();
+                // (`.` and `..` keep the names of what they are.)
+                if name == "." || name == ".." {
+                    MAYBE_EMPTY.to_string()
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            names.push(String::new());
+        }
+        self.target_as(
+            dialect,
+            scope,
+            word,
+            Op::Overwrite,
+            program,
+            Span::Into,
+            &names,
+        );
     }
 
     /// The temporary directory, for PowerShell's `Temp:` drive.
@@ -1148,6 +1838,7 @@ impl Analysis<'_> {
             Some(cwd) => vec![Located {
                 path: Some(cwd.clone()),
                 span: Span::Contents,
+                pattern: String::new(),
                 speculative: false,
             }],
             None => vec![Located::unknown()],
@@ -1193,6 +1884,7 @@ impl Analysis<'_> {
             places.push(Located {
                 path: scope.cwd.clone(),
                 span,
+                pattern: String::new(),
                 speculative: false,
             });
         }
@@ -1790,16 +2482,23 @@ impl Analysis<'_> {
                 }
             }
             "mv" => {
-                let target_directory = rest
-                    .iter()
-                    .filter_map(Word::literal)
-                    .any(|flag| flag == "-t" || flag.starts_with("--target-directory"));
+                let target_directory = mv_target_directory(rest);
                 let mut operands =
                     posix_operands(rest, &["-t", "-S", "--suffix", "--target-directory"]);
-                if !target_directory {
-                    operands.pop();
-                }
+                let destination = match target_directory {
+                    Some((directory, at)) => {
+                        // (`-ft DIR` names it in a word of its own.)
+                        if let Some(at) = at {
+                            operands.retain(|word| !std::ptr::eq(*word, &rest[at]));
+                        }
+                        Some(directory)
+                    }
+                    None => operands.pop().cloned(),
+                };
                 self.targets(DIALECT, scope, &operands, Op::Move, program);
+                if let Some(destination) = destination {
+                    self.target_into(DIALECT, scope, &destination, &operands, program);
+                }
             }
             "git" => self.git(program, rest, scope),
             "rsync" => self.rsync(program, rest, scope),
@@ -2008,6 +2707,7 @@ impl Analysis<'_> {
             let place = Located {
                 path: directory,
                 span: Span::Contents,
+                pattern: String::new(),
                 speculative: false,
             };
             self.record(&place, Op::Delete, program, ".", None);
@@ -2097,8 +2797,11 @@ impl Analysis<'_> {
             }
             "move" => {
                 let mut operands = cmd_operands(rest);
-                operands.pop();
+                let destination = operands.pop();
                 self.targets(DIALECT, scope, &operands, Op::Move, program);
+                if let Some(destination) = destination {
+                    self.target_into(DIALECT, scope, destination, &operands, program);
+                }
             }
             "format" => self.targets(DIALECT, scope, &cmd_operands(rest), Op::Disk, program),
             "diskpart" => self.disk(program, "a disk"),
@@ -2303,6 +3006,59 @@ fn variable_name(dialect: ShellDialect, name: &str) -> String {
 }
 
 /// The word without `prefix` when its text starts with it.
+/// The directory `mv`'s `-t` or `--target-directory` names, which it moves
+/// its operands into, also with `-t` among other short options (`-ft DIR`,
+/// `-ftDIR`), and the index in `rest` of the word that names it when that
+/// is a word of its own.
+fn mv_target_directory(rest: &[Word]) -> Option<(Word, Option<usize>)> {
+    let next = |index: usize| {
+        rest.get(index + 1)
+            .map(|word| (word.clone(), Some(index + 1)))
+    };
+    let mut words = rest.iter().enumerate();
+    while let Some((at, word)) = words.next() {
+        let Some(Piece::Text(text)) = word.pieces.first() else {
+            continue;
+        };
+        if text == "--" && word.pieces.len() == 1 {
+            return None;
+        }
+        if let Some(directory) = strip_word_prefix(word, "--target-directory=") {
+            return Some((directory, None));
+        }
+        if text == "--target-directory" && word.pieces.len() == 1 {
+            return next(at);
+        }
+        let Some(options) = text
+            .strip_prefix('-')
+            .filter(|options| !options.starts_with('-'))
+        else {
+            continue;
+        };
+        for (index, option) in options.char_indices() {
+            match option {
+                't' => {
+                    let directory = strip_word_prefix(word, &text[..index + 2])?;
+                    return if directory.pieces == [Piece::Text(String::new())] {
+                        next(at)
+                    } else {
+                        Some((directory, None))
+                    };
+                }
+                // (The suffix is the rest, or the next word.)
+                'S' => {
+                    if index + 2 == text.len() && word.pieces.len() == 1 {
+                        words.next();
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 fn strip_word_prefix(word: &Word, prefix: &str) -> Option<Word> {
     let Some(Piece::Text(text)) = word.pieces.first() else {
         return None;

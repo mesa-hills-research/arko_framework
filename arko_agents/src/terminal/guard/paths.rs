@@ -95,8 +95,13 @@ impl AbsPath {
     }
 
     pub fn child(&self) -> Self {
+        self.child_named(ANY_CHILD)
+    }
+
+    /// The entry `name` inside it.
+    pub fn child_named(&self, name: &str) -> Self {
         let mut parts = self.parts.clone();
-        parts.push(ANY_CHILD.to_string());
+        parts.push(name.to_string());
         Self {
             root: self.root.clone(),
             parts,

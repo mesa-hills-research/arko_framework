@@ -596,30 +596,6 @@ fn settings_allow_outside_paths_but_never_protected_ones() {
 }
 
 #[test]
-fn a_home_working_directory_allows_nothing_by_being_the_working_directory() {
-    let style = PathStyle {
-        windows: false,
-        ignore_case: false,
-    };
-    let home = host(
-        style,
-        "/home/ada",
-        "/home/ada",
-        &["/tmp"],
-        &[("HOME", "/home/ada")],
-    );
-    expect(
-        &home,
-        ShellDialect::Posix,
-        &[
-            (Protected, "rm -rf *"),
-            (Outside, "rm -rf Documents"),
-            (Allowed, "ls -la"),
-        ],
-    );
-}
-
-#[test]
 fn refusals_explain_the_path_and_the_variable() {
     let refusal = CommandGuard::default()
         .check_on(&linux(), ShellDialect::Posix, "rm -rf \"$OUT\"/*")
@@ -1724,4 +1700,850 @@ fn assignments_after_posix_keywords_are_tracked() {
             ),
         ],
     );
+}
+
+// ------------------------------------------------------- general folders
+
+fn linux_style() -> PathStyle {
+    PathStyle {
+        windows: false,
+        ignore_case: false,
+    }
+}
+
+/// Linux, started in the home directory.
+fn linux_home() -> Host {
+    host(
+        linux_style(),
+        "/home/ada",
+        "/home/ada",
+        &["/tmp", "/var/tmp"],
+        &[("HOME", "/home/ada"), ("TMPDIR", "/tmp")],
+    )
+}
+
+/// Started in the home directory, commands change what's inside its
+/// ordinary folders, from three levels down.
+#[test]
+fn a_home_working_directory_allows_changes_deep_in_its_folders() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (Allowed, "rm -rf Desktop/app/target"),
+            (Allowed, "cd Desktop/work/wt/stamp && rm -rf target"),
+            (Allowed, "rm -f ~/Desktop/work/builds/*"),
+            (Allowed, "rm -rf ~/Desktop/work/builds/old"),
+            (
+                Allowed,
+                "tee Desktop/work/scratch/evidence/run.log < /dev/null",
+            ),
+            (Allowed, "echo x > Desktop/lab/qjs-port/.gitignore"),
+            (Allowed, "echo x > Desktop/lab/qjs-port/target/baseline.log"),
+            (
+                Allowed,
+                "sha256sum *.bin > Desktop/work/scratch/rounds/SHA256SUMS",
+            ),
+            (
+                Allowed,
+                "echo hi > ~/Desktop/work/scratch/studio/logs/a.log",
+            ),
+            (Allowed, "echo hi > Desktop/work/wt/studio/target-t.log"),
+            (Allowed, "rm Desktop/work/wt/studio/.cargo/config.toml"),
+            (
+                Allowed,
+                "echo 4.12.0 > ~/Desktop/lab/language/lean-toolchain",
+            ),
+            (
+                Allowed,
+                "mv Desktop/work/bin/box/config.json.new Desktop/work/bin/box/config.json",
+            ),
+            (
+                Allowed,
+                "cd Desktop/work && mv bin/box/README.md.new bin/box/README.md",
+            ),
+            (Allowed, "echo x > ~/scratch/colab/data/uv.lock"),
+            (Allowed, "echo x > ~/audit_scratch/.smoke.txt"),
+            (Allowed, "echo x > ~/notes.txt"),
+            (Allowed, "tee ~/*.txt < /dev/null"),
+            (Allowed, "chmod -R 755 Desktop/app/scripts"),
+            (Allowed, "rm -rf /tmp/build"),
+            (Allowed, "echo 'export PATH=$PATH:~/bin' >> ~/.bashrc"),
+            (Allowed, "ls -la"),
+        ],
+    );
+}
+
+/// Started in the home directory, commands can't delete or move it, the
+/// folders in it or the folders in those, which may hold whole projects.
+/// Its hidden folders and files hold settings, keys and installed programs,
+/// so they stay refused too.
+#[test]
+fn a_home_working_directory_keeps_its_top_and_hidden_entries() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf ~"),
+            (Protected, "rm -rf *"),
+            (Protected, "rm -rf ."),
+            (Outside, "rm -rf ~/Desktop"),
+            (Outside, "rm -rf Documents"),
+            (Outside, "rm -rf ~/Desktop/app"),
+            (Outside, "rm -rf ~/Desktop/app/*"),
+            (Outside, "rm -rf ~/scratch/project"),
+            (Outside, "mv ~/Documents x"),
+            (Outside, "mv Desktop/app Desktop/app.old"),
+            (Outside, "rm ~/notes.txt"),
+            (Outside, "chmod -R 777 ~/Desktop/app"),
+            (Outside, "rsync -a --delete empty/ ~/Desktop/app/"),
+            (Outside, "> ~/.bashrc"),
+            (Outside, "echo x > .profile"),
+            (Outside, "mv ~/.cargo/bin/arko.new ~/.cargo/bin/arko"),
+            (Outside, "echo x > ~/.local/share/app/probe/logs/a.log"),
+            (Outside, "echo x > ~/.cache/naming/batch1.log"),
+            (Outside, "rm -rf ~/.ssh"),
+            (Outside, "rm -f ~/.config/app/settings.json"),
+            (Outside, "truncate -s 0 ~/.ssh/authorized_keys"),
+            (Outside, "truncate -s 0 ~/.*rc"),
+            (Outside, "tee ~/.b* < /dev/null"),
+            (Outside, "rm -rf ../bob/project/src"),
+        ],
+    );
+}
+
+/// The refusals say why, and that the user can allow it.
+#[test]
+fn refusals_in_a_general_working_directory_say_why() {
+    let host = linux_home();
+    let guard = CommandGuard {
+        outside_hint: Some("Only the user can allow it, with /outside on.".into()),
+        ..CommandGuard::default()
+    };
+    let message = |command: &str| {
+        guard
+            .check_on(&host, ShellDialect::Posix, command)
+            .unwrap_err()
+            .message
+    };
+    for command in ["rm -rf ~/Desktop/app", "> ~/.bashrc", "rm -rf ~/.ssh/x"] {
+        let message = message(command);
+        assert!(
+            !message.contains("outside the working directory"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("Only the user can allow it, with /outside on."),
+            "{message}"
+        );
+    }
+    let shallow = message("rm -rf ~/Desktop/app");
+    assert!(shallow.contains("may be a whole project"), "{shallow}");
+    assert!(shallow.contains("`/home/ada/Desktop/app/…`"), "{shallow}");
+    let hidden = message("> ~/.bashrc");
+    assert!(hidden.contains("such as `.bashrc`"), "{hidden}");
+    let elsewhere = message("rm -rf /opt/app/cache");
+    assert!(
+        elsewhere.contains("outside the working directory `/home/ada`"),
+        "{elsewhere}"
+    );
+    assert!(!elsewhere.contains("terminal settings"), "{elsewhere}");
+}
+
+/// macOS keeps settings in `~/Library`, and Windows in `AppData`, so they
+/// count as hidden in the home directory.
+#[test]
+fn library_and_appdata_count_as_hidden_in_the_home_directory() {
+    let mac = host(
+        PathStyle {
+            windows: false,
+            ignore_case: true,
+        },
+        "/Users/ada",
+        "/Users/ada",
+        &["/private/tmp"],
+        &[("HOME", "/Users/ada")],
+    );
+    expect(
+        &mac,
+        ShellDialect::Posix,
+        &[
+            (Outside, "rm -rf ~/Library/Caches/app/x"),
+            (Outside, "truncate -s 0 ~/Lib*/Preferences/x"),
+            (Allowed, "rm -rf ~/Desktop/app/target"),
+        ],
+    );
+    let windows = host(
+        PathStyle {
+            windows: true,
+            ignore_case: true,
+        },
+        r"C:\Users\ada",
+        r"C:\Users\ada",
+        &[r"C:\Users\ada\AppData\Local\Temp"],
+        &[("USERPROFILE", r"C:\Users\ada")],
+    );
+    expect(
+        &windows,
+        ShellDialect::PowerShell,
+        &[
+            (
+                Outside,
+                r"Remove-Item -Recurse C:\Users\ada\AppData\Roaming\app\x",
+            ),
+            (
+                Allowed,
+                r"Remove-Item -Recurse C:\Users\ada\AppData\Local\Temp\x",
+            ),
+            (Allowed, r"Remove-Item -Recurse Desktop\app\target"),
+            (Outside, r"Remove-Item -Recurse Desktop\app"),
+            (Outside, r"Set-Content -Path .gitconfig -Value x"),
+            (Outside, r"Set-Content -Path ~\App*\Roaming\x -Value y"),
+            (Outside, r"Clear-Content -Path ~\*gitconfig"),
+        ],
+    );
+}
+
+/// A drive or mounted volume as the working directory is general too.
+/// Another user's home, below a drive's root, stays out of reach.
+#[test]
+fn drive_roots_as_working_directories() {
+    expect(
+        &host(
+            linux_style(),
+            "/mnt/data",
+            "/home/ada",
+            &["/tmp"],
+            &[("HOME", "/home/ada")],
+        ),
+        ShellDialect::Posix,
+        &[
+            (Allowed, "rm -rf work/app/target"),
+            (Outside, "rm -rf work/app"),
+            (Outside, "rm -rf .Trash-1000/files/x"),
+            (Protected, "rm -rf /mnt/data"),
+        ],
+    );
+    expect(
+        &host(
+            PathStyle {
+                windows: true,
+                ignore_case: true,
+            },
+            r"C:\",
+            r"C:\Users\ada",
+            &[r"C:\Users\ada\AppData\Local\Temp"],
+            &[("USERPROFILE", r"C:\Users\ada")],
+        ),
+        ShellDialect::PowerShell,
+        &[
+            (Allowed, r"Remove-Item -Recurse C:\Work\app\target"),
+            (Outside, r"Remove-Item -Recurse C:\Work\app"),
+            (Protected, r"Remove-Item -Recurse C:\Windows\Temp\x"),
+            (
+                Outside,
+                r"Remove-Item -Recurse C:\Users\bob\Desktop\app\target",
+            ),
+            (Outside, r"Remove-Item -Recurse C:\Users\ada\.ssh\x"),
+            (
+                Allowed,
+                r"Remove-Item -Recurse C:\Users\ada\Desktop\app\target",
+            ),
+        ],
+    );
+    // The filesystem root holds the system, and grants nothing.
+    let root = host(
+        linux_style(),
+        "/",
+        "/home/ada",
+        &["/tmp"],
+        &[("HOME", "/home/ada")],
+    );
+    expect(
+        &root,
+        ShellDialect::Posix,
+        &[
+            (Outside, "rm -rf /home/ada/Desktop/app/target"),
+            (Allowed, "rm -rf /tmp/x"),
+        ],
+    );
+    let message = CommandGuard::default()
+        .check_on(&root, ShellDialect::Posix, "rm -rf /srv/www/site/old")
+        .unwrap_err()
+        .message;
+    assert!(message.contains("`/` is the filesystem root"), "{message}");
+}
+
+/// The folders that hold volumes and the temporary directories, as working
+/// directories, keep their volumes and what's near their top.
+#[test]
+fn folders_of_volumes_and_temporary_directories_as_working_directories() {
+    let in_folder = |folder: &str| {
+        host(
+            linux_style(),
+            folder,
+            "/home/ada",
+            &["/tmp", "/var/tmp"],
+            &[("HOME", "/home/ada")],
+        )
+    };
+    expect(
+        &in_folder("/mnt"),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf /mnt/data"),
+            (Outside, "rm -rf /mnt/data/project"),
+            (Outside, "rm -rf /mnt/c/Windows/System32"),
+            (Allowed, "rm -rf /mnt/data/project/src/x"),
+        ],
+    );
+    expect(
+        &in_folder("/Volumes"),
+        ShellDialect::Posix,
+        &[(Outside, "rm -rf /Volumes/Data/project")],
+    );
+    expect(
+        &in_folder("/media"),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf /media/ada/USB"),
+            (Outside, "rm -rf /media/ada/USB/project"),
+        ],
+    );
+    expect(
+        &in_folder("/run/media/ada"),
+        ShellDialect::Posix,
+        &[(Outside, "rm -rf /run/media/ada/USB/project")],
+    );
+    expect(
+        &in_folder("/tmp"),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf /tmp"),
+            (Protected, "rm -rf *"),
+            (Allowed, "rm -rf build"),
+            (Allowed, "rm -rf /tmp/run-1/*"),
+        ],
+    );
+    let on = CommandGuard {
+        allow_outside_workspace: true,
+        ..CommandGuard::default()
+    };
+    assert_eq!(
+        verdict(&on, &linux(), ShellDialect::Posix, "rm -rf /media/ada/USB"),
+        Protected
+    );
+}
+
+/// A move changes its destination too, or what goes into it when it is a
+/// directory.
+#[test]
+fn moves_are_judged_by_their_destination_too() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (Outside, "mv Desktop/app/tmp.txt ~/.bashrc"),
+            (Outside, "mv Desktop/app/key ~/.ssh/"),
+            (Outside, "mv -t ~/.ssh Desktop/app/key"),
+            (Outside, "mv --target-directory=.ssh Desktop/app/key"),
+            (Protected, "mv -ft/etc Desktop/app/tmp.txt"),
+            (Outside, "mv -ft/home/ada/.ssh Desktop/app/tmp.txt"),
+            (Outside, "mv -ft ~/.ssh Desktop/app/tmp.txt"),
+            (Outside, "mv Desktop/app/.bashrc ~"),
+            (Allowed, "mv -S .old -ft Desktop/app/out Desktop/app/a.txt"),
+            (Protected, "mv Desktop/app/tmp.txt /etc/passwd"),
+            (Allowed, "mv Desktop/app/notes.txt ~"),
+            (Allowed, "mv Desktop/app/a.txt Desktop/app/b.txt"),
+            (Allowed, "mv -t Desktop/app/out Desktop/app/a.txt"),
+            (Allowed, "mv Desktop/app/build.log /tmp/"),
+        ],
+    );
+    expect(
+        &linux(),
+        ShellDialect::Posix,
+        &[
+            (Outside, "mv build/app ../other/"),
+            (Allowed, "mv old.txt new.txt"),
+        ],
+    );
+    expect(
+        &windows_top_level(),
+        ShellDialect::Cmd,
+        &[
+            (Allowed, r"move a.txt b.txt"),
+            (Outside, r"move a.txt D:\Other\a.txt"),
+        ],
+    );
+}
+
+/// A standard folder, such as Desktop, holds projects directly, so started
+/// there, commands may change what's inside a project but not delete or
+/// move the project.
+#[test]
+fn a_standard_folder_as_the_working_directory() {
+    let mut desktop = host(
+        linux_style(),
+        "/home/ada/Desktop",
+        "/home/ada",
+        &["/tmp"],
+        &[("HOME", "/home/ada")],
+    );
+    expect(
+        &desktop,
+        ShellDialect::Posix,
+        &[(Allowed, "rm -rf app"), (Allowed, "rm -rf app/target")],
+    );
+    desktop = desktop.with_general(
+        ["/home/ada/Desktop", "/home/ada/Documents"]
+            .iter()
+            .map(|folder| AbsPath::parse(linux_style(), folder, None).unwrap())
+            .collect(),
+    );
+    expect(
+        &desktop,
+        ShellDialect::Posix,
+        &[
+            (Allowed, "rm -rf app/target"),
+            (Allowed, "echo x > app/src/main.rs"),
+            (Allowed, "echo x > notes.txt"),
+            (Outside, "rm -rf app"),
+            (Outside, "rm -rf ."),
+            (Outside, "rm notes.txt"),
+            (Outside, "echo x > .hidden"),
+            (Outside, "rm -rf ../Documents/app/target"),
+        ],
+    );
+}
+
+/// `mktemp` with a template makes the path the template names.
+#[test]
+fn mktemp_templates_name_their_path() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (
+                Allowed,
+                "d=$(mktemp -d /tmp/suite.XXXX); cd $d; cat > sums < /dev/null",
+            ),
+            (
+                Allowed,
+                "W=$(mktemp -d /tmp/install.XXXX) && mkdir -p $W/data && echo x > $W/data/uv.lock",
+            ),
+            (Allowed, "cd \"$(mktemp -d -p /tmp)\" && rm -rf *"),
+            (
+                Allowed,
+                "f=$(mktemp --tmpdir=/var/tmp run.XXXX) && rm -f \"$f\"",
+            ),
+            (Allowed, "f=`mktemp /tmp/a.XXXXXX` && rm -f $f"),
+            (Outside, "d=$(mktemp -d ~/.cache/x.XXXX) && rm -rf $d"),
+        ],
+    );
+    expect(
+        &linux(),
+        ShellDialect::Posix,
+        &[
+            (Allowed, "d=$(mktemp -d out.XXXX) && rm -rf \"$d\""),
+            (Outside, "d=$(mktemp -d ../x.XXXX) && rm -rf \"$d\""),
+        ],
+    );
+}
+
+/// Only `mktemp` alone, with plain words, names its path. Another command
+/// in the substitution, a template that climbs out of the temporary
+/// directory, or a template after `--` that looks like an option, doesn't
+/// make a temporary path.
+#[test]
+fn mktemp_with_more_than_plain_words_is_only_known_when_it_runs() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (
+                Outside,
+                "d=$(mktemp -d >/dev/null; echo /home/ada; true /tmp/safe.XXXX) && rm -rf \"$d\"",
+            ),
+            (
+                Outside,
+                "d=$(mktemp -d /home/ada/.ssh/a.XXXX && true /tmp/safe.XXXX) && rm -rf \"$d\"",
+            ),
+            (
+                Outside,
+                "d=$(mktemp -d --tmpdir ../etc/x.XXXX) && rm -rf \"$d\"",
+            ),
+            (
+                Outside,
+                "d=$(mktemp -d --tmpdir ../home/ada/.ssh/x.XXXX) && rm -rf \"$d\"",
+            ),
+            (Outside, "d=$(mktemp -d -- -t.XXXX) && rm -rf \"$d\""),
+            (Outside, "d=$(mktemp -d a.XXXX b.XXXX) && rm -rf \"$d\""),
+            (Outside, "d=$(mktemp -d --tmpdir\npwd) && rm -rf $d"),
+            (Outside, "d=$(mktemp -d --tmpdir\r\npwd) && rm -rf $d"),
+            (
+                Allowed,
+                "d=$(mktemp -d --tmpdir= run.XXXX) && rm -rf \"$d\"",
+            ),
+            (Allowed, "d=$(mktemp -d --tmpdir run.XXXX) && rm -rf \"$d\""),
+        ],
+    );
+    expect_ruled(
+        &[CommandRule::deny("git push")],
+        &linux(),
+        ShellDialect::Posix,
+        &[
+            (false, "echo $(mktemp -d; git push)"),
+            (false, "echo $(mktemp -d $(git push))"),
+            (false, "echo $(mktemp -d\ngit push)"),
+            (true, "echo $(mktemp -d)"),
+        ],
+    );
+}
+
+/// A path whose start is only known when the command runs is checked from
+/// the root too, as that start may be empty or `/`. A pattern after it is
+/// a parent of the home directory only when it could name the directory
+/// that holds the home directory.
+#[test]
+fn an_unknown_start_is_checked_from_the_root_by_what_follows() {
+    let guard = CommandGuard {
+        allow_outside_workspace: true,
+        ..CommandGuard::default()
+    };
+    for (expected, command) in [
+        (
+            Allowed,
+            r#"dest=$1; tmp="$(dirname "$dest")/.$(basename "$dest").pool-new"; mv -T "$tmp" "$dest""#,
+        ),
+        (
+            Allowed,
+            r#"target=$1; mv "${target%/*}/.${target##*/}.install.$$" "$target""#,
+        ),
+        (Protected, r#"rm -rf "$(dirname "$0")"/.."#),
+        (Protected, r#"X=$1; rm -rf "$X"/h*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/home/b*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/home/.b*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/h[[:alpha:]]me"#),
+        (Protected, r#"X=$1; rm -rf "$X"/[!]]ome"#),
+        (Protected, r#"X=$1; rm -rf "$X"/home/[^]]da"#),
+        (Protected, r#"X=$1; rm -rf "$X"/e*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/etc*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/dev*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/var*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/srv*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/*.bak"#),
+    ] {
+        assert_eq!(
+            verdict(&guard, &linux(), ShellDialect::Posix, command),
+            expected,
+            "{command}"
+        );
+    }
+    let windows = host(
+        PathStyle {
+            windows: true,
+            ignore_case: true,
+        },
+        r"C:\Users\ada\proj",
+        r"C:\Users\ada",
+        &[r"C:\Users\ada\AppData\Local\Temp"],
+        &[("USERPROFILE", r"C:\Users\ada")],
+    );
+    assert_eq!(
+        verdict(
+            &guard,
+            &windows,
+            ShellDialect::PowerShell,
+            r#"Remove-Item "$args\Win*" -Recurse"#
+        ),
+        Protected
+    );
+}
+
+// ------------------------------------------------------------ file writes
+
+/// A new directory in the temporary directory, removed when dropped.
+#[cfg(unix)]
+struct Scratch(PathBuf);
+
+#[cfg(unix)]
+impl Scratch {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("arko-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A home directory in a temporary directory, with `.ssh`,
+/// `Desktop/app/src`, the link `Desktop/app/keys` to `.ssh`, the link
+/// `Desktop/app/gone` to a missing file, in `Desktop/app/a` the links `d` to
+/// `Desktop/app/b`, `link` to `.ssh` and `etc` to `/etc`, and beside the
+/// home `app-link` to `Desktop/app` and `scratch`, the temporary directory.
+/// The host is started in `start`, below the home.
+#[cfg(unix)]
+fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
+    use std::os::unix::fs::symlink;
+    let temp = Scratch::new();
+    let root = temp.0.clone();
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/app/src")).unwrap();
+    std::fs::create_dir_all(root.join("scratch")).unwrap();
+    symlink(home.join(".ssh"), home.join("Desktop/app/keys")).unwrap();
+    symlink(home.join("missing"), home.join("Desktop/app/gone")).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/app/a")).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/app/b")).unwrap();
+    symlink(home.join("Desktop/app/b"), home.join("Desktop/app/a/d")).unwrap();
+    symlink(home.join(".ssh"), home.join("Desktop/app/a/link")).unwrap();
+    symlink("/etc", home.join("Desktop/app/a/etc")).unwrap();
+    symlink(home.join("Desktop/app"), root.join("app-link")).unwrap();
+    let text = |path: &Path| path.display().to_string();
+    let host = host(
+        linux_style(),
+        &text(&home.join(start)),
+        &text(&home),
+        &[&text(&root.join("scratch"))],
+        &[("HOME", &text(&home))],
+    );
+    (temp, home, host)
+}
+
+/// The file tools write where commands may write: deep in a home working
+/// directory's folders and in temporary directories, not in its hidden
+/// files and folders, also through a link or a `~` path, and never in a
+/// protected place.
+#[cfg(unix)]
+#[test]
+fn file_writes_are_judged_like_commands() {
+    let (_temp, home, host) = home_on_disk("");
+    let off = CommandGuard::default();
+    let on = CommandGuard {
+        allow_outside_workspace: true,
+        ..CommandGuard::default()
+    };
+    let write =
+        |guard: &CommandGuard, path: &str| guard.check_write_on(&host, "write_file", path, &home);
+    let scratch = home.parent().unwrap().join("scratch/run/probe.py");
+    for path in [
+        "Desktop/app/src/main.rs",
+        "Desktop/app/.gitignore",
+        "notes.txt",
+        &scratch.display().to_string(),
+    ] {
+        assert_eq!(write(&off, path), Ok(()), "{path}");
+    }
+    for path in [
+        ".bashrc",
+        ".ssh/authorized_keys",
+        "~/.ssh/config",
+        "Desktop/app/keys/authorized_keys",
+    ] {
+        let refusal = write(&off, path).expect_err(path);
+        assert!(!refusal.protected, "{path}");
+        assert!(
+            refusal
+                .message
+                .contains("Hidden files and folders in the home directory"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal
+                .message
+                .starts_with("Refused: `write_file` would write to"),
+            "{}",
+            refusal.message
+        );
+        assert_eq!(write(&on, path), Ok(()), "{path}");
+    }
+    let gone = write(&on, "Desktop/app/gone").unwrap_err();
+    assert!(gone.message.contains("can't follow"), "{}", gone.message);
+    // The tool takes `..` by name, so `a/d/../link` is `a/link`, a link to
+    // `.ssh`, although the system reads it as `b/../link`.
+    let refusal = write(&off, "Desktop/app/a/d/../link/authorized_keys").unwrap_err();
+    assert!(
+        refusal.message.contains("such as `.ssh`"),
+        "{}",
+        refusal.message
+    );
+    for guard in [&off, &on] {
+        let refusal = write(guard, "Desktop/app/a/d/../etc/hosts").unwrap_err();
+        assert!(refusal.protected, "{}", refusal.message);
+    }
+    for guard in [&off, &on] {
+        let refusal = write(guard, "/etc/hosts").unwrap_err();
+        assert!(refusal.protected);
+        assert!(
+            refusal.message.contains("The file tools can't write to"),
+            "{}",
+            refusal.message
+        );
+    }
+}
+
+/// A worker's workspace is judged as a write inside it: in a home working
+/// directory a worker may start in the home directory or a project, not in
+/// a hidden folder, also through a link, nor in a protected place.
+#[cfg(unix)]
+#[test]
+fn workspaces_are_judged_like_writes_inside_them() {
+    let (_temp, home, host) = home_on_disk("");
+    let guard = CommandGuard::default();
+    let start = |path: &str| guard.check_on_disk(&host, "start_agent", path, &home, Op::Workspace);
+    for path in ["", ".", "Desktop/app", "Desktop/app/src"] {
+        assert_eq!(start(path), Ok(()), "{path}");
+    }
+    for path in [
+        ".ssh",
+        "~/.ssh",
+        "Desktop/app/keys",
+        "Desktop/app/a/d/../link",
+    ] {
+        let refusal = start(path).expect_err(path);
+        assert!(
+            refusal
+                .message
+                .starts_with("Refused: `start_agent` would start a worker in"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("such as `.ssh`"),
+            "{}",
+            refusal.message
+        );
+    }
+    let refusal = start("/etc").unwrap_err();
+    assert!(refusal.protected, "{}", refusal.message);
+    let gone = start("Desktop/app/gone").unwrap_err();
+    assert!(
+        gone.message
+            .starts_with("Refused: `start_agent` would start a worker in")
+            && gone.message.ends_with("Name the folder by its real path."),
+        "{}",
+        gone.message
+    );
+}
+
+/// A working directory through a link takes writes by its real path, and a
+/// relative one is the current directory's.
+#[cfg(unix)]
+#[test]
+fn file_writes_in_a_linked_or_relative_working_directory() {
+    let (temp, home, _) = home_on_disk("");
+    let link = temp.0.join("app-link");
+    let guard = CommandGuard::default();
+    let real = Host::from_environment(&guard, &link, None, true);
+    assert_eq!(
+        real.folders[0].path,
+        AbsPath::parse(
+            real.style,
+            &home.join("Desktop/app").display().to_string(),
+            None
+        )
+        .unwrap()
+    );
+    for path in [
+        "src/main.rs",
+        &home.join("Desktop/app/src/main.rs").display().to_string(),
+    ] {
+        assert_eq!(
+            guard.check_write_on(&real, "write_file", path, &link),
+            Ok(()),
+            "{path}"
+        );
+    }
+    let relative = Host::from_environment(&guard, Path::new(""), None, true);
+    assert_eq!(
+        guard.check_write_on(&relative, "write_file", "not-written.txt", Path::new("")),
+        Ok(())
+    );
+}
+
+/// A worker working in its own folder writes in the session's folder as
+/// the session's agents would.
+#[cfg(unix)]
+#[test]
+fn file_writes_may_reach_the_sessions_folder() {
+    let (_temp, home, mut host) = home_on_disk("Desktop/app/src");
+    let guard = CommandGuard::default();
+    let own = home.join("Desktop/app/src");
+    let sibling = "../../notes/plan.md";
+    let refusal = guard
+        .check_write_on(&host, "edit_file", sibling, &own)
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("outside the working directory"),
+        "{}",
+        refusal.message
+    );
+    host.add_folder(AbsPath::parse(
+        host.style,
+        &home.display().to_string(),
+        None,
+    ));
+    assert_eq!(
+        guard.check_write_on(&host, "edit_file", sibling, &own),
+        Ok(())
+    );
+    let refusal = guard
+        .check_write_on(&host, "edit_file", "../../../.profile", &own)
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("such as `.profile`"),
+        "{}",
+        refusal.message
+    );
+    let refusal = guard
+        .check_write_on(&host, "edit_file", "/opt/x", &own)
+        .unwrap_err();
+    assert!(
+        refusal.message.contains("outside the working directories"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn patterns_match_names_as_the_shell_does() {
+    let linux = linux_style();
+    let mac = PathStyle {
+        windows: false,
+        ignore_case: true,
+    };
+    for (pattern, name, style, expected) in [
+        ("h*", "home", linux, true),
+        ("*", "", linux, true),
+        ("\u{2}", "", linux, false),
+        ("\u{2}e", "home", linux, true),
+        ("h?me", "home", linux, true),
+        ("[gh]ome", "home", linux, true),
+        ("h[[:alpha:]]me", "home", linux, true),
+        ("[!]]ome", "home", linux, true),
+        ("x[ab]", "home", linux, true),
+        (".\u{1}.pool-new", "home", linux, false),
+        ("\u{1}.pool-new", "home", linux, false),
+        ("H*", "home", linux, false),
+        ("H*", "home", mac, true),
+        (
+            "*a*a*a*a*a*a*a*a*a*a*b",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            linux,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            could_match(pattern, name, style),
+            expected,
+            "{pattern:?} {name:?}"
+        );
+    }
 }

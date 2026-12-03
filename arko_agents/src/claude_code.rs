@@ -208,6 +208,7 @@ impl ClaudeCodeSettings {
             allowed_paths: self.allowed_command_paths.clone(),
             dangerously_allow_all_commands: self.dangerously_allow_all_commands,
             rules: self.command_rules.clone(),
+            ..crate::terminal::CommandGuard::default()
         }
     }
 }

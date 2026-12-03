@@ -645,24 +645,99 @@ fn posix(chars: &[char]) -> Vec<Command> {
     b.finish()
 }
 
-/// The value of a command substitution, which is the working directory for `pwd`, a
-/// new temporary path for a `mktemp` that names no directory of its own, and
-/// the command's output otherwise.
+/// The value of a command substitution, which is the working directory for
+/// `pwd`, the path `mktemp` makes for it (see [`mktemp`]), and the command's
+/// output otherwise.
 fn substitution(inner: &[char]) -> Piece {
     let text: String = inner.iter().collect();
-    let words: Vec<&str> = text.split_whitespace().collect();
+    // (Words on one line only, as a line break starts another command.)
+    let words: Vec<&str> = text
+        .split([' ', '\t'])
+        .filter(|word| !word.is_empty())
+        .collect();
     match words.as_slice() {
         ["pwd"] | ["pwd", "-L" | "-P"] => Piece::WorkingDirectory,
-        ["mktemp", rest @ ..] => {
-            let options_only = rest.iter().all(|word| word.starts_with('-'));
-            let in_temp = rest.iter().any(|word| *word == "-t" || *word == "--tmpdir");
-            if options_only || in_temp {
-                Piece::TempPath
-            } else {
-                Piece::Unknown
-            }
-        }
+        ["mktemp", rest @ ..] => mktemp(rest).unwrap_or(Piece::Substitution(text)),
         _ => Piece::Substitution(text),
+    }
+}
+
+/// The path `mktemp` makes with `arguments`. Without a template it is a new
+/// name in the temporary directory, or in the directory `-p` or `--tmpdir=`
+/// names. With a template it is the template, in that directory when there
+/// is one, and in the temporary directory with `-t` or `--tmpdir` when the
+/// template is a plain name. The random letters that replace the
+/// template's `X`s keep the path in the same directory.
+///
+/// `None` when the call is more than `mktemp` alone with words of plain path
+/// characters (another command, an operator, a quote, an expansion or a
+/// pattern), or the path can't be told, so the substitution is only known
+/// when it runs.
+fn mktemp(arguments: &[&str]) -> Option<Piece> {
+    let plain = |word: &str| {
+        word.chars().all(|c| {
+            c.is_alphanumeric()
+                || matches!(c, '.' | '_' | '-' | '/' | '+' | '=' | ':' | '@' | '%' | ',')
+        })
+    };
+    if !arguments.iter().all(|word| plain(word)) {
+        return None;
+    }
+    let mut directory = None;
+    let mut in_temp = false;
+    let mut template = None;
+    let mut options = true;
+    let mut words = arguments.iter();
+    while let Some(&word) = words.next() {
+        if options && word == "--" {
+            options = false;
+        } else if options && word.len() > 1 && word.starts_with('-') {
+            if let Some(value) = word.strip_prefix("--tmpdir=") {
+                // (An empty one is the temporary directory.)
+                if value.is_empty() {
+                    in_temp = true;
+                } else {
+                    directory = Some(value);
+                }
+            } else if word == "--tmpdir" {
+                in_temp = true;
+            } else if word == "--suffix" {
+                words.next();
+            } else if let Some(options) = word.strip_prefix('-')
+                && !options.starts_with('-')
+            {
+                for (index, option) in options.char_indices() {
+                    match option {
+                        't' => in_temp = true,
+                        'p' => {
+                            let value = &options[index + 1..];
+                            directory = if value.is_empty() {
+                                Some(*words.next()?)
+                            } else {
+                                Some(value)
+                            };
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else if template.replace(word).is_some() {
+            return None;
+        }
+    }
+    match (directory, template) {
+        (Some(directory), template) => {
+            let template = template.unwrap_or("tmp.XXXXXXXXXX");
+            (!template.starts_with('/'))
+                .then(|| Piece::Text(format!("{}/{template}", directory.trim_end_matches('/'))))
+        }
+        (None, None) => Some(Piece::TempPath),
+        (None, Some(template)) if in_temp => {
+            let name = !template.contains('/') && template != "." && template != "..";
+            name.then_some(Piece::TempPath)
+        }
+        (None, Some(template)) => Some(Piece::Text(template.to_string())),
     }
 }
 
