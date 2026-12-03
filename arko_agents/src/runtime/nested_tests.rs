@@ -484,8 +484,6 @@ async fn the_turns_own_tools_the_caller_and_unknown_tools_are_refused() {
         None,
         serde_json::json!([
             ["complete_task", {"summary": "done early"}],
-            ["ask_user", {"questions": "Why?"}],
-            ["close_questions", {"ids": "q1"}],
             ["handover_report", {"report": "r"}],
             ["caller", {"calls": []}],
             ["missing", {}],
@@ -494,20 +492,17 @@ async fn the_turns_own_tools_the_caller_and_unknown_tools_are_refused() {
     .await;
     let result = outer_result(&task);
     let lines: Vec<&str> = result.lines().collect();
-    assert_eq!(lines.len(), 6, "{result}");
-    for (line, name) in lines.iter().zip([
-        "complete_task",
-        "ask_user",
-        "close_questions",
-        "handover_report",
-        "caller",
-    ]) {
+    assert_eq!(lines.len(), 4, "{result}");
+    for (line, name) in lines
+        .iter()
+        .zip(["complete_task", "handover_report", "caller"])
+    {
         assert_eq!(
             *line,
             format!("refused: {name} can't be called from inside a call of caller.")
         );
     }
-    assert_eq!(lines[5], "refused: Tool 'missing' is not available.");
+    assert_eq!(lines[3], "refused: Tool 'missing' is not available.");
     // The task went on to its own complete_task.
     assert!(matches!(task.current_state, TaskState::Completed { .. }));
     let summary = serde_json::to_string(&task.current_state).unwrap();
@@ -620,11 +615,11 @@ fn a_nested_only_tool_is_neither_offered_nor_the_turns_own() {
         "{offered}"
     );
     let own = refusal(&|config| {
-        config.tool_config.nested_only_tool_names = vec!["ask_user".into()];
+        config.tool_config.nested_only_tool_names = vec!["complete_task".into()];
     })
     .unwrap();
     assert!(
-        own.contains("nested_only_tool_names lists 'ask_user', but no call made from inside a call may call it"),
+        own.contains("nested_only_tool_names lists 'complete_task', but no call made from inside a call may call it"),
         "{own}"
     );
     let chat = refusal(&|config| {
@@ -1152,6 +1147,7 @@ fn nested_calls_with(
         registry: Arc::new(registry),
         tool_config: config.tool_config.clone(),
         events,
+        questions: None,
     });
     let environment = Arc::new(RunEnvironment {
         task_id: Uuid::new_v4(),
@@ -1366,4 +1362,227 @@ async fn a_start_event_holds_its_arguments_cut() {
         super::super::nested::json_bytes(&params),
         serde_json::to_string(&params).unwrap().len()
     );
+}
+
+/// A host that answers questions asked from inside a call with `answer`,
+/// and keeps what it heard.
+struct Answers {
+    answer: Result<String, String>,
+    asked: Mutex<Vec<crate::questions::CallQuestions>>,
+    recorded: Mutex<Vec<(Vec<String>, bool)>>,
+    /// The questions it says are still open.
+    open: Vec<crate::questions::AskedQuestion>,
+}
+
+impl Answers {
+    fn with(answer: Result<&str, &str>) -> Arc<Self> {
+        Arc::new(Self {
+            answer: answer.map(String::from).map_err(String::from),
+            asked: Mutex::default(),
+            recorded: Mutex::default(),
+            open: Vec::new(),
+        })
+    }
+}
+
+impl crate::handover::HandoverHook for Answers {
+    fn takes_questions_in_calls(&self) -> bool {
+        true
+    }
+
+    fn questions_asked(&self, _: &Task, asked: &[crate::questions::AskedQuestion], wait: bool) {
+        let ids = asked.iter().map(|question| question.id.clone()).collect();
+        self.recorded.lock().unwrap().push((ids, wait));
+    }
+
+    fn open_questions(&self, _: &Task) -> Option<Vec<crate::questions::AskedQuestion>> {
+        Some(self.open.clone())
+    }
+
+    fn ask_in_call(
+        &self,
+        request: crate::questions::CallQuestions,
+    ) -> futures::future::BoxFuture<'static, Result<String, String>> {
+        self.asked.lock().unwrap().push(request);
+        let answer = self.answer.clone();
+        Box::pin(async move { answer })
+    }
+}
+
+/// The task's tools with `ask_user` and `close_questions`, whose answers
+/// may come later.
+fn asking_config() -> crate::agent_config::AgentConfig {
+    let mut config = config(
+        ToolCallingMode::Native,
+        &["caller", "ask_user", "close_questions"],
+    );
+    config.tool_config.async_questions = true;
+    config
+}
+
+fn asking_registry(log: &Arc<Log>) -> ToolRegistry {
+    let mut registry = registry(log, &[]);
+    registry.register(Arc::new(crate::tool::builtins::AskUserTool));
+    registry.register(Arc::new(crate::tool::builtins::CloseQuestionsTool));
+    registry
+}
+
+/// Runs one `caller` call of `calls` and then `complete_task`, with `hook`
+/// as the task's host, and returns the task and its events.
+async fn run_caller_asking(hook: Option<Arc<Answers>>, calls: Value) -> (Task, Vec<AgentEvent>) {
+    let log = Arc::new(Log::default());
+    let workspace = workspace();
+    let (mut agent, mut events, _commands) =
+        agent(asking_config(), asking_registry(&log), &workspace);
+    agent.handover_hook = hook.map(|hook| hook as Arc<dyn crate::handover::HandoverHook>);
+    agent
+        .scripted_responses
+        .get_mut()
+        .unwrap()
+        .extend([turn(vec![caller_call(calls)]), complete()]);
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(workspace).unwrap();
+    (task, drain(&mut events))
+}
+
+/// A call that asks and waits gets the answer itself. The task numbers and
+/// records the questions as it does the model's, and settles them once
+/// the answer came.
+#[tokio::test]
+async fn a_nested_ask_that_waits_gets_the_answer_itself() {
+    let hook = Answers::with(Ok("Tabs."));
+    let (task, events) = run_caller_asking(
+        Some(hook.clone()),
+        serde_json::json!([
+            ["ask_user", {"questions": [{"question": "Tabs or spaces?", "choices": ["Tabs", "Spaces"]}]}],
+            ["ask_user", {"questions": "And the width?"}],
+        ]),
+    )
+    .await;
+    assert_eq!(outer_result(&task), "finished: Tabs.\nfinished: Tabs.");
+    let asked = hook.asked.lock().unwrap();
+    let ids: Vec<Vec<&str>> = asked
+        .iter()
+        .map(|request| {
+            request
+                .asked
+                .iter()
+                .map(|question| question.id.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(ids, [["q1"], ["q2"]]);
+    assert!(asked.iter().all(|request| request.wait));
+    assert_eq!(asked[0].asked[0].question.choices, ["Tabs", "Spaces"]);
+    assert!(asked[0].questions.contains("Tabs or spaces?"));
+    assert_eq!(
+        *hook.recorded.lock().unwrap(),
+        [
+            (vec!["q1".to_string()], true),
+            (vec!["q2".to_string()], true)
+        ]
+    );
+    assert_eq!(task.questions.asked, 2);
+    assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
+    assert!(task.questions.waiting.is_empty());
+    // The task never stopped to wait.
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::UserQuestionsAsked { .. }
+            | AgentEvent::TaskStateChanged(TaskState::AwaitingUserResponse { .. })
+    )));
+}
+
+/// A call that asks without waiting gets the reply the model gets, and its
+/// questions stay open for an answer that comes later.
+#[tokio::test]
+async fn a_nested_ask_that_doesnt_wait_leaves_its_questions_open() {
+    let hook = Answers::with(Ok(""));
+    let (task, _) = run_caller_asking(
+        Some(hook.clone()),
+        serde_json::json!([["ask_user", {"questions": "Which branch?", "wait": false}]]),
+    )
+    .await;
+    assert_eq!(
+        outer_result(&task),
+        format!(
+            "finished: {}",
+            crate::questions::asked_reply(&task.questions.open)
+        )
+    );
+    assert_eq!(task.questions.open.len(), 1);
+    assert_eq!(task.questions.open[0].id, "q1");
+    assert!(!hook.asked.lock().unwrap()[0].wait);
+}
+
+/// An answer that leaves a question open at the host (a message that
+/// wasn't an answer ended the wait) leaves it open in the task too.
+#[tokio::test]
+async fn a_question_the_host_still_has_open_stays_open() {
+    let mut hook = Answers::with(Ok("The user wrote instead of answering."));
+    Arc::get_mut(&mut hook).unwrap().open = vec![crate::questions::AskedQuestion {
+        id: "q1".into(),
+        question: crate::questions::Question {
+            question: "Which branch?".into(),
+            ..Default::default()
+        },
+    }];
+    let (task, _) = run_caller_asking(
+        Some(hook),
+        serde_json::json!([["ask_user", {"questions": "Which branch?"}]]),
+    )
+    .await;
+    assert_eq!(
+        outer_result(&task),
+        "finished: The user wrote instead of answering."
+    );
+    assert_eq!(task.questions.open.len(), 1);
+}
+
+/// A call closes questions the task asked, and the host hears of it as it
+/// does when the model closes them.
+#[tokio::test]
+async fn a_nested_close_settles_the_tasks_questions() {
+    let hook = Answers::with(Ok(""));
+    let (task, events) = run_caller_asking(
+        Some(hook),
+        serde_json::json!([
+            ["ask_user", {"questions": "Which branch?", "wait": false}],
+            ["close_questions", {"ids": ["q1", "q7"], "why": "I found it."}],
+        ]),
+    )
+    .await;
+    let result = outer_result(&task);
+    assert_eq!(
+        result.lines().nth(1),
+        Some("finished: Closed q1. You never asked q7.")
+    );
+    assert!(task.questions.open.is_empty());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::QuestionsClosed { ids, why }
+            if ids == &["q1".to_string()] && why.as_deref() == Some("I found it.")
+    )));
+}
+
+/// Without a host that answers questions asked from inside a call, such a
+/// call is refused, and closing questions still works.
+#[tokio::test]
+async fn without_a_host_that_answers_a_nested_ask_is_refused() {
+    let (task, _) = run_caller_asking(
+        None,
+        serde_json::json!([
+            ["ask_user", {"questions": "Which branch?"}],
+            ["close_questions", {"ids": ["q1"]}],
+        ]),
+    )
+    .await;
+    assert_eq!(
+        outer_result(&task),
+        "refused: ask_user can't be called from inside a call of caller here.\nfinished: You never asked q1."
+    );
+    assert_eq!(task.questions.asked, 0);
 }

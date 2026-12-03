@@ -43,6 +43,25 @@ pub struct AskedQuestion {
     pub question: Question,
 }
 
+/// Questions an agent asked from inside a call (a tool that calls
+/// `ask_user`, such as code), numbered and recorded in its task, for
+/// [`HandoverHook::ask_in_call`](crate::handover::HandoverHook::ask_in_call).
+#[derive(Debug, Clone)]
+pub struct CallQuestions {
+    pub task_id: uuid::Uuid,
+    pub agent_name: String,
+    /// The questions as text, with their ids, choices and defaults
+    /// ([`questions_text`]).
+    pub questions: String,
+    pub asked: Vec<AskedQuestion>,
+    /// The call waits for the answer.
+    pub wait: bool,
+    /// Fires when context arrives for the task while the call waits, such
+    /// as a message from the user that isn't an answer, so the host can stop
+    /// waiting and leave the questions open.
+    pub context_arrived: crate::tool::ContextSignal,
+}
+
 /// The questions a task asked, saved with it.
 ///
 /// `open` holds the questions that are open as far as the runtime knows.

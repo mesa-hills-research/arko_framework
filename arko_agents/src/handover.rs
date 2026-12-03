@@ -741,6 +741,30 @@ pub trait HandoverHook: Send + Sync {
     fn questions_asked(&self, task: &Task, asked: &[crate::questions::AskedQuestion], wait: bool) {
         let _ = (task, asked, wait);
     }
+
+    /// Whether the host takes questions asked from inside a call (a tool
+    /// that calls `ask_user`, such as code), with
+    /// [`ask_in_call`](Self::ask_in_call). False (the default) refuses such
+    /// a call.
+    fn takes_questions_in_calls(&self) -> bool {
+        false
+    }
+
+    /// Puts questions asked from inside a call to whoever answers the task's
+    /// questions, once the runtime numbered and recorded them. With
+    /// `request.wait` it resolves with the answer itself, which the call
+    /// returns, so the host delivers that answer no other way. Without, the
+    /// host takes them as it takes `ask_user` with `wait: false`, and it
+    /// resolves at once. Dropped before it resolves (the call was stopped),
+    /// the questions stay open, and their answer reaches the agent as a
+    /// later one would. The default says no one can answer.
+    fn ask_in_call(
+        &self,
+        request: crate::questions::CallQuestions,
+    ) -> futures::future::BoxFuture<'static, Result<String, String>> {
+        let _ = request;
+        Box::pin(async { Err("No one can answer questions asked from inside a call.".into()) })
+    }
 }
 
 /// Whether two skills configurations are the same, embedded skills

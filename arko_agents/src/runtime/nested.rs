@@ -7,8 +7,10 @@ use super::admission::{self, PathVerdict};
 use super::event::{AgentEvent, NESTED_OUTPUT_BYTES, NestedCallOutcome};
 use super::tool_run::{self, RunEnvironment, RunOutcome, ToolRun};
 use crate::agent_config::AgentToolConfig;
-use crate::handover::HANDOVER_REPORT_TOOL_NAME;
+use crate::handover::{HANDOVER_REPORT_TOOL_NAME, HandoverHook};
+use crate::questions::{AskedQuestion, CallQuestions, Question};
 use crate::stop::StopSignal;
+use crate::task::Task;
 use crate::tool::builtins::{
     ASK_USER_TOOL_NAME, CLOSE_QUESTIONS_TOOL_NAME, COMPLETE_TASK_TOOL_NAME,
 };
@@ -16,17 +18,12 @@ use crate::tool::{ToolBackground, ToolOutput, ToolRegistry};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-/// The tools no call made from inside a call may call, since they are the
-/// turn's own protocol. The calling tool itself is refused too.
-pub const NEVER_NESTED: [&str; 4] = [
-    COMPLETE_TASK_TOOL_NAME,
-    ASK_USER_TOOL_NAME,
-    CLOSE_QUESTIONS_TOOL_NAME,
-    HANDOVER_REPORT_TOOL_NAME,
-];
+/// The tools no call made from inside a call may call, since they end the
+/// agent's turn or task. The calling tool itself is refused too.
+pub const NEVER_NESTED: [&str; 2] = [COMPLETE_TASK_TOOL_NAME, HANDOVER_REPORT_TOOL_NAME];
 
 /// What the checks of a nested call need beside the run's environment.
 pub(super) struct Gate {
@@ -38,6 +35,118 @@ pub(super) struct Gate {
     pub tool_config: AgentToolConfig,
     /// The task's event channel, for the nested calls' events.
     pub events: mpsc::Sender<AgentEvent>,
+    /// Where `ask_user` and `close_questions` go, or `None` for a runtime
+    /// whose loop takes no questions from inside a call.
+    pub questions: Option<QuestionDesk>,
+}
+
+/// The task's loop, which keeps its questions, and the host, which answers
+/// them, for questions asked from inside a call.
+#[derive(Clone)]
+pub(super) struct QuestionDesk {
+    pub requests: mpsc::UnboundedSender<QuestionRequest>,
+    pub hook: Option<Arc<dyn HandoverHook>>,
+}
+
+impl QuestionDesk {
+    /// A desk whose requests go to the loop that holds the receiver.
+    pub(super) fn new(
+        hook: Option<Arc<dyn HandoverHook>>,
+    ) -> (Self, mpsc::UnboundedReceiver<QuestionRequest>) {
+        let (requests, receiver) = mpsc::unbounded_channel();
+        (Self { requests, hook }, receiver)
+    }
+
+    fn answers(&self) -> bool {
+        self.hook
+            .as_ref()
+            .is_some_and(|hook| hook.takes_questions_in_calls())
+    }
+}
+
+/// What a nested `ask_user` or `close_questions` asks of the task's loop.
+pub(super) enum QuestionRequest {
+    /// Number `questions` and record them as open, and reply with them.
+    Ask {
+        questions: Vec<Question>,
+        wait: bool,
+        reply: oneshot::Sender<PlannedAsk>,
+    },
+    /// The answer to `ids` came. Those the host no longer has open are
+    /// settled.
+    Answered { ids: Vec<String> },
+    /// Close `ids`, and reply with the call's result.
+    Close {
+        ids: Vec<String>,
+        why: Option<String>,
+        reply: oneshot::Sender<String>,
+    },
+}
+
+/// A nested `ask_user`'s questions as the loop numbered them, whether the
+/// agent waits for the answer, and the call's result when it doesn't.
+pub(super) struct PlannedAsk {
+    asked: Vec<AskedQuestion>,
+    wait: bool,
+    result: String,
+}
+
+/// Takes `request` for the loop of `task`, whose host is `hook`, and which
+/// holds `taken` question numbers for calls not recorded yet. Returns the
+/// event to emit, if any.
+pub(super) fn take_question(
+    task: &mut Task,
+    hook: Option<&dyn HandoverHook>,
+    taken: u32,
+    request: QuestionRequest,
+) -> Option<AgentEvent> {
+    match request {
+        QuestionRequest::Ask {
+            questions,
+            wait,
+            reply,
+        } => {
+            let last = crate::handover::last_question_number(
+                hook,
+                task,
+                questions.len() as u32,
+                taken,
+            );
+            let (asked, wait, result) = crate::questions::plan_ask(
+                last,
+                questions,
+                wait,
+                task.agent_config.tool_config.async_questions,
+            );
+            // Open, though not waited for by the task, which goes on.
+            task.questions.record(&asked, false);
+            if let Some(hook) = hook {
+                hook.questions_asked(task, &asked, wait);
+            }
+            let _ = reply.send(PlannedAsk {
+                asked,
+                wait,
+                result,
+            });
+            None
+        }
+        QuestionRequest::Answered { ids } => {
+            let open = hook
+                .and_then(|hook| hook.open_questions(task))
+                .unwrap_or_default();
+            let answered: Vec<String> = ids
+                .into_iter()
+                .filter(|id| !open.iter().any(|question| &question.id == id))
+                .collect();
+            task.questions.settle(&answered);
+            None
+        }
+        QuestionRequest::Close { ids, why, reply } => {
+            let (ids, result) = crate::questions::take_close(&mut task.questions, ids);
+            let _ = reply.send(result);
+            (!ids.is_empty()).then_some(AgentEvent::QuestionsClosed { ids, why })
+        }
+    }
 }
 
 /// How the task stops at the outer call once it returns, because the
@@ -287,7 +396,85 @@ impl NestedCalls {
         if self.gate.registry.get(tool_name).is_none() {
             return Some(format!("Tool '{tool_name}' is not available."));
         }
+        let desk = self.gate.questions.as_ref();
+        let takes = match tool_name {
+            ASK_USER_TOOL_NAME => desk.is_some_and(QuestionDesk::answers),
+            CLOSE_QUESTIONS_TOOL_NAME => desk.is_some(),
+            _ => true,
+        };
+        if !takes {
+            return Some(format!(
+                "{tool_name} can't be called from inside a call of {} here.",
+                self.outer_tool_name
+            ));
+        }
         None
+    }
+
+    /// The outcome of a question call whose tool returned `raw`, once the
+    /// task's loop has taken it and, for `ask_user`, the host has. A call
+    /// that waits for the answer returns the answer itself.
+    async fn question_call(&self, tool_name: &str, raw: String) -> NestedOutcome {
+        let Some(desk) = &self.gate.questions else {
+            return NestedOutcome::Finished(ToolOutput::text(raw));
+        };
+        let lost = || NestedOutcome::Failed("The task's questions couldn't be reached.".into());
+        if tool_name == CLOSE_QUESTIONS_TOOL_NAME {
+            let Some((ids, why)) = crate::tool::builtins::close_questions::read_call(&raw) else {
+                // The tool's own words say what was wrong.
+                return NestedOutcome::Finished(ToolOutput::text(raw));
+            };
+            let (reply, result) = oneshot::channel();
+            if desk
+                .requests
+                .send(QuestionRequest::Close { ids, why, reply })
+                .is_err()
+            {
+                return lost();
+            }
+            return match result.await {
+                Ok(result) => NestedOutcome::Finished(ToolOutput::text(result)),
+                Err(_) => lost(),
+            };
+        }
+        let (questions, wait) = crate::tool::builtins::ask_user::read_call(&raw);
+        let (reply, planned) = oneshot::channel();
+        let request = QuestionRequest::Ask {
+            questions,
+            wait,
+            reply,
+        };
+        if desk.requests.send(request).is_err() {
+            return lost();
+        }
+        let Ok(PlannedAsk {
+            asked,
+            wait,
+            result,
+        }) = planned.await
+        else {
+            return lost();
+        };
+        let Some(hook) = &desk.hook else {
+            return lost();
+        };
+        let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
+        let asking = hook.ask_in_call(CallQuestions {
+            task_id: self.environment.task_id,
+            agent_name: self.environment.agent_name.clone(),
+            questions: crate::questions::questions_text(&asked),
+            asked,
+            wait,
+            context_arrived: self.environment.call_signal(),
+        });
+        match asking.await {
+            Ok(_) if !wait => NestedOutcome::Finished(ToolOutput::text(result)),
+            Ok(answer) => {
+                let _ = desk.requests.send(QuestionRequest::Answered { ids });
+                NestedOutcome::Finished(ToolOutput::text(answer))
+            }
+            Err(error) => NestedOutcome::Failed(error),
+        }
     }
 
     async fn run(
@@ -413,6 +600,11 @@ impl NestedCalls {
         };
         self.got_to(tool_call_id, state);
         match ended {
+            Ok(NestedOutcome::Finished(output))
+                if tool_name == ASK_USER_TOOL_NAME || tool_name == CLOSE_QUESTIONS_TOOL_NAME =>
+            {
+                self.question_call(tool_name, output.text).await
+            }
             Ok(outcome) => outcome,
             Err((halt, text)) => {
                 let _ = self.halt.set(halt);

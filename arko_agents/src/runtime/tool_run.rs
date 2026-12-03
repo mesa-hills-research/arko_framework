@@ -137,7 +137,7 @@ impl RunEnvironment {
     /// now on reaches the call, and so does context taken earlier that the
     /// conversation doesn't hold yet, and the context the task's turn
     /// context source holds that wakes calls.
-    fn call_signal(&self) -> ContextSignal {
+    pub(super) fn call_signal(&self) -> ContextSignal {
         let signal = self.context.call_signal();
         match self
             .turn_context
