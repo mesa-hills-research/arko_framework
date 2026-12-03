@@ -363,8 +363,9 @@ pub struct TaskContext<'a> {
     /// does context the task's turn context source holds for its next update
     /// ([`TurnContextSource::has_waking_update`](crate::runtime::TurnContextSource::has_waking_update)),
     /// such as a workflow's note. A call made from inside a call
-    /// ([`NestedCalls`]) gets a signal that never fires, since only the
-    /// outer call can end so the model reads the context.
+    /// ([`NestedCalls`]) gets the outer call's, so a wait in it ends as the
+    /// outer call would, and the outer call decides when the model reads
+    /// the context.
     pub context_arrived: ContextSignal,
     /// The task's model runs in Claude Code
     /// ([`Provider::ClaudeCode`](arko_ai::Provider::ClaudeCode)), which

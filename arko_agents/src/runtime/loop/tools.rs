@@ -34,7 +34,11 @@ const INTERCEPTION_EXCLUDED_TOOLS: &[&str] = &[
 
 impl AgentLoop {
     /// What the task's tool calls see of it. See [`RunEnvironment`].
-    fn run_environment(&self, prompt_cache: crate::tool::PromptCacheWindow) -> Arc<RunEnvironment> {
+    fn run_environment(
+        &self,
+        prompt_cache: crate::tool::PromptCacheWindow,
+        questions: super::super::nested::QuestionDesk,
+    ) -> Arc<RunEnvironment> {
         Arc::new(RunEnvironment {
             task_id: self.task.id,
             agent_name: self.task.agent_config.name.clone(),
@@ -57,6 +61,7 @@ impl AgentLoop {
                 registry: self.runnable_tools.clone(),
                 tool_config: self.task.agent_config.tool_config.clone(),
                 events: self.event_sender.clone(),
+                questions: Some(questions),
             })),
             prompt_cache: std::sync::Mutex::new(prompt_cache),
         })
@@ -242,7 +247,11 @@ impl AgentLoop {
         });
         self.report_task(durable).await;
         let interruptible = runs.iter().all(|run| run.interruptible);
-        let environment = self.run_environment(self.prompt_cache_window().await);
+        // Questions the calls ask from inside them come here, since the
+        // task keeps them.
+        let (desk, mut questions) =
+            super::super::nested::QuestionDesk::new(self.handover_hook.clone());
+        let environment = self.run_environment(self.prompt_cache_window().await, desk);
         let mut outcomes: Vec<Option<_>> = runs.iter().map(|_| None).collect();
         let mut calls: futures::stream::FuturesUnordered<_> = runs
             .into_iter()
@@ -259,8 +268,17 @@ impl AgentLoop {
                 biased;
                 finished = calls.next() => match finished {
                     Some((index, outcome)) => outcomes[index] = Some(outcome),
-                    None => return GroupRun { outcomes, stop },
+                    None => {
+                        // What the calls said as they ended is the task's too.
+                        while let Ok(request) = questions.try_recv() {
+                            self.take_nested_question(request).await;
+                        }
+                        return GroupRun { outcomes, stop };
+                    }
                 },
+                Some(request) = questions.recv() => {
+                    self.take_nested_question(request).await;
+                }
                 command = self.command_receiver.recv(), if listening => {
                     let stopped = match command.map(|command| self.absorb_command(command)) {
                         Some(None) => None,
@@ -288,7 +306,12 @@ impl AgentLoop {
                     if let Some(stopped) = stopped {
                         if interruptible {
                             // The calls still running are dropped, and those
-                            // that finished keep their outcomes.
+                            // that finished keep their outcomes. Questions
+                            // they leave unasked are withdrawn.
+                            drop(calls);
+                            while let Ok(request) = questions.try_recv() {
+                                self.take_nested_question(request).await;
+                            }
                             return GroupRun { outcomes, stop: Some(stopped) };
                         }
                         // Taken after the calls return, and later commands
@@ -298,6 +321,21 @@ impl AgentLoop {
                     }
                 }
             }
+        }
+    }
+
+    /// Takes a question call that a call made from inside it, since the task
+    /// keeps its questions.
+    async fn take_nested_question(&mut self, request: super::super::nested::QuestionRequest) {
+        let event = super::super::nested::take_question(
+            &mut self.task,
+            self.handover_hook.as_deref(),
+            0,
+            request,
+        );
+        if let Some(event) = event {
+            // (The task's events end only with it.)
+            let _ = self.emit_event(event).await;
         }
     }
 

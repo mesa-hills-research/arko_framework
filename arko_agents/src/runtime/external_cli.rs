@@ -274,6 +274,23 @@ enum HostRequest {
     },
 }
 
+/// The next question a call asks from inside it, once the host's calls can
+/// ask any.
+async fn next_question(
+    requests: &mut Option<mpsc::UnboundedReceiver<super::nested::QuestionRequest>>,
+) -> Option<super::nested::QuestionRequest> {
+    let next = match requests {
+        Some(receiver) => receiver.recv().await,
+        None => None,
+    };
+    if next.is_none() {
+        // (The host is gone, and no other comes.)
+        *requests = None;
+        return std::future::pending().await;
+    }
+    next
+}
+
 struct HookForwarder {
     event: cc::HookEvent,
     requests: mpsc::UnboundedSender<HostRequest>,
@@ -1168,6 +1185,9 @@ pub(super) struct ExternalCliRun {
     /// The message the next session resumes at.
     resume_at: Option<String>,
     host: Option<Arc<ToolHost>>,
+    /// Questions the host's calls ask from inside them, since the task
+    /// keeps them. It comes with the host.
+    question_requests: Option<mpsc::UnboundedReceiver<super::nested::QuestionRequest>>,
     /// Receives the task at its safe points.
     pub(super) snapshots: TaskSnapshots,
     /// The host's stop signal for the task's arko tool calls. See
@@ -1281,6 +1301,7 @@ impl ExternalCliRun {
             streamed_bytes: (0, 0),
             synced_on_send: None,
             host: None,
+            question_requests: None,
             snapshots: TaskSnapshots::default(),
             host_stop: crate::stop::StopSignal::never(),
             image_sink: None,
@@ -2470,6 +2491,8 @@ impl ExternalCliRun {
         if let Some(host) = &self.host {
             return host.clone();
         }
+        let (desk, requests) = super::nested::QuestionDesk::new(self.handover_hook.clone());
+        self.question_requests = Some(requests);
         let host = Arc::new(ToolHost {
             hand_offs: self.hand_offs.clone(),
             environment: Arc::new(RunEnvironment {
@@ -2492,6 +2515,7 @@ impl ExternalCliRun {
                     registry: self.runnable_tools.clone(),
                     tool_config: self.task.agent_config.tool_config.clone(),
                     events: self.events.clone(),
+                    questions: Some(desk),
                 })),
                 prompt_cache: std::sync::Mutex::new(crate::tool::PromptCacheWindow::new(
                     self.cache_lifetime(),
@@ -2811,6 +2835,17 @@ impl ExternalCliRun {
                                 "arko did not run this call because the agent is stopping.",
                             ));
                         }
+                    }
+                }
+                Some(request) = next_question(&mut self.question_requests) => {
+                    let event = super::nested::take_question(
+                        &mut self.task,
+                        self.handover_hook.as_deref(),
+                        self.questions_numbered,
+                        request,
+                    );
+                    if let Some(event) = event {
+                        self.emit(event).await?;
                     }
                 }
                 Some(request) = requests.recv() => {

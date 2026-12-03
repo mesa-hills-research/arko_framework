@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Calls made from inside a call
+
+- A call made from inside a call (`NestedCalls`), such as from code, can be `ask_user` or
+  `close_questions`. Only `complete_task` and `handover_report` stay out, since they end the
+  agent's turn or task. The task numbers a nested ask's questions as it does the model's and
+  records them as open, and a nested close settles them and emits `QuestionsClosed`. The host
+  answers through `HandoverHook::ask_in_call`, which `takes_questions_in_calls` offers. A call
+  that waits gets the answer itself as its result. A host without it refuses a nested ask.
+- A nested ask stopped before the host took its questions asks nothing, and closes any it recorded.
+- A call from inside a call sees the outer call's context signal, so a wait in it
+  (`wait_for_agents`, `terminal_control`'s wait, a question) ends as the outer call would, with the
+  tool's own result. It got a signal that never fired.
+- `NestedCalls::tool_names` lists the tools a call from inside a call may reach.
+
+### Stops
+
+- Each call has a stop of its own, joined to the task's, which fires when the call reaches its
+  time limit or is dropped before its tool returns, as when its task or the call that made it
+  stops. Work a tool left on a thread of its own that watches `TaskContext::stop` now ends with
+  the call. A call whose tool returned leaves it unfired.
+
 ## 0.10.1
 
 - A failed request's retry reads plainly. Its `ErrorEncountered` says what failed, such as "The

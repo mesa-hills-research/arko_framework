@@ -36,6 +36,17 @@ pub trait UserInputHandler: Send + Sync {
     /// ([`answer_note`](arko_agents::questions::answer_note)).
     async fn respond(&self, request: UserInputRequest) -> Result<String, String>;
 
+    /// Answers questions the agent asked from inside a call (code that
+    /// called `ask_user`) and waits for. The answer is the call's result,
+    /// which the agent's code reads, so it is the answer itself, and the
+    /// handler delivers it no other way. Dropped before it answers (the call
+    /// was stopped), the questions stay open, and their answer reaches the
+    /// agent as one given later does. The default answers with
+    /// [`respond`](Self::respond).
+    async fn respond_in_call(&self, request: UserInputRequest) -> Result<String, String> {
+        self.respond(request).await
+    }
+
     /// Takes questions the agent asked without waiting for the answer
     /// (`request.wait` is false). It runs in the background, while the agent
     /// goes on. An answer it returns reaches the agent in its mailbox, as a

@@ -22,6 +22,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Why a call's own stop fired, when it reached its time limit.
+const TIME_LIMIT_STOP: &str = "The call reached its time limit.";
+
+/// Why a call's own stop fired, when the call was dropped before its tool
+/// returned.
+const DROPPED_STOP: &str = "The call was stopped.";
+
+/// A call's own stop, which fires when the call ends before its tool
+/// returns: at its time limit, or when the call is dropped (its task, or
+/// the call that made it, stopped). A tool that hands work to a thread of
+/// its own and watches [`TaskContext::stop`] then ends that work too. A
+/// call whose tool returned leaves it unfired, since work the tool handed
+/// on to go on after the call (an index build in the background) is meant
+/// to.
+struct UnlessFinished {
+    source: StopSource,
+    finished: bool,
+}
+
+impl UnlessFinished {
+    fn new() -> Self {
+        Self {
+            source: StopSource::new(),
+            finished: false,
+        }
+    }
+
+    /// The tool returned, or its time limit fired the stop already.
+    fn finished(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for UnlessFinished {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.source.stop(DROPPED_STOP);
+        }
+    }
+}
+
 /// Owned copies of what tools, middleware and interceptors see of the task.
 pub(super) struct RunEnvironment {
     pub task_id: Uuid,
@@ -96,7 +137,7 @@ impl RunEnvironment {
     /// now on reaches the call, and so does context taken earlier that the
     /// conversation doesn't hold yet, and the context the task's turn
     /// context source holds that wakes calls.
-    fn call_signal(&self) -> ContextSignal {
+    pub(super) fn call_signal(&self) -> ContextSignal {
         let signal = self.context.call_signal();
         match self
             .turn_context
@@ -246,13 +287,14 @@ pub(super) async fn run_tool(
 /// outer call's stop signal. The middleware's `before` and `after` see it,
 /// and it runs under its time limit, in the foreground, with no images
 /// kept, no interception and no [`NestedCalls`] of its own. Its context
-/// signal never fires, since only the outer call's end lets the model read
-/// what arrived. `starting` is called once `before` lets it run, as the
-/// tool starts.
+/// signal is `context_arrived`, the outer call's, so a call that waits ends
+/// as the outer call would. `starting` is called once `before` lets it run,
+/// as the tool starts.
 pub(super) async fn run_nested(
     environment: Arc<RunEnvironment>,
     run: ToolRun,
     stop: StopSignal,
+    context_arrived: ContextSignal,
     starting: impl FnOnce(),
 ) -> RunOutcome {
     if let Some(outcome) = before(&environment, &run).await {
@@ -262,7 +304,7 @@ pub(super) async fn run_nested(
     let signals = CallSignals {
         stop,
         moved: MoveSignal::never(),
-        context_arrived: ContextSignal::never(),
+        context_arrived,
     };
     execute(environment, run, signals, None, true).await
 }
@@ -373,6 +415,7 @@ fn execute(
                 run.tool_call_id,
                 &run.tool_name,
                 signals.stop.clone(),
+                signals.context_arrived.clone(),
             )),
             _ => None,
         };
@@ -440,17 +483,29 @@ async fn execute_tool(
         };
         let execution = environment.execution_context();
         let middleware = environment.middleware.as_ref();
-        let mut context = environment.task_context(run, signals);
+        let own = UnlessFinished::new();
+        let signals = CallSignals {
+            stop: signals.stop.or(&own.source.signal()),
+            moved: signals.moved.clone(),
+            context_arrived: signals.context_arrived.clone(),
+        };
+        let mut context = environment.task_context(run, &signals);
         context.nested = calls;
         let execution_future = run.tool.execute_with_output(&context, run.params.clone());
         // Dropping the call at the limit stops it, and a command it started
-        // is killed with it.
+        // is killed with it. Work it left on a thread of its own hears the
+        // stop.
         let result = match run.timeout {
-            Some(limit) => tokio::time::timeout(limit, execution_future)
-                .await
-                .unwrap_or(Err(ToolError::TimedOut { limit })),
+            Some(limit) => match tokio::time::timeout(limit, execution_future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    own.source.stop(TIME_LIMIT_STOP);
+                    Err(ToolError::TimedOut { limit })
+                }
+            },
             None => execution_future.await,
         };
+        own.finished();
         let mut output = match result {
             Ok(output) => output,
             Err(error) => {

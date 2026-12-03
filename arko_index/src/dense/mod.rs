@@ -506,15 +506,36 @@ impl<'a> DenseBuild<'a> {
 /// Asks an embedding run to stop before its next request ([`DenseBuild::stop`]), with
 /// a reason the run records for [`index2::status`](crate::index2::status). Shared
 /// between threads, such as a signal handler or a thread watching the program that started
-/// the run.
-#[derive(Debug, Default)]
+/// the run. A signal [`linked`](Self::linked) to another stop also counts as stopped
+/// once that one says so, at the moment it is asked.
+#[derive(Default)]
 pub struct StopSignal {
     stopped: AtomicBool,
     reason: Mutex<Option<String>>,
+    /// Another stop it follows, asked at each check, giving its reason once
+    /// it has stopped.
+    linked: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
+}
+impl std::fmt::Debug for StopSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StopSignal")
+            .field("stopped", &self.is_stopped())
+            .field("reason", &self.reason())
+            .finish()
+    }
 }
 impl StopSignal {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// A signal that also counts as stopped once `stopped` gives a reason,
+    /// which it asks at each check, so another program's stop reaches a run
+    /// at once rather than once something passes it on.
+    pub fn linked(stopped: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
+        Self {
+            linked: Some(Box::new(stopped)),
+            ..Self::default()
+        }
     }
     /// Asks for the stop. Returns `false` when it was already asked for, whose reason is
     /// kept.
@@ -527,14 +548,19 @@ impl StopSignal {
         true
     }
     pub fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.stopped.load(Ordering::SeqCst) || self.linked_reason().is_some()
     }
     /// Why the stop was asked for.
     pub fn reason(&self) -> Option<String> {
-        self.reason
+        let own = self
+            .reason
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        own.or_else(|| self.linked_reason())
+    }
+    fn linked_reason(&self) -> Option<String> {
+        self.linked.as_ref().and_then(|stopped| stopped())
     }
 }
 
@@ -710,5 +736,35 @@ impl DenseIndexInfo {
         )
         .with_quantization(self.quantization)
         .with_index(self.vector_index)
+    }
+}
+
+#[cfg(test)]
+mod stop_signal_tests {
+    use super::StopSignal;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A linked signal is stopped as soon as what it follows says so, with
+    /// that reason, and its own stop still counts first.
+    #[test]
+    fn a_linked_signal_follows_its_source_at_each_check() {
+        let source = Arc::new(AtomicBool::new(false));
+        let signal = StopSignal::linked({
+            let source = source.clone();
+            move || {
+                source
+                    .load(Ordering::SeqCst)
+                    .then(|| "the call was stopped".into())
+            }
+        });
+        assert!(!signal.is_stopped());
+        assert_eq!(signal.reason(), None);
+        source.store(true, Ordering::SeqCst);
+        assert!(signal.is_stopped());
+        assert_eq!(signal.reason().as_deref(), Some("the call was stopped"));
+        let own = StopSignal::linked(|| Some("linked".into()));
+        assert!(own.stop("own"));
+        assert_eq!(own.reason().as_deref(), Some("own"));
     }
 }

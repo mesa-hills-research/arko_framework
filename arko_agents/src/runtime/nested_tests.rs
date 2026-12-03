@@ -36,6 +36,11 @@ enum Ends {
     Fails,
     Refuses,
     Waits(Duration),
+    /// Leaves work on a task of its own, which logs when the call's stop
+    /// fires, and waits as long as it says.
+    Detached(Duration),
+    /// Returns once context arrives for the model.
+    UntilContext,
 }
 
 /// A tool with a path parameter that logs its calls.
@@ -94,6 +99,21 @@ impl Tool for Target {
             Ends::Fails => Err(ToolError::ExecutionFailed("it broke".into())),
             Ends::Refuses => Err(ToolError::Refused("the guard said no".into())),
             Ends::Waits(time) => {
+                tokio::time::sleep(*time).await;
+                Ok("waited".into())
+            }
+            Ends::UntilContext => {
+                context.context_arrived.arrived().await;
+                Ok("context arrived".into())
+            }
+            Ends::Detached(time) => {
+                let stop = context.stop.clone();
+                let (log, name) = (self.log.clone(), self.name);
+                tokio::spawn(async move {
+                    stop.stopping().await;
+                    let why = stop.reason().unwrap_or_default();
+                    log.push(format!("{name}'s work heard: {why}"));
+                });
                 tokio::time::sleep(*time).await;
                 Ok("waited".into())
             }
@@ -470,8 +490,6 @@ async fn the_turns_own_tools_the_caller_and_unknown_tools_are_refused() {
         None,
         serde_json::json!([
             ["complete_task", {"summary": "done early"}],
-            ["ask_user", {"questions": "Why?"}],
-            ["close_questions", {"ids": "q1"}],
             ["handover_report", {"report": "r"}],
             ["caller", {"calls": []}],
             ["missing", {}],
@@ -480,20 +498,17 @@ async fn the_turns_own_tools_the_caller_and_unknown_tools_are_refused() {
     .await;
     let result = outer_result(&task);
     let lines: Vec<&str> = result.lines().collect();
-    assert_eq!(lines.len(), 6, "{result}");
-    for (line, name) in lines.iter().zip([
-        "complete_task",
-        "ask_user",
-        "close_questions",
-        "handover_report",
-        "caller",
-    ]) {
+    assert_eq!(lines.len(), 4, "{result}");
+    for (line, name) in lines
+        .iter()
+        .zip(["complete_task", "handover_report", "caller"])
+    {
         assert_eq!(
             *line,
             format!("refused: {name} can't be called from inside a call of caller.")
         );
     }
-    assert_eq!(lines[5], "refused: Tool 'missing' is not available.");
+    assert_eq!(lines[3], "refused: Tool 'missing' is not available.");
     // The task went on to its own complete_task.
     assert!(matches!(task.current_state, TaskState::Completed { .. }));
     let summary = serde_json::to_string(&task.current_state).unwrap();
@@ -606,11 +621,11 @@ fn a_nested_only_tool_is_neither_offered_nor_the_turns_own() {
         "{offered}"
     );
     let own = refusal(&|config| {
-        config.tool_config.nested_only_tool_names = vec!["ask_user".into()];
+        config.tool_config.nested_only_tool_names = vec!["complete_task".into()];
     })
     .unwrap();
     assert!(
-        own.contains("nested_only_tool_names lists 'ask_user', but no call made from inside a call may call it"),
+        own.contains("nested_only_tool_names lists 'complete_task', but no call made from inside a call may call it"),
         "{own}"
     );
     let chat = refusal(&|config| {
@@ -884,6 +899,149 @@ async fn a_stop_drops_a_nested_call_that_runs() {
     std::fs::remove_dir_all(workspace).unwrap();
 }
 
+/// Waits until `log` holds `entry`, for at most 5 seconds.
+async fn logged(log: &Log, entry: &str) {
+    timeout(Duration::from_secs(5), async {
+        while !log.entries().iter().any(|logged| logged == entry) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {entry:?} in {:?}", log.entries()));
+}
+
+/// A nested call dropped before its tool returns, as when the call that
+/// made it ends at its own time limit, stops the work its tool left on a
+/// task of its own. The calls made after it run as usual.
+#[tokio::test]
+async fn a_nested_call_dropped_before_its_end_stops_its_tools_work() {
+    let log = Arc::new(Log::default());
+    let (events, _received) = mpsc::channel(100);
+    let calls = nested_calls(
+        registry(
+            &log,
+            &[
+                ("a", Ends::Detached(Duration::from_secs(3600))),
+                ("b", returns("b ran")),
+            ],
+        ),
+        events,
+    );
+    let run = tokio::spawn({
+        let calls = calls.clone();
+        async move { calls.call("a", HashMap::new()).await }
+    });
+    logged(&log, "start a").await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!log.entries().iter().any(|entry| entry.contains("heard")));
+    run.abort();
+    let _ = run.await;
+    logged(&log, "a's work heard: The call was stopped.").await;
+    let after = calls.call("b", HashMap::new()).await;
+    assert_eq!(describe(&after), "finished: b ran");
+}
+
+/// A nested call that reaches its tool's time limit stops the work its tool
+/// left on a task of its own, and the outer call goes on.
+#[tokio::test(start_paused = true)]
+async fn a_nested_call_past_its_time_limit_stops_its_tools_work() {
+    let log = Arc::new(Log::default());
+    let mut config = config(ToolCallingMode::Native, &tools());
+    config.tool_config.tool_specific_configs.insert(
+        "a".into(),
+        PerToolConfigOverride {
+            tool_timeout_seconds: Some(Some(60)),
+            ..Default::default()
+        },
+    );
+    let (task, _) = run_caller(
+        config,
+        registry(
+            &log,
+            &[
+                ("a", Ends::Detached(Duration::from_secs(3600))),
+                ("b", returns("b ran")),
+            ],
+        ),
+        None,
+        serde_json::json!([["a", {}], ["b", {}]]),
+    )
+    .await;
+    let result = outer_result(&task);
+    assert!(result.contains("finished: b ran"), "{result}");
+    logged(&log, "a's work heard: The call reached its time limit.").await;
+}
+
+/// A tool of the model's own that leaves work on a task of its own, which
+/// logs when the call's stop fires, and waits an hour.
+#[derive(Debug)]
+struct LeavesWork {
+    log: Arc<Log>,
+}
+
+#[async_trait]
+impl Tool for LeavesWork {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "a".into(),
+            description: "Leaves work behind".into(),
+            output_based_example: None,
+            parameters: Vec::new(),
+            parallel_safe: false,
+            tool_type_details: ToolTypeDetails::DeveloperDefined,
+            read_only: false,
+            raw_json_schema_override: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        context: &TaskContext<'_>,
+        _: HashMap<String, Value>,
+    ) -> Result<String, ToolError> {
+        let stop = context.stop.clone();
+        let log = self.log.clone();
+        tokio::spawn(async move {
+            stop.stopping().await;
+            log.push(format!(
+                "a's work heard: {}",
+                stop.reason().unwrap_or_default()
+            ));
+        });
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        Ok("waited".into())
+    }
+}
+
+/// A call of the model's that reaches its tool's time limit stops the work
+/// its tool left on a task of its own too.
+#[tokio::test(start_paused = true)]
+async fn a_call_past_its_time_limit_stops_its_tools_work() {
+    let log = Arc::new(Log::default());
+    let workspace = workspace();
+    let mut config = config(ToolCallingMode::Native, &tools());
+    config.tool_config.tool_specific_configs.insert(
+        "a".into(),
+        PerToolConfigOverride {
+            tool_timeout_seconds: Some(Some(60)),
+            ..Default::default()
+        },
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(LeavesWork { log: log.clone() }));
+    let (mut agent, _events, _commands) = agent(config, registry, &workspace);
+    agent.scripted_responses.get_mut().unwrap().extend([
+        turn(vec![native_call("call-a", "a", serde_json::json!({}))]),
+        complete(),
+    ]);
+    timeout(Duration::from_secs(4 * 3600), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    logged(&log, "a's work heard: The call reached its time limit.").await;
+    std::fs::remove_dir_all(workspace).unwrap();
+}
+
 /// A context made outside a runtime has no gate.
 #[test]
 fn a_context_made_by_hand_has_no_nested_calls() {
@@ -984,17 +1142,43 @@ fn nested_calls(registry: ToolRegistry, events: mpsc::Sender<AgentEvent>) -> Nes
     nested_calls_with(registry, events, None)
 }
 
+/// [`nested_calls`] of an outer call whose context signal is `context`.
+fn nested_calls_seeing(
+    registry: ToolRegistry,
+    events: mpsc::Sender<AgentEvent>,
+    context: crate::tool::ContextSignal,
+) -> NestedCalls {
+    nested_calls_of(registry, events, None, context)
+}
+
 /// [`nested_calls`] with `middleware`.
 fn nested_calls_with(
     registry: ToolRegistry,
     events: mpsc::Sender<AgentEvent>,
     middleware: Option<Arc<dyn ToolExecutionMiddleware>>,
 ) -> NestedCalls {
+    nested_calls_of(
+        registry,
+        events,
+        middleware,
+        crate::tool::ContextSignal::never(),
+    )
+}
+
+/// [`nested_calls_with`] of an outer call whose context signal is
+/// `context`.
+fn nested_calls_of(
+    registry: ToolRegistry,
+    events: mpsc::Sender<AgentEvent>,
+    middleware: Option<Arc<dyn ToolExecutionMiddleware>>,
+    context: crate::tool::ContextSignal,
+) -> NestedCalls {
     let config = config(ToolCallingMode::Native, &tools());
     let gate = Arc::new(super::super::nested::Gate {
         registry: Arc::new(registry),
         tool_config: config.tool_config.clone(),
         events,
+        questions: None,
     });
     let environment = Arc::new(RunEnvironment {
         task_id: Uuid::new_v4(),
@@ -1020,6 +1204,7 @@ fn nested_calls_with(
         Uuid::new_v4(),
         "caller",
         crate::stop::StopSignal::never(),
+        context,
     )
 }
 
@@ -1209,4 +1394,416 @@ async fn a_start_event_holds_its_arguments_cut() {
         super::super::nested::json_bytes(&params),
         serde_json::to_string(&params).unwrap().len()
     );
+}
+
+/// A host that answers questions asked from inside a call with `answer`,
+/// and keeps what it heard.
+struct Answers {
+    answer: Result<String, String>,
+    asked: Mutex<Vec<crate::questions::CallQuestions>>,
+    recorded: Mutex<Vec<(Vec<String>, bool)>>,
+    /// The questions it says are still open.
+    open: Vec<crate::questions::AskedQuestion>,
+}
+
+impl Answers {
+    fn with(answer: Result<&str, &str>) -> Arc<Self> {
+        Arc::new(Self {
+            answer: answer.map(String::from).map_err(String::from),
+            asked: Mutex::default(),
+            recorded: Mutex::default(),
+            open: Vec::new(),
+        })
+    }
+}
+
+impl crate::handover::HandoverHook for Answers {
+    fn takes_questions_in_calls(&self) -> bool {
+        true
+    }
+
+    fn questions_asked(&self, _: &Task, asked: &[crate::questions::AskedQuestion], wait: bool) {
+        let ids = asked.iter().map(|question| question.id.clone()).collect();
+        self.recorded.lock().unwrap().push((ids, wait));
+    }
+
+    fn open_questions(&self, _: &Task) -> Option<Vec<crate::questions::AskedQuestion>> {
+        Some(self.open.clone())
+    }
+
+    fn ask_in_call(
+        &self,
+        request: crate::questions::CallQuestions,
+    ) -> futures::future::BoxFuture<'static, Result<String, String>> {
+        self.asked.lock().unwrap().push(request);
+        let answer = self.answer.clone();
+        Box::pin(async move { answer })
+    }
+}
+
+/// The task's tools with `ask_user` and `close_questions`, whose answers
+/// may come later.
+fn asking_config() -> crate::agent_config::AgentConfig {
+    let mut config = config(
+        ToolCallingMode::Native,
+        &["caller", "ask_user", "close_questions"],
+    );
+    config.tool_config.async_questions = true;
+    config
+}
+
+fn asking_registry(log: &Arc<Log>) -> ToolRegistry {
+    let mut registry = registry(log, &[]);
+    registry.register(Arc::new(crate::tool::builtins::AskUserTool));
+    registry.register(Arc::new(crate::tool::builtins::CloseQuestionsTool));
+    registry
+}
+
+/// Runs one `caller` call of `calls` and then `complete_task`, with `hook`
+/// as the task's host, and returns the task and its events.
+async fn run_caller_asking(hook: Option<Arc<Answers>>, calls: Value) -> (Task, Vec<AgentEvent>) {
+    let log = Arc::new(Log::default());
+    let workspace = workspace();
+    let (mut agent, mut events, _commands) =
+        agent(asking_config(), asking_registry(&log), &workspace);
+    agent.handover_hook = hook.map(|hook| hook as Arc<dyn crate::handover::HandoverHook>);
+    agent
+        .scripted_responses
+        .get_mut()
+        .unwrap()
+        .extend([turn(vec![caller_call(calls)]), complete()]);
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(workspace).unwrap();
+    (task, drain(&mut events))
+}
+
+/// A call that asks and waits gets the answer itself. The task numbers and
+/// records the questions as it does the model's, and settles them once
+/// the answer came.
+#[tokio::test]
+async fn a_nested_ask_that_waits_gets_the_answer_itself() {
+    let hook = Answers::with(Ok("Tabs."));
+    let (task, events) = run_caller_asking(
+        Some(hook.clone()),
+        serde_json::json!([
+            ["ask_user", {"questions": [{"question": "Tabs or spaces?", "choices": ["Tabs", "Spaces"]}]}],
+            ["ask_user", {"questions": "And the width?"}],
+        ]),
+    )
+    .await;
+    assert_eq!(outer_result(&task), "finished: Tabs.\nfinished: Tabs.");
+    let asked = hook.asked.lock().unwrap();
+    let ids: Vec<Vec<&str>> = asked
+        .iter()
+        .map(|request| {
+            request
+                .asked
+                .iter()
+                .map(|question| question.id.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(ids, [["q1"], ["q2"]]);
+    assert!(asked.iter().all(|request| request.wait));
+    assert_eq!(asked[0].asked[0].question.choices, ["Tabs", "Spaces"]);
+    assert!(asked[0].questions.contains("Tabs or spaces?"));
+    assert_eq!(
+        *hook.recorded.lock().unwrap(),
+        [
+            (vec!["q1".to_string()], true),
+            (vec!["q2".to_string()], true)
+        ]
+    );
+    assert_eq!(task.questions.asked, 2);
+    assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
+    assert!(task.questions.waiting.is_empty());
+    // The task never stopped to wait.
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        AgentEvent::UserQuestionsAsked { .. }
+            | AgentEvent::TaskStateChanged(TaskState::AwaitingUserResponse { .. })
+    )));
+}
+
+/// A call that asks without waiting gets the reply the model gets, and its
+/// questions stay open for an answer that comes later.
+#[tokio::test]
+async fn a_nested_ask_that_doesnt_wait_leaves_its_questions_open() {
+    let hook = Answers::with(Ok(""));
+    let (task, _) = run_caller_asking(
+        Some(hook.clone()),
+        serde_json::json!([["ask_user", {"questions": "Which branch?", "wait": false}]]),
+    )
+    .await;
+    assert_eq!(
+        outer_result(&task),
+        format!(
+            "finished: {}",
+            crate::questions::asked_reply(&task.questions.open)
+        )
+    );
+    assert_eq!(task.questions.open.len(), 1);
+    assert_eq!(task.questions.open[0].id, "q1");
+    assert!(!hook.asked.lock().unwrap()[0].wait);
+}
+
+/// An answer that leaves a question open at the host (a message that
+/// wasn't an answer ended the wait) leaves it open in the task too.
+#[tokio::test]
+async fn a_question_the_host_still_has_open_stays_open() {
+    let mut hook = Answers::with(Ok("The user wrote instead of answering."));
+    Arc::get_mut(&mut hook).unwrap().open = vec![crate::questions::AskedQuestion {
+        id: "q1".into(),
+        question: crate::questions::Question {
+            question: "Which branch?".into(),
+            ..Default::default()
+        },
+    }];
+    let (task, _) = run_caller_asking(
+        Some(hook),
+        serde_json::json!([["ask_user", {"questions": "Which branch?"}]]),
+    )
+    .await;
+    assert_eq!(
+        outer_result(&task),
+        "finished: The user wrote instead of answering."
+    );
+    assert_eq!(task.questions.open.len(), 1);
+}
+
+/// A call closes questions the task asked, and the host hears of it as it
+/// does when the model closes them.
+#[tokio::test]
+async fn a_nested_close_settles_the_tasks_questions() {
+    let hook = Answers::with(Ok(""));
+    let (task, events) = run_caller_asking(
+        Some(hook),
+        serde_json::json!([
+            ["ask_user", {"questions": "Which branch?", "wait": false}],
+            ["close_questions", {"ids": ["q1", "q7"], "why": "I found it."}],
+        ]),
+    )
+    .await;
+    let result = outer_result(&task);
+    assert_eq!(
+        result.lines().nth(1),
+        Some("finished: Closed q1. You never asked q7.")
+    );
+    assert!(task.questions.open.is_empty());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::QuestionsClosed { ids, why }
+            if ids == &["q1".to_string()] && why.as_deref() == Some("I found it.")
+    )));
+}
+
+/// Without a host that answers questions asked from inside a call, such a
+/// call is refused, and closing questions still works.
+#[tokio::test]
+async fn without_a_host_that_answers_a_nested_ask_is_refused() {
+    let (task, _) = run_caller_asking(
+        None,
+        serde_json::json!([
+            ["ask_user", {"questions": "Which branch?"}],
+            ["close_questions", {"ids": ["q1"]}],
+        ]),
+    )
+    .await;
+    assert_eq!(
+        outer_result(&task),
+        "refused: ask_user can't be called from inside a call of caller here.\nfinished: You never asked q1."
+    );
+    assert_eq!(task.questions.asked, 0);
+}
+
+/// A tool that starts a nested ask and drops it before the task's loop
+/// takes it, as a stop does.
+#[derive(Debug)]
+struct DropsItsAsk;
+
+#[async_trait]
+impl Tool for DropsItsAsk {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "caller".into(),
+            ..Caller {
+                log: Arc::default(),
+            }
+            .definition()
+        }
+    }
+
+    async fn execute(
+        &self,
+        context: &TaskContext<'_>,
+        _: HashMap<String, Value>,
+    ) -> Result<String, ToolError> {
+        let nested = context.nested.as_ref().unwrap();
+        let params = HashMap::from([(
+            "questions".to_string(),
+            serde_json::json!([{"question": "Which one?"}]),
+        )]);
+        let mut asking = Box::pin(nested.call("ask_user", params));
+        assert!(futures::poll!(asking.as_mut()).is_pending());
+        drop(asking);
+        Ok("Dropped before it asked.".into())
+    }
+}
+
+/// A nested ask stopped before the task's loop took it asks nothing: the
+/// task records no question, and the host hears of none.
+#[tokio::test]
+async fn a_nested_ask_stopped_before_it_was_taken_asks_nothing() {
+    let workspace = workspace();
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DropsItsAsk));
+    registry.register(Arc::new(crate::tool::builtins::AskUserTool));
+    let (mut agent, _events, _commands) = agent(asking_config(), registry, &workspace);
+    let hook = Answers::with(Ok("An answer."));
+    agent.handover_hook = Some(hook.clone());
+    agent
+        .scripted_responses
+        .get_mut()
+        .unwrap()
+        .extend([turn(vec![caller_call(serde_json::json!([]))]), complete()]);
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(workspace).unwrap();
+    assert_eq!(outer_result(&task), "Dropped before it asked.");
+    assert!(hook.asked.lock().unwrap().is_empty());
+    assert!(hook.recorded.lock().unwrap().is_empty());
+    assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
+}
+
+/// A host that tells when the task recorded questions, and counts the asks
+/// it took.
+#[derive(Default)]
+struct Recording {
+    recorded: tokio::sync::Notify,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::handover::HandoverHook for Recording {
+    fn takes_questions_in_calls(&self) -> bool {
+        true
+    }
+
+    fn questions_asked(&self, _: &Task, _: &[crate::questions::AskedQuestion], _: bool) {
+        self.recorded.notify_one();
+    }
+
+    fn ask_in_call(
+        &self,
+        _: crate::questions::CallQuestions,
+    ) -> futures::future::BoxFuture<'static, Result<String, String>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok("An answer.".into()) })
+    }
+}
+
+/// A tool whose nested ask is dropped once the task recorded its questions
+/// and before the call read the loop's reply.
+struct DropsItsPlan(Arc<Recording>);
+
+impl std::fmt::Debug for DropsItsPlan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DropsItsPlan")
+    }
+}
+
+#[async_trait]
+impl Tool for DropsItsPlan {
+    fn definition(&self) -> ToolDefinition {
+        DropsItsAsk.definition()
+    }
+
+    async fn execute(
+        &self,
+        context: &TaskContext<'_>,
+        _: HashMap<String, Value>,
+    ) -> Result<String, ToolError> {
+        let nested = context.nested.as_ref().unwrap();
+        let params = HashMap::from([(
+            "questions".to_string(),
+            serde_json::json!([{"question": "Which one?"}]),
+        )]);
+        let mut asking = Box::pin(nested.call("ask_user", params));
+        assert!(futures::poll!(asking.as_mut()).is_pending());
+        self.0.recorded.notified().await;
+        drop(asking);
+        Ok("Dropped with its plan unread.".into())
+    }
+}
+
+/// A nested ask dropped after the task recorded its questions, and before
+/// the host took them, closes them, so none stays open that no one saw.
+#[tokio::test]
+async fn a_nested_ask_dropped_before_the_host_took_it_closes_its_questions() {
+    let workspace = workspace();
+    let hook = Arc::new(Recording::default());
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DropsItsPlan(hook.clone())));
+    registry.register(Arc::new(crate::tool::builtins::AskUserTool));
+    let (mut agent, mut events, _commands) = agent(asking_config(), registry, &workspace);
+    agent.handover_hook = Some(hook.clone());
+    agent
+        .scripted_responses
+        .get_mut()
+        .unwrap()
+        .extend([turn(vec![caller_call(serde_json::json!([]))]), complete()]);
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(workspace).unwrap();
+    assert_eq!(outer_result(&task), "Dropped with its plan unread.");
+    assert_eq!(hook.asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(task.questions.open.is_empty(), "{:?}", task.questions.open);
+    let events = drain(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::QuestionsClosed { ids, .. } if ids == &["q1".to_string()]
+    )));
+}
+
+/// The tools a call may reach from inside it are the task's, less the
+/// calling tool and those that end a turn or a task.
+#[test]
+fn the_tools_a_call_may_reach_are_listed_by_name() {
+    let log = Arc::new(Log::default());
+    let mut registry = registry(&log, &[("b", returns("b")), ("a", returns("a"))]);
+    registry.register(Arc::new(crate::tool::builtins::CompleteTaskTool));
+    let (events, _received) = mpsc::channel(10);
+    let calls = nested_calls(registry, events);
+    let names = calls.tool_names();
+    assert!(names.is_sorted(), "{names:?}");
+    assert!(names.contains(&"a".to_string()) && names.contains(&"b".to_string()));
+    for refused in ["caller", "complete_task"] {
+        assert!(!names.contains(&refused.to_string()), "{names:?}");
+    }
+}
+
+/// A call that waits from inside a call sees the outer call's context
+/// signal, so it ends as the outer call would, with its own result.
+#[tokio::test]
+async fn a_nested_wait_ends_when_context_arrives_for_the_outer_call() {
+    let log = Arc::new(Log::default());
+    let (events, _received) = mpsc::channel(100);
+    let source = ContextSource::new();
+    let calls = nested_calls_seeing(
+        registry(&log, &[("a", Ends::UntilContext)]),
+        events,
+        source.signal(),
+    );
+    let run = tokio::spawn(async move { calls.call("a", HashMap::new()).await });
+    logged(&log, "start a").await;
+    assert!(!run.is_finished());
+    source.notify();
+    let outcome = timeout(Duration::from_secs(5), run).await.unwrap().unwrap();
+    assert_eq!(describe(&outcome), "finished: context arrived");
 }

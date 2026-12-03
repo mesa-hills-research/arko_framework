@@ -7,26 +7,23 @@ use super::admission::{self, PathVerdict};
 use super::event::{AgentEvent, NESTED_OUTPUT_BYTES, NestedCallOutcome};
 use super::tool_run::{self, RunEnvironment, RunOutcome, ToolRun};
 use crate::agent_config::AgentToolConfig;
-use crate::handover::HANDOVER_REPORT_TOOL_NAME;
+use crate::handover::{HANDOVER_REPORT_TOOL_NAME, HandoverHook};
+use crate::questions::{AskedQuestion, CallQuestions, Question};
 use crate::stop::StopSignal;
+use crate::task::Task;
 use crate::tool::builtins::{
     ASK_USER_TOOL_NAME, CLOSE_QUESTIONS_TOOL_NAME, COMPLETE_TASK_TOOL_NAME,
 };
-use crate::tool::{ToolBackground, ToolOutput, ToolRegistry};
+use crate::tool::{ContextSignal, ToolBackground, ToolOutput, ToolRegistry};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-/// The tools no call made from inside a call may call, since they are the
-/// turn's own protocol. The calling tool itself is refused too.
-pub const NEVER_NESTED: [&str; 4] = [
-    COMPLETE_TASK_TOOL_NAME,
-    ASK_USER_TOOL_NAME,
-    CLOSE_QUESTIONS_TOOL_NAME,
-    HANDOVER_REPORT_TOOL_NAME,
-];
+/// The tools no call made from inside a call may call, since they end the
+/// agent's turn or task. The calling tool itself is refused too.
+pub const NEVER_NESTED: [&str; 2] = [COMPLETE_TASK_TOOL_NAME, HANDOVER_REPORT_TOOL_NAME];
 
 /// What the checks of a nested call need beside the run's environment.
 pub(super) struct Gate {
@@ -38,6 +35,167 @@ pub(super) struct Gate {
     pub tool_config: AgentToolConfig,
     /// The task's event channel, for the nested calls' events.
     pub events: mpsc::Sender<AgentEvent>,
+    /// Where `ask_user` and `close_questions` go, or `None` for a runtime
+    /// whose loop takes no questions from inside a call.
+    pub questions: Option<QuestionDesk>,
+}
+
+/// The task's loop, which keeps its questions, and the host, which answers
+/// them, for questions asked from inside a call.
+#[derive(Clone)]
+pub(super) struct QuestionDesk {
+    pub requests: mpsc::UnboundedSender<QuestionRequest>,
+    pub hook: Option<Arc<dyn HandoverHook>>,
+}
+
+impl QuestionDesk {
+    /// A desk whose requests go to the loop that holds the receiver.
+    pub(super) fn new(
+        hook: Option<Arc<dyn HandoverHook>>,
+    ) -> (Self, mpsc::UnboundedReceiver<QuestionRequest>) {
+        let (requests, receiver) = mpsc::unbounded_channel();
+        (Self { requests, hook }, receiver)
+    }
+
+    fn answers(&self) -> bool {
+        self.hook
+            .as_ref()
+            .is_some_and(|hook| hook.takes_questions_in_calls())
+    }
+}
+
+/// What a nested `ask_user` or `close_questions` asks of the task's loop.
+pub(super) enum QuestionRequest {
+    /// Number `questions` and record them as open, and reply with them.
+    /// `requests` takes their withdrawal if the call goes before the host
+    /// took them.
+    Ask {
+        questions: Vec<Question>,
+        wait: bool,
+        reply: oneshot::Sender<PlannedAsk>,
+        requests: mpsc::UnboundedSender<QuestionRequest>,
+    },
+    /// The answer to `ids` came. Those the host no longer has open are
+    /// settled.
+    Answered { ids: Vec<String> },
+    /// Close `ids`, and reply with the call's result.
+    Close {
+        ids: Vec<String>,
+        why: Option<String>,
+        reply: oneshot::Sender<String>,
+    },
+    /// The call that asked `ids` was stopped after they were recorded and
+    /// before the host took them, so no one will see them. They are closed.
+    Withdraw { ids: Vec<String> },
+}
+
+/// Why questions the host never took were closed.
+const WITHDRAWN: &str = "The call that asked them was stopped before they were asked.";
+
+/// A nested `ask_user`'s questions as the loop numbered them, whether the
+/// agent waits for the answer, and the call's result when it doesn't.
+/// Until the call disarms it, dropping it (the call went, with the plan or
+/// before the host took the questions) withdraws them.
+pub(super) struct PlannedAsk {
+    asked: Vec<AskedQuestion>,
+    wait: bool,
+    result: String,
+    unpublished: Unpublished,
+}
+
+/// Takes `request` for the loop of `task`, whose host is `hook`, and which
+/// holds `taken` question numbers for calls not recorded yet. Returns the
+/// event to emit, if any.
+pub(super) fn take_question(
+    task: &mut Task,
+    hook: Option<&dyn HandoverHook>,
+    taken: u32,
+    request: QuestionRequest,
+) -> Option<AgentEvent> {
+    match request {
+        QuestionRequest::Ask {
+            questions,
+            wait,
+            reply,
+            requests,
+        } => {
+            // A call stopped before the loop took its request asked nothing.
+            if reply.is_closed() {
+                return None;
+            }
+            let last =
+                crate::handover::last_question_number(hook, task, questions.len() as u32, taken);
+            let (asked, wait, result) = crate::questions::plan_ask(
+                last,
+                questions,
+                wait,
+                task.agent_config.tool_config.async_questions,
+            );
+            // Open, though not waited for by the task, which goes on.
+            task.questions.record(&asked, false);
+            let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
+            let planned = PlannedAsk {
+                asked: asked.clone(),
+                wait,
+                result,
+                unpublished: Unpublished {
+                    requests,
+                    ids: Some(ids.clone()),
+                },
+            };
+            if let Err(mut planned) = reply.send(planned) {
+                // The call went meanwhile, and the host never heard of them.
+                planned.unpublished.ids = None;
+                task.questions.settle(&ids);
+                return None;
+            }
+            if let Some(hook) = hook {
+                hook.questions_asked(task, &asked, wait);
+            }
+            None
+        }
+        QuestionRequest::Answered { ids } => {
+            let open = hook
+                .and_then(|hook| hook.open_questions(task))
+                .unwrap_or_default();
+            let answered: Vec<String> = ids
+                .into_iter()
+                .filter(|id| !open.iter().any(|question| &question.id == id))
+                .collect();
+            task.questions.settle(&answered);
+            None
+        }
+        QuestionRequest::Close { ids, why, reply } => {
+            if reply.is_closed() {
+                return None;
+            }
+            let (ids, result) = crate::questions::take_close(&mut task.questions, ids);
+            let _ = reply.send(result);
+            (!ids.is_empty()).then_some(AgentEvent::QuestionsClosed { ids, why })
+        }
+        QuestionRequest::Withdraw { ids } => {
+            let (ids, _) = crate::questions::take_close(&mut task.questions, ids);
+            (!ids.is_empty()).then(|| AgentEvent::QuestionsClosed {
+                ids,
+                why: Some(WITHDRAWN.into()),
+            })
+        }
+    }
+}
+
+/// Withdraws a nested ask's questions if its call is dropped after the loop
+/// recorded them and before the host took them.
+pub(super) struct Unpublished {
+    requests: mpsc::UnboundedSender<QuestionRequest>,
+    ids: Option<Vec<String>>,
+}
+
+impl Drop for Unpublished {
+    fn drop(&mut self) {
+        if let Some(ids) = self.ids.take() {
+            let _ = self.requests.send(QuestionRequest::Withdraw { ids });
+        }
+    }
 }
 
 /// How the task stops at the outer call once it returns, because the
@@ -88,11 +246,13 @@ pub enum NestedOutcome {
 ///    judges it. A decision that fails, cancels or pauses the task at it
 ///    does so at the outer call.
 /// 4. It runs under its tool's own time limit, with a [`TaskContext`](crate::tool::TaskContext) of
-///    its own, a new call ID and the outer call's stop signal. It doesn't
+///    its own, a new call ID and the outer call's stop signal. Its own
+///    stop fires too when the call is dropped before its tool returns, so
+///    work the tool left on a thread of its own ends with it. It doesn't
 ///    move to the background, and it gets no `nested` of its own. Its
-///    `context_arrived` never fires, since the model reads what arrived
-///    only once the outer call ends, so the outer call watches its own
-///    signal and decides when to return.
+///    `context_arrived` is the outer call's, so a call that waits ends as
+///    the outer call would, with its usual result, and the outer call
+///    decides when to return so the model reads what arrived.
 /// 5. Calls run one at a time, in the order they were made.
 /// 6. Each emits [`AgentEvent::NestedToolCallStarted`] and
 ///    [`AgentEvent::NestedToolCallFinished`], naming the outer call. A
@@ -100,7 +260,8 @@ pub enum NestedOutcome {
 ///    that counts or shows the model's calls takes it for one, and its
 ///    failure doesn't count under the tool-error policy.
 ///
-/// Dropping a call's future stops it, as dropping the outer call's does.
+/// Dropping a call's future stops it, as dropping the outer call's does,
+/// and fires the stop its tool sees.
 #[derive(Clone)]
 pub struct NestedCalls {
     environment: Arc<RunEnvironment>,
@@ -108,6 +269,9 @@ pub struct NestedCalls {
     outer_tool_call_id: Uuid,
     outer_tool_name: String,
     stop: StopSignal,
+    /// The outer call's, which a call that waits ends at, as the outer call
+    /// would.
+    context_arrived: ContextSignal,
     /// Held while a call runs, so calls run one at a time in order.
     order: Arc<tokio::sync::Mutex<()>>,
     /// The first stop or pause a call met, for the outer call.
@@ -154,13 +318,14 @@ impl std::fmt::Debug for NestedCalls {
 
 impl NestedCalls {
     /// The calls of the outer call `outer_tool_call_id` of `outer_tool_name`,
-    /// which stop with `stop`.
+    /// which stop with `stop` and see the outer call's `context_arrived`.
     pub(super) fn new(
         environment: Arc<RunEnvironment>,
         gate: Arc<Gate>,
         outer_tool_call_id: Uuid,
         outer_tool_name: &str,
         stop: StopSignal,
+        context_arrived: ContextSignal,
     ) -> Self {
         Self {
             environment,
@@ -168,6 +333,7 @@ impl NestedCalls {
             outer_tool_call_id,
             outer_tool_name: outer_tool_name.to_string(),
             stop,
+            context_arrived,
             order: Arc::default(),
             halt: Arc::default(),
             records: Arc::default(),
@@ -227,6 +393,20 @@ impl NestedCalls {
         self.refusal(tool_name).is_none()
     }
 
+    /// The tools these calls may reach ([`may_call`](Self::may_call)), by
+    /// name, in order.
+    pub fn tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .gate
+            .registry
+            .list_tool_names()
+            .into_iter()
+            .filter(|name| self.may_call(name))
+            .collect();
+        names.sort();
+        names
+    }
+
     /// Calls `tool_name` with `params`, after the calls made before it end.
     pub async fn call(&self, tool_name: &str, params: HashMap<String, Value>) -> NestedOutcome {
         let _turn = self.order.lock().await;
@@ -284,7 +464,95 @@ impl NestedCalls {
         if self.gate.registry.get(tool_name).is_none() {
             return Some(format!("Tool '{tool_name}' is not available."));
         }
+        let desk = self.gate.questions.as_ref();
+        let takes = match tool_name {
+            ASK_USER_TOOL_NAME => desk.is_some_and(QuestionDesk::answers),
+            CLOSE_QUESTIONS_TOOL_NAME => desk.is_some(),
+            _ => true,
+        };
+        if !takes {
+            return Some(format!(
+                "{tool_name} can't be called from inside a call of {} here.",
+                self.outer_tool_name
+            ));
+        }
         None
+    }
+
+    /// The outcome of a question call whose tool returned `raw`, once the
+    /// task's loop has taken it and, for `ask_user`, the host has. A call
+    /// that waits for the answer returns the answer itself.
+    async fn question_call(&self, tool_name: &str, raw: String) -> NestedOutcome {
+        let Some(desk) = &self.gate.questions else {
+            return NestedOutcome::Finished(ToolOutput::text(raw));
+        };
+        let lost = || NestedOutcome::Failed("The task's questions couldn't be reached.".into());
+        if tool_name == CLOSE_QUESTIONS_TOOL_NAME {
+            let Some((ids, why)) = crate::tool::builtins::close_questions::read_call(&raw) else {
+                // The tool's own words say what was wrong.
+                return NestedOutcome::Finished(ToolOutput::text(raw));
+            };
+            let (reply, result) = oneshot::channel();
+            if desk
+                .requests
+                .send(QuestionRequest::Close { ids, why, reply })
+                .is_err()
+            {
+                return lost();
+            }
+            return match result.await {
+                Ok(result) => NestedOutcome::Finished(ToolOutput::text(result)),
+                Err(_) => lost(),
+            };
+        }
+        let (questions, wait) = crate::tool::builtins::ask_user::read_call(&raw);
+        let (reply, planned) = oneshot::channel();
+        let request = QuestionRequest::Ask {
+            questions,
+            wait,
+            reply,
+            requests: desk.requests.clone(),
+        };
+        if desk.requests.send(request).is_err() {
+            return lost();
+        }
+        // Until the host has taken them, a stop withdraws them.
+        let Ok(PlannedAsk {
+            asked,
+            wait,
+            result,
+            mut unpublished,
+        }) = planned.await
+        else {
+            return lost();
+        };
+        let ids: Vec<String> = asked.iter().map(|question| question.id.clone()).collect();
+        let Some(hook) = &desk.hook else {
+            return lost();
+        };
+        let mut asking = hook.ask_in_call(CallQuestions {
+            task_id: self.environment.task_id,
+            agent_name: self.environment.agent_name.clone(),
+            questions: crate::questions::questions_text(&asked),
+            asked,
+            wait,
+            context_arrived: self.context_arrived.clone(),
+        });
+        // The host takes them as the ask is first polled.
+        let first = futures::poll!(&mut asking);
+        unpublished.ids = None;
+        let answered = match first {
+            std::task::Poll::Ready(answered) => answered,
+            std::task::Poll::Pending => asking.await,
+        };
+        match answered {
+            Ok(_) if !wait => NestedOutcome::Finished(ToolOutput::text(result)),
+            Ok(answer) => {
+                let _ = desk.requests.send(QuestionRequest::Answered { ids });
+                NestedOutcome::Finished(ToolOutput::text(answer))
+            }
+            Err(error) => NestedOutcome::Failed(error),
+        }
     }
 
     async fn run(
@@ -348,11 +616,14 @@ impl NestedCalls {
             message_to_agent: None,
             recovering: false,
         };
-        let outcome =
-            tool_run::run_nested(self.environment.clone(), run, self.stop.clone(), || {
-                self.started(tool_call_id, tool_name)
-            })
-            .await;
+        let outcome = tool_run::run_nested(
+            self.environment.clone(),
+            run,
+            self.stop.clone(),
+            self.context_arrived.clone(),
+            || self.started(tool_call_id, tool_name),
+        )
+        .await;
         let (state, ended) = match outcome {
             RunOutcome::Finished { output, .. } => (
                 NestedState::Ran { failed: false },
@@ -410,6 +681,11 @@ impl NestedCalls {
         };
         self.got_to(tool_call_id, state);
         match ended {
+            Ok(NestedOutcome::Finished(output))
+                if tool_name == ASK_USER_TOOL_NAME || tool_name == CLOSE_QUESTIONS_TOOL_NAME =>
+            {
+                self.question_call(tool_name, output.text).await
+            }
             Ok(outcome) => outcome,
             Err((halt, text)) => {
                 let _ = self.halt.set(halt);

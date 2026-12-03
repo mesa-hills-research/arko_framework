@@ -1732,9 +1732,23 @@ fn ask_later(
     questions: String,
     asked: Vec<arko_agents::questions::AskedQuestion>,
 ) {
-    let ctx = drive.ctx.clone();
-    let agent_run_id = drive.agent_run_id;
-    let agent_name = drive.agent_name.to_string();
+    ask_later_for(
+        drive.ctx.clone(),
+        drive.agent_run_id,
+        drive.agent_name.to_string(),
+        questions,
+        asked,
+    );
+}
+
+/// [`ask_later`] for agent run `agent_run_id` of `agent_name`.
+fn ask_later_for(
+    ctx: Arc<SharedContext>,
+    agent_run_id: uuid::Uuid,
+    agent_name: String,
+    questions: String,
+    asked: Vec<arko_agents::questions::AskedQuestion>,
+) {
     let ids = asked
         .iter()
         .map(|question| question.id.clone())
@@ -1781,6 +1795,58 @@ fn ask_later(
             Err(error) => log::warn!("The answer to {ids:?} of run {agent_run_id} failed: {error}"),
         }
     });
+}
+
+/// Puts questions an agent asked from inside a call (code that called
+/// `ask_user`) to whoever answers its questions, as [`answer_questions`]
+/// and [`ask_later`] do for the model's. A subagent whose questions go to
+/// its lead asks the lead, and any other run the user input handler
+/// ([`respond_in_call`](crate::user_input::UserInputHandler::respond_in_call)).
+/// A call that waits gets the answer itself, and one that doesn't, an
+/// empty text at once. A stop of the workflow ends the wait.
+async fn ask_in_call(
+    ctx: Arc<SharedContext>,
+    agent_name: String,
+    request: arko_agents::questions::CallQuestions,
+) -> Result<String, String> {
+    let run = request.task_id;
+    if !request.wait {
+        ask_later_for(ctx, run, agent_name, request.questions, request.asked);
+        return Ok(String::new());
+    }
+    let stopped = |ctx: &SharedContext| stop_error(ctx).to_string();
+    let to_lead = ctx
+        .subagents
+        .config()
+        .is_some_and(|config| config.questions_to_lead)
+        && ctx.subagents.is_subagent(run);
+    if to_lead {
+        let asked = tokio::select! {
+            biased;
+            _ = ctx.run_control.stopped() => return Err(stopped(&ctx)),
+            asked = ctx.subagents.ask(&ctx, run, &request.questions, &request.context_arrived) => asked,
+        };
+        return asked
+            .map(|(answer, _)| answer)
+            .map_err(|error| error.to_string());
+    }
+    let Some(handler) = ctx.user_input_handler.clone() else {
+        return Ok(NO_ONE_TO_ASK.to_string());
+    };
+    let request = crate::user_input::UserInputRequest {
+        workflow_run_id: ctx.workflow_run_id,
+        agent_run_id: run,
+        agent_name,
+        questions: request.questions,
+        asked: request.asked,
+        wait: true,
+        context_arrived: request.context_arrived,
+    };
+    tokio::select! {
+        biased;
+        _ = ctx.run_control.stopped() => Err(stopped(&ctx)),
+        answer = handler.respond_in_call(request) => answer,
+    }
 }
 
 /// Answers the wait a recovered task was saved in, as the driver answered
@@ -2520,6 +2586,21 @@ impl HandoverHook for WorkflowHandover {
     fn question_numbers(&self, task: &Task, count: u32) -> Option<u32> {
         self.question_handler(task)?
             .question_numbers(task.id, &self.agent_name, count)
+    }
+
+    fn takes_questions_in_calls(&self) -> bool {
+        true
+    }
+
+    fn ask_in_call(
+        &self,
+        request: arko_agents::questions::CallQuestions,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+        Box::pin(ask_in_call(
+            self.context.clone(),
+            self.agent_name.clone(),
+            request,
+        ))
     }
 
     /// The user input handler hears of the questions it takes at once.
