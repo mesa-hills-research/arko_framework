@@ -249,6 +249,10 @@ struct DocText {
     embed_text: EmbedText,
 }
 
+#[cfg(test)]
+#[path = "index2_stop_tests.rs"]
+mod stop_tests;
+
 /// Reads, chunks and tokenizes one file (runs on a worker thread).
 fn file_docs(
     item: &files::Listed,
@@ -257,6 +261,8 @@ fn file_docs(
     cached: Option<&HashSet<[u8; 32]>>,
     doc_text: DocText,
 ) -> Result<FileDocs, Error> {
+    #[cfg(test)]
+    stop_tests::started(item);
     let mut out = FileDocs {
         skip: None,
         path: String::new(),
@@ -433,14 +439,19 @@ impl<'a> BuildOptions<'a> {
     }
     /// An error once [`stop`](Self::stop) is stopped.
     fn check_stop(&self) -> Result<(), Error> {
-        match self.stop {
-            Some(stop) if stop.is_stopped() => Err(format!(
-                "the build was stopped ({})",
-                stop.reason().unwrap_or_else(|| "no reason given".into())
-            )
-            .into()),
-            _ => Ok(()),
-        }
+        check_stop(self.stop)
+    }
+}
+
+/// An error once `stop` is stopped.
+fn check_stop(stop: Option<&StopSignal>) -> Result<(), Error> {
+    match stop {
+        Some(stop) if stop.is_stopped() => Err(format!(
+            "the build was stopped ({})",
+            stop.reason().unwrap_or_else(|| "no reason given".into())
+        )
+        .into()),
+        _ => Ok(()),
     }
 }
 
@@ -498,6 +509,7 @@ pub fn build(
     settings: &BuildOptions<'_>,
 ) -> Result<BuildStats, Error> {
     let (threads, mem_budget, rules) = (settings.threads, settings.mem_budget, &settings.rules);
+    let stop = settings.stop;
     let dense = settings.dense.as_ref();
     let doc_text = DocText {
         lexical_scope: settings.lexical_scope,
@@ -620,7 +632,12 @@ pub fn build(
             threads,
             par::window_bytes(threads),
             |i| weights.get(i).copied().unwrap_or(1),
-            |item| file_docs(item, options, shards, cached.as_ref(), doc_text),
+            // A worker starts no file once the stop fires, and the sink
+            // takes none.
+            |item| {
+                check_stop(stop)?;
+                file_docs(item, options, shards, cached.as_ref(), doc_text)
+            },
             |f| {
                 settings.check_stop()?;
                 match f.skip {
