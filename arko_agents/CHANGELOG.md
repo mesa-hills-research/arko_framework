@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-03)
 
 ### Calls made from inside a call
 
@@ -23,7 +23,31 @@
   stops. Work a tool left on a thread of its own that watches `TaskContext::stop` now ends with
   the call. A call whose tool returned leaves it unfired.
 
-## 0.10.1
+### The command guard
+
+- The home directory, a drive's root, the folders that hold volumes (`/mnt`, `/media`,
+  `/Volumes`), a mounted volume, a temporary directory and the folders a host names in
+  `CommandGuard::general_folders`, such as Desktop, are general folders, which hold many unrelated
+  things. In one that is the working directory, commands may change what's inside its ordinary
+  folders, but not the folder itself, anything directly in it, or, in the home directory and on a
+  drive, the folders directly in those, since each may be a whole project. Its hidden files and
+  folders stay refused (`~/.ssh`, `~/.bashrc`, `~/Library` on macOS and `AppData` on Windows).
+  Started in the home directory, the guard used to refuse every delete, move and overwrite below
+  it.
+- Each refusal says why, and ends with `CommandGuard::outside_hint`, how the user allows it.
+- `CommandGuard::check_write` judges a file tool's write as the guard judges a command that writes
+  the same path, by its real path with links resolved, and `check_workspace` judges the folder a
+  worker would start in as a write inside it. A path the guard can't follow to its end is refused.
+- `mv` and cmd's `move` are checked for where they move things as well as what they move, so a move
+  can't replace `~/.bashrc` or `/etc/passwd`.
+- A pattern counts as naming a hidden entry when it starts with a dot or a value only known when
+  the command runs, could match the home directory's folder of settings, or on Windows starts with
+  `*` or `?`. At a root a pattern stays protected unless it names only hidden entries.
+- Only a plain `mktemp` call names a temporary path. One with another command in it, a line break,
+  or a template that climbs out with `..` is only known when it runs, and the rules check the
+  commands in it.
+
+### Retries and plan limits
 
 - A failed request's retry reads plainly. Its `ErrorEncountered` says what failed, such as "The
   request failed. {error}", "Rate limited. {error}", "The provider is over capacity. {error}" or
@@ -45,6 +69,9 @@
   as `RetriesExhausted`, which automatic recovery sent again every 30 seconds to 15 minutes until
   the user stopped it. A quota reached after the turn's first model calls ran was taken for the
   agent's reply.
+
+### Waits, handovers and skills
+
 - `HandoverThreshold::with_each` sets a threshold per run from its configuration and task ID.
   It takes precedence over the shared and configured thresholds and still respects `with_most`.
 - `terminal_control wait` without `revision` waits for the job's end or its request for input,
@@ -58,6 +85,13 @@
   true` in their front matter would. A saved configuration keeps it, unlike `embedded`, so a run
   that goes on keeps the choice it started with. A host can choose per model and per run without
   changing the skill's text.
+
+### Breaking changes
+
+- `CommandGuard` has two new public fields, `general_folders` and `outside_hint`, and
+  `SkillsConfig` has `embedded_auto_load`, so struct literals break.
+- `AgentEvent::RetryScheduled` has a new field, `max_attempts`, so a pattern that names every
+  field needs it.
 
 ## 0.10.0 (2026-11-25)
 

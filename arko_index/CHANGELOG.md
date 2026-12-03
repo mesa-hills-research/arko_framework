@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-03)
 
 - `StopSignal::linked` follows another stop, which it asks at each check, so a program's own stop
   reaches a build or an embedding run the moment it fires.
+- `StopSignal` holds the stop it follows, so it no longer implements `UnwindSafe` or
+  `RefUnwindSafe`, and the minor version goes up.
 
 ## 0.3.3 (2026-11-25)
 

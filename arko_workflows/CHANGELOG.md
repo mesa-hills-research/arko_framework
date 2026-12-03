@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-03)
 
 ### A usage limit with no known reset returns to the caller
 
@@ -30,6 +30,12 @@
   their turn or poll with `sleep` while their workers ran and let the cache lapse.
 - `timeout_seconds` on `wait_for_agents` and `wait_for_message` reads as a shorter limit for when
   the agent must act sooner. Agents had set short limits that ended most "Nothing new" waits.
+- A worker's footer asks it to put long detail in a file inside its working directory. Workers
+  wrote these reports beside it, where the host's guard on writes may refuse them.
+
+### Breaking changes
+
+- arko_workflows takes arko_agents 0.11, whose types its public API holds.
 
 ## 0.11.0 (2026-11-25)
 

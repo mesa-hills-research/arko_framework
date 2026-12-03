@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-03)
+
+### TLS
+
+- Requests offer the hybrid post-quantum key exchange X25519MLKEM768 first, then X25519, P-256
+  and P-384, so a recorded session can't be decrypted by breaking X25519 alone. Servers without
+  the hybrid group still connect with X25519. rustls uses the aws-lc-rs provider, since ring has
+  no ML-KEM. Tokenizer downloads from the Hugging Face Hub (feature `http`) still offer only
+  classical key exchange, since hf-hub builds rustls with ring.
 
 ### Antigravity
 
