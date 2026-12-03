@@ -344,3 +344,97 @@ async fn runs_asking_at_once_get_ids_of_their_own() {
     recorded.sort();
     assert_eq!(recorded, ids);
 }
+
+/// A tool that asks the user from inside its call, as code does, and says
+/// what it got.
+#[derive(Debug)]
+struct AsksFromInside;
+
+#[async_trait]
+impl arko_agents::tool::Tool for AsksFromInside {
+    fn definition(&self) -> arko_agents::ToolDefinition {
+        arko_agents::ToolDefinition {
+            name: "asks".into(),
+            description: "Asks from inside its call".into(),
+            output_based_example: None,
+            parameters: Vec::new(),
+            parallel_safe: false,
+            tool_type_details: arko_agents::ToolTypeDetails::DeveloperDefined,
+            read_only: false,
+            raw_json_schema_override: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        context: &arko_agents::TaskContext<'_>,
+        _: std::collections::HashMap<String, serde_json::Value>,
+    ) -> Result<String, arko_agents::ToolError> {
+        let nested = context.nested.as_ref().expect("a gate");
+        let params = std::collections::HashMap::from([(
+            "questions".to_string(),
+            json!([{"question": "Tabs or spaces?", "choices": ["Tabs", "Spaces"]}]),
+        )]);
+        Ok(match nested.call("ask_user", params).await {
+            arko_agents::NestedOutcome::Finished(output) => format!("got: {}", output.text),
+            other => format!("not answered: {other:?}"),
+        })
+    }
+}
+
+/// Answers questions asked from inside a call "Tabs.", and keeps them.
+#[derive(Default)]
+struct AnswersInCall {
+    asked: std::sync::Mutex<Vec<UserInputRequest>>,
+}
+
+#[async_trait]
+impl UserInputHandler for AnswersInCall {
+    async fn respond(&self, _: UserInputRequest) -> Result<String, String> {
+        Err("asked as the agent's own question".into())
+    }
+
+    async fn respond_in_call(&self, request: UserInputRequest) -> Result<String, String> {
+        self.asked.lock().unwrap().push(request);
+        Ok("Tabs.".into())
+    }
+}
+
+/// A question asked from inside a call goes to the handler's
+/// `respond_in_call`, and the call gets the answer itself.
+#[tokio::test]
+async fn a_question_asked_from_inside_a_call_gets_its_answer_in_the_call() {
+    let workspace = Workspace::new();
+    let server = ResponsesServer::start(|_, body| {
+        Some(if body.contains("got: Tabs.") {
+            complete_turn("done", "answered")
+        } else {
+            tool_call_turn("ask", "asks", json!({}))
+        })
+    })
+    .await;
+    let mut config = agent_config("Asking Lead");
+    config
+        .tool_config
+        .available_tool_names
+        .extend(["ask_user".into(), "asks".into()]);
+    let handler = Arc::new(AnswersInCall::default());
+    let workflow = Workflow::builder()
+        .name("question-in-call-test")
+        .workspace(&workspace.0)
+        .llm_client(Arc::new(server.client()))
+        .global_tool(Arc::new(AsksFromInside))
+        .agent("lead", config)
+        .user_input_handler(handler.clone())
+        .build()
+        .unwrap();
+    let result = within(workflow.run_agent("lead", "Ask about the format."))
+        .await
+        .unwrap();
+    assert_eq!(result.status, AgentRunStatus::Completed, "{result:?}");
+    let asked = handler.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].wait);
+    assert_eq!(asked[0].asked[0].id, "q1");
+    assert!(asked[0].questions.contains("Tabs or spaces?"));
+}
