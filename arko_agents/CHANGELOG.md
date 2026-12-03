@@ -2,6 +2,14 @@
 
 ## 0.10.1
 
+- A failed request's retry reads plainly. Its `ErrorEncountered` says what failed, such as "The
+  request failed. {error}", "Rate limited. {error}", "The provider is over capacity. {error}" or
+  "The response couldn't be used. {note}" (it was "LLM error (attempt 1/10): {error}" and the
+  like), and Claude Code's says "Claude Code's request failed (overloaded, status 529)." without
+  "It retries (attempt 1 of 10)". `AgentEvent::RetryScheduled` carries the attempt as before and
+  now `max_attempts`, the last one, when recovery counts them, so a host shows "attempt 1 of 10"
+  once. The pause after the last attempt says "Gave up after 10 attempts." and one retrying can't
+  fix "Retrying won't fix this. The request, a credential or the configuration must change."
 - Rate limits without a delay that go on past `LLMRateLimitRetryConfig::max_wait_ms` end recovery
   with `ErrorRecoveryCause::RetriesExhausted`, so a workflow's automatic recovery goes on as after
   an outage. They were handled as a plan usage limit with no reset, which a workflow now returns

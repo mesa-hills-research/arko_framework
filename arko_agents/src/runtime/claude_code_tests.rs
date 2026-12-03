@@ -1463,7 +1463,7 @@ async fn a_reply_streams_as_it_comes_and_retries_are_reported() {
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::ErrorEncountered { error_message, requires_approval_to_retry: false, .. }
-            if error_message.contains("overloaded, status 529") && error_message.contains("attempt 1 of 10")
+            if error_message == "Claude Code's request failed (overloaded, status 529)."
     )));
 }
 

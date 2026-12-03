@@ -4483,7 +4483,8 @@ impl ExternalCliRun {
             self.task.id
         );
         let kind = ai::ErrorKind::from_claude_code(error, status, None, "");
-        // What failed. The retry that follows says it retries.
+        // What failed. The retry that follows says when it goes again, on
+        // which attempt and of how many.
         self.emit(AgentEvent::ErrorEncountered {
             error_message: format!("Claude Code's request failed ({what})."),
             requires_approval_to_retry: false,
@@ -4496,6 +4497,7 @@ impl ExternalCliRun {
             delay_ms: field("retry_delay_ms").unwrap_or(0),
             elapsed_ms: since.elapsed().as_millis() as u64,
             rate_limit: status == Some(429) || error == Some("rate_limit"),
+            max_attempts: field("max_retries").map(|max| u32::try_from(max).unwrap_or(u32::MAX)),
         })
         .await
     }
