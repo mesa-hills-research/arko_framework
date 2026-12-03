@@ -88,8 +88,9 @@ pub enum NestedOutcome {
 ///    judges it. A decision that fails, cancels or pauses the task at it
 ///    does so at the outer call.
 /// 4. It runs under its tool's own time limit, with a [`TaskContext`](crate::tool::TaskContext) of
-///    its own, a new call ID and the outer call's stop signal, which
-///    [`with_stop`](Self::with_stop) joins with the caller's own. It doesn't
+///    its own, a new call ID and the outer call's stop signal. Its own
+///    stop fires too when the call is dropped before its tool returns, so
+///    work the tool left on a thread of its own ends with it. It doesn't
 ///    move to the background, and it gets no `nested` of its own. Its
 ///    `context_arrived` never fires, since the model reads what arrived
 ///    only once the outer call ends, so the outer call watches its own
@@ -101,7 +102,8 @@ pub enum NestedOutcome {
 ///    that counts or shows the model's calls takes it for one, and its
 ///    failure doesn't count under the tool-error policy.
 ///
-/// Dropping a call's future stops it, as dropping the outer call's does.
+/// Dropping a call's future stops it, as dropping the outer call's does,
+/// and fires the stop its tool sees.
 #[derive(Clone)]
 pub struct NestedCalls {
     environment: Arc<RunEnvironment>,
@@ -208,18 +210,6 @@ impl NestedCalls {
             .find(|record| record.tool_call_id == tool_call_id)
         {
             record.state = state;
-        }
-    }
-
-    /// These calls, which also stop when `stop` fires. A caller whose own
-    /// run can end before the outer call returns (at its own time limit)
-    /// fires `stop` then, so that a call still running stops too, even one
-    /// whose tool goes on working when its future is dropped. The calls
-    /// share their order, their records and their halt with these.
-    pub fn with_stop(&self, stop: &StopSignal) -> Self {
-        Self {
-            stop: self.stop.or(stop),
-            ..self.clone()
         }
     }
 

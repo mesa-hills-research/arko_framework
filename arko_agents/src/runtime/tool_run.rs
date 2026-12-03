@@ -22,6 +22,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Why a call's own stop fired, when it reached its time limit.
+const TIME_LIMIT_STOP: &str = "The call reached its time limit.";
+
+/// Why a call's own stop fired, when the call was dropped before its tool
+/// returned.
+const DROPPED_STOP: &str = "The call was stopped.";
+
+/// A call's own stop, which fires when the call ends before its tool
+/// returns: at its time limit, or when the call is dropped (its task, or
+/// the call that made it, stopped). A tool that hands work to a thread of
+/// its own and watches [`TaskContext::stop`] then ends that work too. A
+/// call whose tool returned leaves it unfired, since work the tool handed
+/// on to go on after the call (an index build in the background) is meant
+/// to.
+struct UnlessFinished {
+    source: StopSource,
+    finished: bool,
+}
+
+impl UnlessFinished {
+    fn new() -> Self {
+        Self {
+            source: StopSource::new(),
+            finished: false,
+        }
+    }
+
+    /// The tool returned, or its time limit fired the stop already.
+    fn finished(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for UnlessFinished {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.source.stop(DROPPED_STOP);
+        }
+    }
+}
+
 /// Owned copies of what tools, middleware and interceptors see of the task.
 pub(super) struct RunEnvironment {
     pub task_id: Uuid,
@@ -440,17 +481,29 @@ async fn execute_tool(
         };
         let execution = environment.execution_context();
         let middleware = environment.middleware.as_ref();
-        let mut context = environment.task_context(run, signals);
+        let own = UnlessFinished::new();
+        let signals = CallSignals {
+            stop: signals.stop.or(&own.source.signal()),
+            moved: signals.moved.clone(),
+            context_arrived: signals.context_arrived.clone(),
+        };
+        let mut context = environment.task_context(run, &signals);
         context.nested = calls;
         let execution_future = run.tool.execute_with_output(&context, run.params.clone());
         // Dropping the call at the limit stops it, and a command it started
-        // is killed with it.
+        // is killed with it. Work it left on a thread of its own hears the
+        // stop.
         let result = match run.timeout {
-            Some(limit) => tokio::time::timeout(limit, execution_future)
-                .await
-                .unwrap_or(Err(ToolError::TimedOut { limit })),
+            Some(limit) => match tokio::time::timeout(limit, execution_future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    own.source.stop(TIME_LIMIT_STOP);
+                    Err(ToolError::TimedOut { limit })
+                }
+            },
             None => execution_future.await,
         };
+        own.finished();
         let mut output = match result {
             Ok(output) => output,
             Err(error) => {

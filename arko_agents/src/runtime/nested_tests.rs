@@ -36,8 +36,9 @@ enum Ends {
     Fails,
     Refuses,
     Waits(Duration),
-    /// Returns once its stop fires, with why.
-    UntilStopped,
+    /// Leaves work on a task of its own, which logs when the call's stop
+    /// fires, and waits as long as it says.
+    Detached(Duration),
 }
 
 /// A tool with a path parameter that logs its calls.
@@ -99,12 +100,16 @@ impl Tool for Target {
                 tokio::time::sleep(*time).await;
                 Ok("waited".into())
             }
-            Ends::UntilStopped => {
-                context.stop.stopping().await;
-                Ok(format!(
-                    "stopped: {}",
-                    context.stop.reason().unwrap_or_default()
-                ))
+            Ends::Detached(time) => {
+                let stop = context.stop.clone();
+                let (log, name) = (self.log.clone(), self.name);
+                tokio::spawn(async move {
+                    stop.stopping().await;
+                    let why = stop.reason().unwrap_or_default();
+                    log.push(format!("{name}'s work heard: {why}"));
+                });
+                tokio::time::sleep(*time).await;
+                Ok("waited".into())
             }
         };
         running.2 = false;
@@ -893,29 +898,147 @@ async fn a_stop_drops_a_nested_call_that_runs() {
     std::fs::remove_dir_all(workspace).unwrap();
 }
 
-/// A caller's own stop reaches a call it made that runs, so its tool can end
-/// work it does on a thread of its own. The calls share their records with
-/// those they came from.
+/// Waits until `log` holds `entry`, for at most 5 seconds.
+async fn logged(log: &Log, entry: &str) {
+    timeout(Duration::from_secs(5), async {
+        while !log.entries().iter().any(|logged| logged == entry) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {entry:?} in {:?}", log.entries()));
+}
+
+/// A nested call dropped before its tool returns, as when the call that
+/// made it ends at its own time limit, stops the work its tool left on a
+/// task of its own. The calls made after it run as usual.
 #[tokio::test]
-async fn a_callers_own_stop_reaches_a_call_that_runs() {
+async fn a_nested_call_dropped_before_its_end_stops_its_tools_work() {
     let log = Arc::new(Log::default());
     let (events, _received) = mpsc::channel(100);
-    let calls = nested_calls(registry(&log, &[("a", Ends::UntilStopped)]), events);
-    let source = crate::stop::StopSource::new();
+    let calls = nested_calls(
+        registry(
+            &log,
+            &[
+                ("a", Ends::Detached(Duration::from_secs(3600))),
+                ("b", returns("b ran")),
+            ],
+        ),
+        events,
+    );
     let run = tokio::spawn({
-        let calls = calls.with_stop(&source.signal());
+        let calls = calls.clone();
         async move { calls.call("a", HashMap::new()).await }
     });
-    while !log.entries().contains(&"start a".to_string()) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    logged(&log, "start a").await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(!run.is_finished());
-    source.stop("The run ended.");
-    let outcome = timeout(Duration::from_secs(5), run).await.unwrap().unwrap();
-    assert_eq!(describe(&outcome), "finished: stopped: The run ended.");
-    assert_eq!(log.entries(), ["start a", "end a"]);
-    assert_eq!(calls.records().len(), 1);
+    assert!(!log.entries().iter().any(|entry| entry.contains("heard")));
+    run.abort();
+    let _ = run.await;
+    logged(&log, "a's work heard: The call was stopped.").await;
+    let after = calls.call("b", HashMap::new()).await;
+    assert_eq!(describe(&after), "finished: b ran");
+}
+
+/// A nested call that reaches its tool's time limit stops the work its tool
+/// left on a task of its own, and the outer call goes on.
+#[tokio::test(start_paused = true)]
+async fn a_nested_call_past_its_time_limit_stops_its_tools_work() {
+    let log = Arc::new(Log::default());
+    let mut config = config(ToolCallingMode::Native, &tools());
+    config.tool_config.tool_specific_configs.insert(
+        "a".into(),
+        PerToolConfigOverride {
+            tool_timeout_seconds: Some(Some(60)),
+            ..Default::default()
+        },
+    );
+    let (task, _) = run_caller(
+        config,
+        registry(
+            &log,
+            &[
+                ("a", Ends::Detached(Duration::from_secs(3600))),
+                ("b", returns("b ran")),
+            ],
+        ),
+        None,
+        serde_json::json!([["a", {}], ["b", {}]]),
+    )
+    .await;
+    let result = outer_result(&task);
+    assert!(result.contains("finished: b ran"), "{result}");
+    logged(&log, "a's work heard: The call reached its time limit.").await;
+}
+
+/// A tool of the model's own that leaves work on a task of its own, which
+/// logs when the call's stop fires, and waits an hour.
+#[derive(Debug)]
+struct LeavesWork {
+    log: Arc<Log>,
+}
+
+#[async_trait]
+impl Tool for LeavesWork {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "a".into(),
+            description: "Leaves work behind".into(),
+            output_based_example: None,
+            parameters: Vec::new(),
+            parallel_safe: false,
+            tool_type_details: ToolTypeDetails::DeveloperDefined,
+            read_only: false,
+            raw_json_schema_override: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        context: &TaskContext<'_>,
+        _: HashMap<String, Value>,
+    ) -> Result<String, ToolError> {
+        let stop = context.stop.clone();
+        let log = self.log.clone();
+        tokio::spawn(async move {
+            stop.stopping().await;
+            log.push(format!(
+                "a's work heard: {}",
+                stop.reason().unwrap_or_default()
+            ));
+        });
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        Ok("waited".into())
+    }
+}
+
+/// A call of the model's that reaches its tool's time limit stops the work
+/// its tool left on a task of its own too.
+#[tokio::test(start_paused = true)]
+async fn a_call_past_its_time_limit_stops_its_tools_work() {
+    let log = Arc::new(Log::default());
+    let workspace = workspace();
+    let mut config = config(ToolCallingMode::Native, &tools());
+    config.tool_config.tool_specific_configs.insert(
+        "a".into(),
+        PerToolConfigOverride {
+            tool_timeout_seconds: Some(Some(60)),
+            ..Default::default()
+        },
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(LeavesWork { log: log.clone() }));
+    let (mut agent, _events, _commands) = agent(config, registry, &workspace);
+    agent.scripted_responses.get_mut().unwrap().extend([
+        turn(vec![native_call("call-a", "a", serde_json::json!({}))]),
+        complete(),
+    ]);
+    timeout(Duration::from_secs(4 * 3600), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    logged(&log, "a's work heard: The call reached its time limit.").await;
+    std::fs::remove_dir_all(workspace).unwrap();
 }
 
 /// A context made outside a runtime has no gate.
