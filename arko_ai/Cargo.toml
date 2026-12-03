@@ -11,12 +11,12 @@ keywords = ["llm", "ai", "openai", "anthropic", "gemini"]
 categories = ["api-bindings", "asynchronous"]
 
 [dependencies]
-# TLS is rustls with the ring provider (already compiled for tokenizer
-# downloads) and the OS trust store. reqwest's default backend would add
-# aws-lc, another C build, and CI rejects aws-lc and OpenSSL.
-# No http2 feature. Requests use HTTP/1.1, as they did with reqwest 0.11.
+# TLS is rustls with the aws-lc-rs provider, for the hybrid post-quantum key
+# exchange X25519MLKEM768 (ring has no ML-KEM), and the OS trust store.
+# providers/mod.rs passes the provider to reqwest. No http2 feature. Requests
+# use HTTP/1.1, as they did with reqwest 0.11.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "charset", "system-proxy", "rustls-no-provider"] }
-rustls = { version = "0.23.27", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.27", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7.1"
 tokio.workspace = true
 serde.workspace = true
@@ -34,7 +34,9 @@ bytes = "1.5"
 async-stream = "0.3"
 eventsource-stream = "0.2.3"
 # esaxx_fast (Unigram training only) links C++ built against the static CRT,
-# which conflicts with Rust's dynamic CRT on MSVC (LNK4098).
+# which conflicts with Rust's dynamic CRT on MSVC (LNK4098). Its downloads from
+# the Hugging Face Hub (feature http) go through hf-hub's ureq 2, which builds
+# rustls with ring and so offers no post-quantum key exchange.
 tokenizers = { version = "0.23.2", default-features = false, features = ["http", "onig", "progressbar"] }
 httpdate = "1.0"
 uuid.workspace = true

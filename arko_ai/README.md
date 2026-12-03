@@ -27,8 +27,8 @@ tokio = { version = "1", features = ["full"] }
 futures = "0.3"    # for consuming response streams
 ```
 
-Building needs Rust 1.89 or later and a C compiler, for ring and for Oniguruma (through
-tokenizers).
+Building needs Rust 1.89 or later and a C compiler, for AWS-LC (through rustls) and for ring
+and Oniguruma (through tokenizers).
 
 ## Example
 

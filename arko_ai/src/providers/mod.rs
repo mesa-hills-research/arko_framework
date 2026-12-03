@@ -33,14 +33,14 @@ use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 
-// rustls with the ring provider, passed explicitly so nothing process-wide is
-// installed, and the operating system's trust store. HTTP/1.1 only, as before.
+// rustls with the aws-lc-rs provider, passed explicitly so nothing process-wide
+// is installed, and the operating system's trust store. HTTP/1.1 only, as before.
 fn tls_config() -> rustls::ClientConfig {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crypto_provider());
     let versions = || {
         rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
-            .expect("ring supports rustls' default protocol versions")
+            .expect("aws-lc-rs supports rustls' default protocol versions")
     };
     let mut config = match versions().with_platform_verifier() {
         Ok(builder) => builder.with_no_client_auth(),
@@ -59,11 +59,30 @@ fn tls_config() -> rustls::ClientConfig {
     config
 }
 
+/// aws-lc-rs, offering the hybrid post-quantum key exchange X25519MLKEM768
+/// first, so a recorded session can't be decrypted by breaking X25519 alone.
+/// X25519 and the NIST curves follow for servers without it. The order is set
+/// here rather than by rustls' `prefer-post-quantum` feature, which another
+/// crate in the build could leave out.
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ],
+        ..default_provider()
+    }
+}
+
 /// A [`reqwest::ClientBuilder`] with the setup this crate's providers use.
-/// It uses rustls with the *ring* crypto provider passed explicitly (nothing is
-/// installed process-wide), the operating system's trust store, HTTP/1.1, a
-/// 30-second connect timeout, no total request deadline, and no redirects
-/// (a 3xx response is returned as it is). Use it, or
+/// It uses rustls with the aws-lc-rs crypto provider passed explicitly (nothing
+/// is installed process-wide), the hybrid post-quantum key exchange
+/// X25519MLKEM768 first with X25519 as the fallback, the operating system's
+/// trust store, HTTP/1.1, a 30-second connect timeout, no total request
+/// deadline, and no redirects (a 3xx response is returned as it is). Use it, or
 /// [`http_client`], to build a client passed to this crate, such as to
 /// [`refresh_chatgpt_oauth_token`](openai::refresh_chatgpt_oauth_token).
 ///
@@ -423,6 +442,102 @@ mod transport_tests {
         assert!(!server.await.unwrap(), "the redirect was followed");
     }
 
+    /// A TLS 1.3 server whose only key exchange is X25519MLKEM768, with an
+    /// Ed25519 key from a fixed seed and a certificate no client trusts.
+    fn post_quantum_only_server() -> Arc<rustls::ServerConfig> {
+        #[derive(Debug)]
+        struct Key(Arc<rustls::sign::CertifiedKey>);
+        impl rustls::server::ResolvesServerCert for Key {
+            fn resolve(
+                &self,
+                _: rustls::server::ClientHello<'_>,
+            ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+                Some(self.0.clone())
+            }
+        }
+        use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: vec![kx_group::X25519MLKEM768],
+            ..default_provider()
+        };
+        // PKCS #8 for Ed25519: the algorithm's header, then the 32-byte seed.
+        let mut pkcs8 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        pkcs8.extend([7; 32]);
+        let key = provider
+            .key_provider
+            .load_private_key(rustls::pki_types::PrivatePkcs8KeyDer::from(pkcs8).into())
+            .unwrap();
+        let certified = rustls::sign::CertifiedKey::new(
+            vec![rustls::pki_types::CertificateDer::from(vec![0x30, 0x00])],
+            key,
+        );
+        Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::new(Key(Arc::new(certified)))),
+        )
+    }
+
+    /// The client offers the hybrid post-quantum key exchange first, with a key
+    /// share for it in its first ClientHello, and X25519 after it. A server
+    /// that has only X25519MLKEM768 then needs no HelloRetryRequest.
+    #[tokio::test]
+    async fn tls_offers_x25519mlkem768_first() {
+        use rustls::{HandshakeKind, NamedGroup};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut acceptor = rustls::server::Acceptor::default();
+            let accepted = loop {
+                acceptor.read_tls(&mut socket).unwrap();
+                if let Some(accepted) = acceptor.accept().unwrap() {
+                    break accepted;
+                }
+            };
+            let offered = accepted.client_hello().named_groups().unwrap().to_vec();
+            // Takes the ClientHello and answers it (unsent), or fails without
+            // a group in common.
+            let connection = accepted
+                .into_connection(post_quantum_only_server())
+                .map_err(|(error, _)| error);
+            let negotiated = connection.map(|connection| {
+                (
+                    connection
+                        .negotiated_key_exchange_group()
+                        .map(|group| group.name()),
+                    connection.handshake_kind(),
+                )
+            });
+            (offered, negotiated)
+        });
+        // The certificate isn't trusted, so the request fails once the server
+        // closes the connection.
+        let request = http_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("https://{address}/"))
+            .send();
+        assert!(request.await.is_err());
+        let (offered, negotiated) = server.join().unwrap();
+        assert_eq!(
+            offered.first(),
+            Some(&NamedGroup::X25519MLKEM768),
+            "{offered:?}"
+        );
+        assert!(offered.contains(&NamedGroup::X25519), "{offered:?}");
+        assert_eq!(
+            negotiated.unwrap(),
+            (Some(NamedGroup::X25519MLKEM768), Some(HandshakeKind::Full))
+        );
+    }
+
     // Network checks for the TLS setup run with `cargo test -p arko_ai -- --ignored tls_`.
     #[tokio::test]
     #[ignore = "requires network access"]
@@ -434,6 +549,23 @@ mod transport_tests {
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
         assert_eq!(response.version(), reqwest::Version::HTTP_11);
+    }
+    #[tokio::test]
+    #[ignore = "requires network access"]
+    async fn tls_negotiates_x25519mlkem768_with_a_public_server() {
+        // Cloudflare's trace names the key exchange it negotiated.
+        let trace = default_http_client()
+            .get("https://cloudflare.com/cdn-cgi/trace")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            trace.lines().any(|line| line == "kex=X25519MLKEM768"),
+            "{trace}"
+        );
     }
     #[tokio::test]
     #[ignore = "requires network access"]
