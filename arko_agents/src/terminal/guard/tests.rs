@@ -1869,6 +1869,7 @@ fn library_and_appdata_count_as_hidden_in_the_home_directory() {
         ShellDialect::Posix,
         &[
             (Outside, "rm -rf ~/Library/Caches/app/x"),
+            (Outside, "truncate -s 0 ~/Lib*/Preferences/x"),
             (Allowed, "rm -rf ~/Desktop/app/target"),
         ],
     );
@@ -1897,6 +1898,8 @@ fn library_and_appdata_count_as_hidden_in_the_home_directory() {
             (Allowed, r"Remove-Item -Recurse Desktop\app\target"),
             (Outside, r"Remove-Item -Recurse Desktop\app"),
             (Outside, r"Set-Content -Path .gitconfig -Value x"),
+            (Outside, r"Set-Content -Path ~\App*\Roaming\x -Value y"),
+            (Outside, r"Clear-Content -Path ~\*gitconfig"),
         ],
     );
 }
@@ -2044,6 +2047,11 @@ fn moves_are_judged_by_their_destination_too() {
             (Outside, "mv Desktop/app/key ~/.ssh/"),
             (Outside, "mv -t ~/.ssh Desktop/app/key"),
             (Outside, "mv --target-directory=.ssh Desktop/app/key"),
+            (Protected, "mv -ft/etc Desktop/app/tmp.txt"),
+            (Outside, "mv -ft/home/ada/.ssh Desktop/app/tmp.txt"),
+            (Outside, "mv -ft ~/.ssh Desktop/app/tmp.txt"),
+            (Outside, "mv Desktop/app/.bashrc ~"),
+            (Allowed, "mv -S .old -ft Desktop/app/out Desktop/app/a.txt"),
             (Protected, "mv Desktop/app/tmp.txt /etc/passwd"),
             (Allowed, "mv Desktop/app/notes.txt ~"),
             (Allowed, "mv Desktop/app/a.txt Desktop/app/b.txt"),

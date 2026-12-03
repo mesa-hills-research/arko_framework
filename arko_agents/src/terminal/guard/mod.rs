@@ -525,9 +525,10 @@ impl Host {
         };
         match place.span {
             Span::Exact | Span::Contents => self.classify(path, op, place.speculative),
-            // As the guard can't tell a directory from a file, judged as an
-            // entry inside it, which is as hidden or protected as the path.
-            Span::Into => self.classify(&path.child(), op, place.speculative),
+            // As the guard can't tell a directory from a file, judged as the
+            // entry the moved one becomes inside it, which is as hidden or
+            // protected as the path.
+            Span::Into => self.classify(&self.entry(path, &place.pattern), op, place.speculative),
             Span::Child => {
                 let holds_home = self.home.as_ref().is_some_and(|home| {
                     path.contains(self.style, home) && !path.equals(self.style, home)
@@ -552,16 +553,7 @@ impl Host {
                         "a top-level directory"
                     });
                 }
-                // A pattern that starts with a dot, or with a value only
-                // known when the command runs, may name hidden entries. The
-                // shell's `*` and `?` don't match a leading dot.
-                let hidden = place.pattern.starts_with(['.', MAYBE_EMPTY, NONEMPTY]);
-                let child = if hidden {
-                    path.child_named(&format!(".{ANY_CHILD}"))
-                } else {
-                    path.child()
-                };
-                self.classify(&child, op, place.speculative)
+                self.classify(&self.entry(path, &place.pattern), op, place.speculative)
             }
         }
     }
@@ -844,20 +836,54 @@ impl Host {
     /// that starts with a dot is, and so is `~/Library` on macOS and
     /// `AppData` in a Windows home, which hold settings the same way.
     fn hidden(&self, folder: &AbsPath, name: &str) -> bool {
+        name.starts_with('.')
+            || self
+                .settings(folder)
+                .is_some_and(|settings| name.eq_ignore_ascii_case(settings))
+    }
+
+    /// The folder that holds settings in `folder` when it is the home
+    /// directory, `Library` on macOS and `AppData` on Windows.
+    fn settings(&self, folder: &AbsPath) -> Option<&'static str> {
         let style = self.style;
         let home = self
             .home
             .as_ref()
             .is_some_and(|home| home.equals(style, folder));
-        let settings = if style.windows {
-            "AppData"
+        if !home {
+            None
+        } else if style.windows {
+            Some("AppData")
         } else if style.ignore_case {
-            "Library"
+            Some("Library")
         } else {
-            ""
+            None
+        }
+    }
+
+    /// The entry inside `folder` that `pattern` names, a name or a shell
+    /// pattern. A pattern that may name a hidden entry gives one, so that it
+    /// is judged as hidden: one that starts with a dot or with a value only
+    /// known when the command runs, one that could name the folder of
+    /// settings, and on Windows one that starts with `*` or `?`, which match
+    /// a leading dot there. The other shells' `*` and `?` don't.
+    fn entry(&self, folder: &AbsPath, pattern: &str) -> AbsPath {
+        let wild = |c: char| {
+            matches!(c, '*' | '?' | MAYBE_EMPTY | NONEMPTY) || (!self.style.windows && c == '[')
         };
-        name.starts_with('.')
-            || (home && !settings.is_empty() && name.eq_ignore_ascii_case(settings))
+        if !pattern.is_empty() && !pattern.contains(wild) {
+            return folder.child_named(pattern);
+        }
+        let hidden = pattern.starts_with(['.', MAYBE_EMPTY, NONEMPTY])
+            || (self.style.windows && pattern.starts_with(['*', '?']))
+            || self
+                .settings(folder)
+                .is_some_and(|settings| could_match(pattern, settings, self.style));
+        if hidden {
+            folder.child_named(&format!(".{ANY_CHILD}"))
+        } else {
+            folder.child()
+        }
     }
 }
 
@@ -1605,10 +1631,12 @@ impl Analysis<'_> {
     // ------------------------------------------------------------ targets
 
     fn target(&mut self, dialect: ShellDialect, scope: &Scope, word: &Word, op: Op, program: &str) {
-        self.target_as(dialect, scope, word, op, program, Span::Exact);
+        self.target_as(dialect, scope, word, op, program, Span::Exact, &[]);
     }
 
-    /// [`target`](Self::target), with `span` for a path named exactly.
+    /// [`target`](Self::target), with `span` for a path named exactly. For
+    /// [`Span::Into`], each of `names` is an entry that may go inside it.
+    #[allow(clippy::too_many_arguments)]
     fn target_as(
         &mut self,
         dialect: ShellDialect,
@@ -1617,6 +1645,7 @@ impl Analysis<'_> {
         op: Op,
         program: &str,
         span: Span,
+        names: &[String],
     ) {
         let mut resolved = self.resolve(dialect, scope, word);
         if resolved.aborts || resolved.text.is_empty() {
@@ -1650,6 +1679,14 @@ impl Analysis<'_> {
             None
         };
         for mut place in self.host.locate(&resolved.text, scope.cwd.as_ref()) {
+            if place.span == Span::Exact && span == Span::Into {
+                place.span = span;
+                for name in names {
+                    place.pattern = name.clone();
+                    self.record(&place, op, program, &resolved.text, note.clone());
+                }
+                continue;
+            }
             if place.span == Span::Exact {
                 place.span = span;
             }
@@ -1657,10 +1694,46 @@ impl Analysis<'_> {
         }
     }
 
-    /// The destination `word` of a move, which the moved entries overwrite,
-    /// or go inside when it is a directory.
-    fn target_into(&mut self, dialect: ShellDialect, scope: &Scope, word: &Word, program: &str) {
-        self.target_as(dialect, scope, word, Op::Overwrite, program, Span::Into);
+    /// The destination `word` of a move of `moved`, which the moved entries
+    /// overwrite, or go inside by their names when it is a directory.
+    fn target_into(
+        &mut self,
+        dialect: ShellDialect,
+        scope: &Scope,
+        word: &Word,
+        moved: &[&Word],
+        program: &str,
+    ) {
+        let style = self.host.style;
+        let mut names: Vec<String> = moved
+            .iter()
+            .map(|moved| {
+                let text = self.resolve(dialect, scope, moved).text;
+                let text = text.trim_end_matches(|c| style.is_separator(c));
+                let name = text
+                    .rsplit(|c| style.is_separator(c))
+                    .next()
+                    .unwrap_or_default();
+                // (`.` and `..` keep the names of what they are.)
+                if name == "." || name == ".." {
+                    MAYBE_EMPTY.to_string()
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect();
+        if names.is_empty() {
+            names.push(String::new());
+        }
+        self.target_as(
+            dialect,
+            scope,
+            word,
+            Op::Overwrite,
+            program,
+            Span::Into,
+            &names,
+        );
     }
 
     /// The temporary directory, for PowerShell's `Temp:` drive.
@@ -2357,12 +2430,18 @@ impl Analysis<'_> {
                 let mut operands =
                     posix_operands(rest, &["-t", "-S", "--suffix", "--target-directory"]);
                 let destination = match target_directory {
-                    Some(directory) => Some(directory),
+                    Some((directory, at)) => {
+                        // (`-ft DIR` names it in a word of its own.)
+                        if let Some(at) = at {
+                            operands.retain(|word| !std::ptr::eq(*word, &rest[at]));
+                        }
+                        Some(directory)
+                    }
                     None => operands.pop().cloned(),
                 };
                 self.targets(DIALECT, scope, &operands, Op::Move, program);
                 if let Some(destination) = destination {
-                    self.target_into(DIALECT, scope, &destination, program);
+                    self.target_into(DIALECT, scope, &destination, &operands, program);
                 }
             }
             "git" => self.git(program, rest, scope),
@@ -2665,7 +2744,7 @@ impl Analysis<'_> {
                 let destination = operands.pop();
                 self.targets(DIALECT, scope, &operands, Op::Move, program);
                 if let Some(destination) = destination {
-                    self.target_into(DIALECT, scope, destination, program);
+                    self.target_into(DIALECT, scope, destination, &operands, program);
                 }
             }
             "format" => self.targets(DIALECT, scope, &cmd_operands(rest), Op::Disk, program),
@@ -2872,23 +2951,53 @@ fn variable_name(dialect: ShellDialect, name: &str) -> String {
 
 /// The word without `prefix` when its text starts with it.
 /// The directory `mv`'s `-t` or `--target-directory` names, which it moves
-/// its operands into.
-fn mv_target_directory(rest: &[Word]) -> Option<Word> {
-    let mut words = rest.iter();
-    while let Some(word) = words.next() {
-        match word.literal().as_deref() {
-            Some("--") => return None,
-            Some("-t" | "--target-directory") => return words.next().cloned(),
-            _ => {}
+/// its operands into, also with `-t` among other short options (`-ft DIR`,
+/// `-ftDIR`), and the index in `rest` of the word that names it when that
+/// is a word of its own.
+fn mv_target_directory(rest: &[Word]) -> Option<(Word, Option<usize>)> {
+    let next = |index: usize| {
+        rest.get(index + 1)
+            .map(|word| (word.clone(), Some(index + 1)))
+    };
+    let mut words = rest.iter().enumerate();
+    while let Some((at, word)) = words.next() {
+        let Some(Piece::Text(text)) = word.pieces.first() else {
+            continue;
+        };
+        if text == "--" && word.pieces.len() == 1 {
+            return None;
         }
-        let joined = strip_word_prefix(word, "--target-directory=").or_else(|| {
-            let short = word
-                .literal()
-                .is_none_or(|text| text.starts_with("-t") && text.len() > 2);
-            short.then(|| strip_word_prefix(word, "-t")).flatten()
-        });
-        if joined.is_some() {
-            return joined;
+        if let Some(directory) = strip_word_prefix(word, "--target-directory=") {
+            return Some((directory, None));
+        }
+        if text == "--target-directory" && word.pieces.len() == 1 {
+            return next(at);
+        }
+        let Some(options) = text
+            .strip_prefix('-')
+            .filter(|options| !options.starts_with('-'))
+        else {
+            continue;
+        };
+        for (index, option) in options.char_indices() {
+            match option {
+                't' => {
+                    let directory = strip_word_prefix(word, &text[..index + 2])?;
+                    return if directory.pieces == [Piece::Text(String::new())] {
+                        next(at)
+                    } else {
+                        Some((directory, None))
+                    };
+                }
+                // (The suffix is the rest, or the next word.)
+                'S' => {
+                    if index + 2 == text.len() && word.pieces.len() == 1 {
+                        words.next();
+                    }
+                    break;
+                }
+                _ => {}
+            }
         }
     }
     None
