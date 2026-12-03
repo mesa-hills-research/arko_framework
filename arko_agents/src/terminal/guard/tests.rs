@@ -1725,3 +1725,55 @@ fn assignments_after_posix_keywords_are_tracked() {
         ],
     );
 }
+
+fn linux_style() -> PathStyle {
+    PathStyle {
+        windows: false,
+        ignore_case: false,
+    }
+}
+
+/// Linux, started in the home directory.
+fn linux_home() -> Host {
+    host(
+        linux_style(),
+        "/home/ada",
+        "/home/ada",
+        &["/tmp", "/var/tmp"],
+        &[("HOME", "/home/ada"), ("TMPDIR", "/tmp")],
+    )
+}
+
+/// `mktemp` with a template makes the path the template names.
+#[test]
+fn mktemp_templates_name_their_path() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (
+                Allowed,
+                "d=$(mktemp -d /tmp/suite.XXXX); cd $d; cat > sums < /dev/null",
+            ),
+            (
+                Allowed,
+                "W=$(mktemp -d /tmp/install.XXXX) && mkdir -p $W/data && echo x > $W/data/uv.lock",
+            ),
+            (Allowed, "cd \"$(mktemp -d -p /tmp)\" && rm -rf *"),
+            (
+                Allowed,
+                "f=$(mktemp --tmpdir=/var/tmp run.XXXX) && rm -f \"$f\"",
+            ),
+            (Allowed, "f=`mktemp /tmp/a.XXXXXX` && rm -f $f"),
+            (Outside, "d=$(mktemp -d ~/.cache/x.XXXX) && rm -rf $d"),
+        ],
+    );
+    expect(
+        &linux(),
+        ShellDialect::Posix,
+        &[
+            (Allowed, "d=$(mktemp -d out.XXXX) && rm -rf \"$d\""),
+            (Outside, "d=$(mktemp -d ../x.XXXX) && rm -rf \"$d\""),
+        ],
+    );
+}

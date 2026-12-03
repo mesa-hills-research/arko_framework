@@ -645,24 +645,81 @@ fn posix(chars: &[char]) -> Vec<Command> {
     b.finish()
 }
 
-/// The value of a command substitution, which is the working directory for `pwd`, a
-/// new temporary path for a `mktemp` that names no directory of its own, and
-/// the command's output otherwise.
+/// The value of a command substitution, which is the working directory for
+/// `pwd`, the path `mktemp` makes for it (see [`mktemp`]), and the command's
+/// output otherwise.
 fn substitution(inner: &[char]) -> Piece {
     let text: String = inner.iter().collect();
     let words: Vec<&str> = text.split_whitespace().collect();
     match words.as_slice() {
         ["pwd"] | ["pwd", "-L" | "-P"] => Piece::WorkingDirectory,
-        ["mktemp", rest @ ..] => {
-            let options_only = rest.iter().all(|word| word.starts_with('-'));
-            let in_temp = rest.iter().any(|word| *word == "-t" || *word == "--tmpdir");
-            if options_only || in_temp {
-                Piece::TempPath
-            } else {
-                Piece::Unknown
-            }
-        }
+        ["mktemp", rest @ ..] => mktemp(rest),
         _ => Piece::Substitution(text),
+    }
+}
+
+/// The path `mktemp` makes with `arguments`. Without a template it is a new
+/// name in the temporary directory, or in the directory `-p` names. With a
+/// template it is the template, in that directory when `-p` or
+/// `--tmpdir=` names one, and in the temporary directory with `-t` or
+/// `--tmpdir`. The random letters that replace the template's `X`s keep the
+/// path in the same directory. A template or directory with quotes,
+/// expansions or patterns is only known when the command runs.
+fn mktemp(arguments: &[&str]) -> Piece {
+    let mut directory = None;
+    let mut in_temp = false;
+    let mut template = None;
+    let mut words = arguments.iter();
+    while let Some(&word) = words.next() {
+        if let Some(value) = word.strip_prefix("--tmpdir=") {
+            directory = Some(value);
+        } else if word == "--tmpdir" {
+            in_temp = true;
+        } else if word == "--suffix" {
+            words.next();
+        } else if word.starts_with("--") {
+        } else if let Some(options) = word.strip_prefix('-') {
+            for (index, option) in options.char_indices() {
+                match option {
+                    't' => in_temp = true,
+                    'p' => {
+                        let value = &options[index + 1..];
+                        directory = if value.is_empty() {
+                            words.next().copied()
+                        } else {
+                            Some(value)
+                        };
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            template = Some(word);
+        }
+    }
+    let plain = |text: &str| {
+        !text.is_empty()
+            && !text.contains([
+                '$', '`', '"', '\'', '\\', '*', '?', '[', '~', '{', '(', '<', '>',
+            ])
+    };
+    if template.is_some_and(|template| !plain(template))
+        || directory.is_some_and(|directory| !plain(directory))
+    {
+        return Piece::Unknown;
+    }
+    match (directory, template) {
+        (Some(directory), template) => {
+            let template = template.unwrap_or("tmp.XXXXXXXXXX");
+            if template.starts_with('/') {
+                return Piece::Unknown;
+            }
+            Piece::Text(format!("{}/{template}", directory.trim_end_matches('/')))
+        }
+        (None, None) => Piece::TempPath,
+        (None, Some(_)) if in_temp => Piece::TempPath,
+        (None, Some(template)) => Piece::Text(template.to_string()),
     }
 }
 
