@@ -1765,6 +1765,7 @@ fn a_home_working_directory_allows_changes_deep_in_its_folders() {
             (Allowed, "echo x > ~/scratch/colab/data/uv.lock"),
             (Allowed, "echo x > ~/audit_scratch/.smoke.txt"),
             (Allowed, "echo x > ~/notes.txt"),
+            (Allowed, "tee ~/*.txt < /dev/null"),
             (Allowed, "chmod -R 755 Desktop/app/scripts"),
             (Allowed, "rm -rf /tmp/build"),
             (Allowed, "echo 'export PATH=$PATH:~/bin' >> ~/.bashrc"),
@@ -1804,6 +1805,8 @@ fn a_home_working_directory_keeps_its_top_and_hidden_entries() {
             (Outside, "rm -rf ~/.ssh"),
             (Outside, "rm -f ~/.config/app/settings.json"),
             (Outside, "truncate -s 0 ~/.ssh/authorized_keys"),
+            (Outside, "truncate -s 0 ~/.*rc"),
+            (Outside, "tee ~/.b* < /dev/null"),
             (Outside, "rm -rf ../bob/project/src"),
         ],
     );
@@ -2167,6 +2170,16 @@ fn an_unknown_start_is_checked_from_the_root_by_what_follows() {
         (Protected, r#"rm -rf "$(dirname "$0")"/.."#),
         (Protected, r#"X=$1; rm -rf "$X"/h*"#),
         (Protected, r#"X=$1; rm -rf "$X"/home/b*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/home/.b*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/h[[:alpha:]]me"#),
+        (Protected, r#"X=$1; rm -rf "$X"/[!]]ome"#),
+        (Protected, r#"X=$1; rm -rf "$X"/home/[^]]da"#),
+        (Protected, r#"X=$1; rm -rf "$X"/e*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/etc*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/dev*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/var*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/srv*"#),
+        (Protected, r#"X=$1; rm -rf "$X"/*.bak"#),
     ] {
         assert_eq!(
             verdict(&guard, &linux(), ShellDialect::Posix, command),
@@ -2174,6 +2187,25 @@ fn an_unknown_start_is_checked_from_the_root_by_what_follows() {
             "{command}"
         );
     }
+    let windows = host(
+        PathStyle {
+            windows: true,
+            ignore_case: true,
+        },
+        r"C:\Users\ada\proj",
+        r"C:\Users\ada",
+        &[r"C:\Users\ada\AppData\Local\Temp"],
+        &[("USERPROFILE", r"C:\Users\ada")],
+    );
+    assert_eq!(
+        verdict(
+            &guard,
+            &windows,
+            ShellDialect::PowerShell,
+            r#"Remove-Item "$args\Win*" -Recurse"#
+        ),
+        Protected
+    );
 }
 
 // ------------------------------------------------------------ file writes
@@ -2348,8 +2380,9 @@ fn patterns_match_names_as_the_shell_does() {
         ("\u{2}e", "home", linux, true),
         ("h?me", "home", linux, true),
         ("[gh]ome", "home", linux, true),
-        ("[]x]ome", "home", linux, true),
-        ("[]x]ome", "hhome", linux, false),
+        ("h[[:alpha:]]me", "home", linux, true),
+        ("[!]]ome", "home", linux, true),
+        ("x[ab]", "home", linux, true),
         (".\u{1}.pool-new", "home", linux, false),
         ("\u{1}.pool-new", "home", linux, false),
         ("H*", "home", linux, false),

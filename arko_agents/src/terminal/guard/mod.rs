@@ -523,17 +523,39 @@ impl Host {
         match place.span {
             Span::Exact | Span::Contents => self.classify(path, op, place.speculative),
             Span::Child => {
-                // The pattern names one of the entries on the way to the
-                // home directory only if it could match its name.
                 let holds_home = self.home.as_ref().is_some_and(|home| {
-                    path.contains(self.style, home)
-                        && !path.equals(self.style, home)
-                        && could_match(&place.pattern, &home.parts[path.parts.len()], self.style)
+                    path.contains(self.style, home) && !path.equals(self.style, home)
                 });
-                if holds_home {
-                    return Class::Protected("a parent of the home directory");
+                // At a root, the pattern may name the home directory's
+                // parents, system directories, mounted volumes or any other
+                // top-level directory, unless it names only hidden entries.
+                // Below one, it names the next parent of the home directory
+                // only if it could match its name.
+                let names_home = if path.parts.is_empty() {
+                    !place.pattern.starts_with('.')
+                } else {
+                    holds_home
+                        && self.home.as_ref().is_some_and(|home| {
+                            could_match(&place.pattern, &home.parts[path.parts.len()], self.style)
+                        })
+                };
+                if names_home {
+                    return Class::Protected(if holds_home {
+                        "a parent of the home directory"
+                    } else {
+                        "a top-level directory"
+                    });
                 }
-                self.classify(&path.child(), op, place.speculative)
+                // A pattern that starts with a dot, or with a value only
+                // known when the command runs, may name hidden entries. The
+                // shell's `*` and `?` don't match a leading dot.
+                let hidden = place.pattern.starts_with(['.', MAYBE_EMPTY, NONEMPTY]);
+                let child = if hidden {
+                    path.child_named(&format!(".{ANY_CHILD}"))
+                } else {
+                    path.child()
+                };
+                self.classify(&child, op, place.speculative)
             }
         }
     }
@@ -814,8 +836,7 @@ impl Host {
 
     /// Whether `name`, in the general folder `folder`, is hidden. A name
     /// that starts with a dot is, and so is `~/Library` on macOS and
-    /// `AppData` in a Windows home, which hold settings the same way. So is
-    /// a pattern, which may match a hidden name.
+    /// `AppData` in a Windows home, which hold settings the same way.
     fn hidden(&self, folder: &AbsPath, name: &str) -> bool {
         let style = self.style;
         let home = self
@@ -830,16 +851,17 @@ impl Host {
             ""
         };
         name.starts_with('.')
-            || name == ANY_CHILD
             || (home && !settings.is_empty() && name.eq_ignore_ascii_case(settings))
     }
 }
 
 /// Whether the shell pattern `pattern` could match `name`. A value only
-/// known when the command runs matches anything, and a bracket expression
-/// any one character.
+/// known when the command runs matches any text, and a pattern with a
+/// bracket expression matches any name.
 fn could_match(pattern: &str, name: &str, style: PathStyle) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
+    if !style.windows && pattern.contains('[') {
+        return true;
+    }
     let name: Vec<char> = name.chars().collect();
     let same =
         |a: char, b: char| a == b || (style.ignore_case && a.to_lowercase().eq(b.to_lowercase()));
@@ -847,9 +869,7 @@ fn could_match(pattern: &str, name: &str, style: PathStyle) -> bool {
     // characters of the name.
     let mut matches = vec![false; name.len() + 1];
     matches[0] = true;
-    let mut i = 0;
-    while i < pattern.len() {
-        let c = pattern[i];
+    for c in pattern.chars() {
         let mut next = vec![false; name.len() + 1];
         match c {
             '*' | MAYBE_EMPTY | NONEMPTY => {
@@ -863,14 +883,6 @@ fn could_match(pattern: &str, name: &str, style: PathStyle) -> bool {
                 }
             }
             '?' => next[1..].copy_from_slice(&matches[..name.len()]),
-            '[' if !style.windows && pattern[i + 1..].contains(&']') => {
-                next[1..].copy_from_slice(&matches[..name.len()]);
-                // Past the bracket expression, whose first `]` is part of it.
-                i += 2;
-                while i < pattern.len() && pattern[i] != ']' {
-                    i += 1;
-                }
-            }
             literal => {
                 for (j, slot) in next.iter_mut().enumerate().skip(1) {
                     *slot = matches[j - 1] && same(literal, name[j - 1]);
@@ -878,7 +890,6 @@ fn could_match(pattern: &str, name: &str, style: PathStyle) -> bool {
             }
         }
         matches = next;
-        i += 1;
     }
     matches[name.len()]
 }
@@ -1081,10 +1092,6 @@ impl Finding {
                         } else {
                             "Commands may delete, move or overwrite files only in a temporary directory."
                         }
-                    ),
-                    Why::Hidden { folder, name } if name == ANY_CHILD => format!(
-                        "Refused: {action}{note}, which may match hidden files and folders in {}. They hold settings, keys and installed programs. {hint}",
-                        named(&folder)
                     ),
                     Why::Hidden { folder, name } => format!(
                         "Refused: {action}{note}. Hidden files and folders in {}, such as `{name}`, hold settings, keys and installed programs. {hint}",
