@@ -2268,9 +2268,11 @@ impl Drop for Scratch {
 }
 
 /// A home directory in a temporary directory, with `.ssh`,
-/// `Desktop/app/src`, the link `Desktop/app/keys` to `.ssh` and the link
-/// `Desktop/app/gone` to a missing file, and `scratch` beside it as the
-/// temporary directory. The host is started in `start`, below the home.
+/// `Desktop/app/src`, the link `Desktop/app/keys` to `.ssh`, the link
+/// `Desktop/app/gone` to a missing file, in `Desktop/app/a` the links `d` to
+/// `Desktop/app/b`, `link` to `.ssh` and `etc` to `/etc`, and beside the
+/// home `app-link` to `Desktop/app` and `scratch`, the temporary directory.
+/// The host is started in `start`, below the home.
 #[cfg(unix)]
 fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
     use std::os::unix::fs::symlink;
@@ -2282,6 +2284,12 @@ fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
     std::fs::create_dir_all(root.join("scratch")).unwrap();
     symlink(home.join(".ssh"), home.join("Desktop/app/keys")).unwrap();
     symlink(home.join("missing"), home.join("Desktop/app/gone")).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/app/a")).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/app/b")).unwrap();
+    symlink(home.join("Desktop/app/b"), home.join("Desktop/app/a/d")).unwrap();
+    symlink(home.join(".ssh"), home.join("Desktop/app/a/link")).unwrap();
+    symlink("/etc", home.join("Desktop/app/a/etc")).unwrap();
+    symlink(home.join("Desktop/app"), root.join("app-link")).unwrap();
     let text = |path: &Path| path.display().to_string();
     let host = host(
         linux_style(),
@@ -2306,9 +2314,8 @@ fn file_writes_are_judged_like_commands() {
         allow_outside_workspace: true,
         ..CommandGuard::default()
     };
-    let write = |guard: &CommandGuard, path: &str| {
-        guard.check_write_on(&host, &host, "write_file", path, &home)
-    };
+    let write =
+        |guard: &CommandGuard, path: &str| guard.check_write_on(&host, "write_file", path, &home);
     let scratch = home.parent().unwrap().join("scratch/run/probe.py");
     for path in [
         "Desktop/app/src/main.rs",
@@ -2343,11 +2350,19 @@ fn file_writes_are_judged_like_commands() {
         assert_eq!(write(&on, path), Ok(()), "{path}");
     }
     let gone = write(&on, "Desktop/app/gone").unwrap_err();
+    assert!(gone.message.contains("can't follow"), "{}", gone.message);
+    // The tool takes `..` by name, so `a/d/../link` is `a/link`, a link to
+    // `.ssh`, although the system reads it as `b/../link`.
+    let refusal = write(&off, "Desktop/app/a/d/../link/authorized_keys").unwrap_err();
     assert!(
-        gone.message.contains("can't be followed"),
+        refusal.message.contains("such as `.ssh`"),
         "{}",
-        gone.message
+        refusal.message
     );
+    for guard in [&off, &on] {
+        let refusal = write(guard, "Desktop/app/a/d/../etc/hosts").unwrap_err();
+        assert!(refusal.protected, "{}", refusal.message);
+    }
     for guard in [&off, &on] {
         let refusal = write(guard, "/etc/hosts").unwrap_err();
         assert!(refusal.protected);
@@ -2357,6 +2372,41 @@ fn file_writes_are_judged_like_commands() {
             refusal.message
         );
     }
+}
+
+/// A working directory through a link takes writes by its real path, and a
+/// relative one is the current directory's.
+#[cfg(unix)]
+#[test]
+fn file_writes_in_a_linked_or_relative_working_directory() {
+    let (temp, home, _) = home_on_disk("");
+    let link = temp.0.join("app-link");
+    let guard = CommandGuard::default();
+    let real = Host::from_environment(&guard, &link, None, true);
+    assert_eq!(
+        real.folders[0].path,
+        AbsPath::parse(
+            real.style,
+            &home.join("Desktop/app").display().to_string(),
+            None
+        )
+        .unwrap()
+    );
+    for path in [
+        "src/main.rs",
+        &home.join("Desktop/app/src/main.rs").display().to_string(),
+    ] {
+        assert_eq!(
+            guard.check_write_on(&real, "write_file", path, &link),
+            Ok(()),
+            "{path}"
+        );
+    }
+    let relative = Host::from_environment(&guard, Path::new(""), None, true);
+    assert_eq!(
+        guard.check_write_on(&relative, "write_file", "not-written.txt", Path::new("")),
+        Ok(())
+    );
 }
 
 /// A worker working in its own folder writes in the session's folder as
@@ -2369,7 +2419,7 @@ fn file_writes_may_reach_the_sessions_folder() {
     let own = home.join("Desktop/app/src");
     let sibling = "../../notes/plan.md";
     let refusal = guard
-        .check_write_on(&host, &host, "edit_file", sibling, &own)
+        .check_write_on(&host, "edit_file", sibling, &own)
         .unwrap_err();
     assert!(
         refusal.message.contains("outside the working directory"),
@@ -2382,11 +2432,11 @@ fn file_writes_may_reach_the_sessions_folder() {
         None,
     ));
     assert_eq!(
-        guard.check_write_on(&host, &host, "edit_file", sibling, &own),
+        guard.check_write_on(&host, "edit_file", sibling, &own),
         Ok(())
     );
     let refusal = guard
-        .check_write_on(&host, &host, "edit_file", "../../../.profile", &own)
+        .check_write_on(&host, "edit_file", "../../../.profile", &own)
         .unwrap_err();
     assert!(
         refusal.message.contains("such as `.profile`"),
@@ -2394,7 +2444,7 @@ fn file_writes_may_reach_the_sessions_folder() {
         refusal.message
     );
     let refusal = guard
-        .check_write_on(&host, &host, "edit_file", "/opt/x", &own)
+        .check_write_on(&host, "edit_file", "/opt/x", &own)
         .unwrap_err();
     assert!(
         refusal.message.contains("outside the working directories"),

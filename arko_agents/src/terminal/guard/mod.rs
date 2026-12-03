@@ -177,10 +177,12 @@ impl CommandGuard {
     /// as it judges a command that writes to that path, so the file tools
     /// and commands may change the same places.
     ///
-    /// It reads the disk to judge where the path really leads, with links
-    /// resolved, besides the path as written, and a path that starts with
-    /// `~` as the home directory's too, as programs may read it so. A path
-    /// through a link that can't be followed is refused.
+    /// It reads the disk to judge the file the write would really change,
+    /// with links resolved, as the tool names it (with `..` taken by name)
+    /// and as the system reads it (with `..` after the link before it). A
+    /// path that starts with `~` is judged as the home directory's too, as
+    /// programs may read it so. A path the guard can't follow to its end,
+    /// such as one through a link to nowhere, is refused.
     pub fn check_write(
         &self,
         tool: &str,
@@ -191,77 +193,78 @@ impl CommandGuard {
         if self.dangerously_allow_all_commands {
             return Ok(());
         }
-        self.check_write_on(
-            &Host::from_environment(self, working_directory, session, false),
-            &Host::from_environment(self, working_directory, session, true),
-            tool,
-            path,
-            working_directory,
-        )
+        let real = Host::from_environment(self, working_directory, session, true);
+        self.check_write_on(&real, tool, path, working_directory)
     }
 
-    /// [`check_write`](Self::check_write) on `written`, with `real` to
-    /// judge real paths by.
+    /// [`check_write`](Self::check_write), with `real` as what the guard
+    /// knows of the machine, its folders by their real paths.
     fn check_write_on(
         &self,
-        written: &Host,
         real: &Host,
         tool: &str,
         path: &str,
         working_directory: &Path,
     ) -> Result<(), CommandRefusal> {
         let path = path.trim();
-        let mut readings = vec![working_directory.join(path)];
+        let cant_follow = |shown: &Path, error: &dyn std::fmt::Display| CommandRefusal {
+            message: format!(
+                "Refused: `{tool}` would write to `{}`, which the guard can't follow to its end ({error}). Name the file by its real path.",
+                shown.display()
+            ),
+            target: shown.display().to_string(),
+            protected: false,
+        };
+        let working_directory = if working_directory.as_os_str().is_empty() {
+            std::env::current_dir()
+        } else {
+            std::path::absolute(working_directory)
+        }
+        .map_err(|error| cant_follow(Path::new(path), &error))?;
+        let mut written = vec![working_directory.join(path)];
         let home_relative =
             path == "~" || path.starts_with("~/") || (cfg!(windows) && path.starts_with("~\\"));
-        if home_relative && let Some(home) = written.home_text() {
-            readings.push(Path::new(&home).join(path[1..].trim_start_matches(['/', '\\'])));
+        if home_relative && let Some(home) = real.home_text() {
+            written.push(Path::new(&home).join(path[1..].trim_start_matches(['/', '\\'])));
         }
+        // Each path as the tool opens it, with `..` taken by name, and as the
+        // system reads it.
+        let readings = written
+            .iter()
+            .flat_map(|path| [crate::utils::normalize_path(path), path.clone()]);
+        let mut seen = Vec::new();
         let mut outside = None;
         for reading in readings {
-            let as_written = crate::utils::normalize_path(&reading);
-            let real_path = match crate::utils::effective_path(&reading) {
-                Ok(real_path) => real_path,
-                Err(error) => {
-                    return Err(CommandRefusal {
-                        message: format!(
-                            "Refused: `{tool}` would write to `{}`, through a link that can't be followed ({error}). Name the file by its real path.",
-                            as_written.display()
-                        ),
-                        target: as_written.display().to_string(),
-                        protected: false,
-                    });
-                }
+            let place = crate::utils::effective_path(&reading)
+                .map_err(|error| cant_follow(&reading, &error))?;
+            if seen.contains(&place) {
+                continue;
+            }
+            let Some(path) = AbsPath::parse(real.style, &place.to_string_lossy(), None) else {
+                return Err(cant_follow(&reading, &"not a full path"));
             };
-            let through_link = real_path != as_written;
-            let places = [(written, as_written, None)].into_iter().chain(
-                through_link.then(|| (real, real_path, Some("where its links lead".to_string()))),
-            );
-            for (host, place, note) in places {
-                let Some(path) = AbsPath::parse(host.style, &place.to_string_lossy(), None) else {
-                    continue;
-                };
-                let located = Located {
-                    path: Some(path.clone()),
-                    span: Span::Exact,
-                    pattern: String::new(),
-                    speculative: false,
-                };
-                let class = host.judge(&located, Op::Write);
-                let finding = Finding {
-                    program: tool.to_string(),
-                    op: Op::Write,
-                    target: path.display(host.style),
-                    class: class.clone(),
-                    note,
-                };
-                match class {
-                    Class::Allowed => {}
-                    Class::Protected(_) => return Err(finding.refusal(host, self.hint())),
-                    Class::Outside(_) => {
-                        if !self.allow_outside_workspace && outside.is_none() {
-                            outside = Some(finding.refusal(host, self.hint()));
-                        }
+            seen.push(place.clone());
+            let located = Located {
+                path: Some(path.clone()),
+                span: Span::Exact,
+                pattern: String::new(),
+                speculative: false,
+            };
+            let class = real.judge(&located, Op::Write);
+            let through_link = place != crate::utils::normalize_path(&reading);
+            let finding = Finding {
+                program: tool.to_string(),
+                op: Op::Write,
+                target: path.display(real.style),
+                class: class.clone(),
+                note: through_link.then(|| "where its links lead".to_string()),
+            };
+            match class {
+                Class::Allowed => {}
+                Class::Protected(_) => return Err(finding.refusal(real, self.hint())),
+                Class::Outside(_) => {
+                    if !self.allow_outside_workspace && outside.is_none() {
+                        outside = Some(finding.refusal(real, self.hint()));
                     }
                 }
             }
@@ -404,7 +407,7 @@ impl Host {
                 std::env::current_dir().ok()?.join(path)
             };
             let path = if real {
-                std::fs::canonicalize(&path).unwrap_or(path)
+                crate::utils::effective_path(&path).unwrap_or(path)
             } else {
                 path
             };
