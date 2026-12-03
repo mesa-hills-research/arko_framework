@@ -3,6 +3,12 @@
 //! directory or its parents, top-level and system directories, mounted
 //! volumes, or devices. Paths outside the working directory need opt-in.
 //!
+//! A working directory that holds many unrelated things, such as the home
+//! directory, a drive or Desktop, is a general folder. There commands may
+//! change what's inside its ordinary folders, but not delete or move what is
+//! near its top, where one folder may be a whole project, nor touch its
+//! hidden files and folders (`~/.ssh`, `~/.bashrc`).
+//!
 //! This is a guard against accidents, not a sandbox. It reads the command
 //! text, including the shell's own words, variables it can resolve, `cd`, redirections,
 //! pipelines, and nested `sh -c`, `cmd /c`, and `powershell -Command`
@@ -56,7 +62,9 @@ impl ShellDialect {
 /// or a path outside the working directory.
 #[derive(Debug, Clone, Default)]
 pub struct CommandGuard {
-    /// Allow destructive commands on paths outside the working directory.
+    /// Allow destructive commands on paths outside the working directory,
+    /// and in a general working directory near its top or in its hidden
+    /// files and folders (see [`general_folders`](Self::general_folders)).
     /// Protected paths stay refused.
     pub allow_outside_workspace: bool,
     /// Paths outside the working directory that destructive commands may
@@ -64,6 +72,19 @@ pub struct CommandGuard {
     /// the job's working directory. Protected paths can't be allowed here,
     /// except a top-level directory named exactly.
     pub allowed_paths: Vec<PathBuf>,
+    /// Folders that hold many unrelated things, such as Desktop and
+    /// Documents, besides those the guard knows by itself (the home
+    /// directory, drive roots and mounted volumes). In a working directory
+    /// that is one of them, commands may change what's inside its folders,
+    /// but may not delete or move what's directly in it or touch its hidden
+    /// files and folders. In the home directory and on a drive, which hold
+    /// folders of projects, deleting and moving start a level further down.
+    pub general_folders: Vec<PathBuf>,
+    /// The sentence that ends a refusal [`allow_outside_workspace`](Self::allow_outside_workspace)
+    /// would lift, saying how the user allows it, such as "Only the user
+    /// can allow it, with /outside on." By default it is "Only the user can
+    /// allow it."
+    pub outside_hint: Option<String>,
     /// Turn the guard off. Every command runs as written, including ones
     /// that delete the filesystem root or the home directory, and the
     /// `rules` don't apply.
@@ -136,8 +157,8 @@ impl CommandGuard {
         let mut outside = None;
         for finding in analysis.findings {
             match finding.class {
-                Class::Protected(_) => return Err(finding.refusal(host)),
-                Class::Outside if !self.allow_outside_workspace && outside.is_none() => {
+                Class::Protected(_) => return Err(finding.refusal(host, self.hint())),
+                Class::Outside(_) if !self.allow_outside_workspace && outside.is_none() => {
                     outside = Some(finding);
                 }
                 _ => {}
@@ -146,7 +167,13 @@ impl CommandGuard {
         if let Some(refusal) = analysis.refusal {
             return Err(refusal);
         }
-        outside.map_or(Ok(()), |finding| Err(finding.refusal(host)))
+        outside.map_or(Ok(()), |finding| Err(finding.refusal(host, self.hint())))
+    }
+
+    fn hint(&self) -> &str {
+        self.outside_hint
+            .as_deref()
+            .unwrap_or("Only the user can allow it.")
     }
 }
 
@@ -156,14 +183,35 @@ impl CommandGuard {
 /// directory, the home and temporary directories, and the environment.
 struct Host {
     style: PathStyle,
+    /// Where relative paths start.
     workspace: Option<AbsPath>,
-    /// False when the working directory is itself protected (a home
-    /// directory or a root), so being inside it allows nothing.
-    workspace_usable: bool,
+    /// The folders being in which allows changes, and what each allows.
+    folders: Vec<Folder>,
     home: Option<AbsPath>,
     temp: Vec<AbsPath>,
     allowed: Vec<AbsPath>,
+    /// General folders besides the home directory and drives.
+    general: Vec<AbsPath>,
     env: HashMap<String, String>,
+}
+
+/// A folder being in which allows changes in it, by its [`Grant`].
+#[derive(Debug, Clone)]
+struct Folder {
+    path: AbsPath,
+    grant: Grant,
+}
+
+/// What being in a working folder allows commands to change in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grant {
+    /// Everything in it.
+    All,
+    /// What is far enough inside its ordinary folders, as it is a general
+    /// folder (see [`Host::levels`]).
+    General,
+    /// Nothing, as it is itself this protected place.
+    Nothing(&'static str),
 }
 
 impl Host {
@@ -177,26 +225,57 @@ impl Host {
     ) -> Self {
         let mut host = Self {
             style,
-            workspace,
-            workspace_usable: false,
+            workspace: workspace.clone(),
+            folders: Vec::new(),
             home,
             temp,
             allowed,
+            general: Vec::new(),
             env,
         };
-        // A workspace that is itself a protected place (a root, the home
-        // directory, a system directory) grants nothing. One right under the
-        // root, such as `D:\Work` or `/data`, is fine. The rule that keeps
-        // top-level directories from being deleted guards the directory
-        // itself, not what's inside it, so it doesn't count here. Speculative
-        // paths skip it the same way.
-        host.workspace_usable = host.workspace.as_ref().is_some_and(|workspace| {
-            !matches!(
-                host.classify_path(workspace, Op::Delete, true),
-                Class::Protected(_)
-            )
-        });
+        host.add_folder(workspace);
         host
+    }
+
+    /// Adds `folder` to the folders being in which allows changes, by what
+    /// it is.
+    fn add_folder(&mut self, folder: Option<AbsPath>) {
+        let Some(path) = folder else {
+            return;
+        };
+        if self
+            .folders
+            .iter()
+            .any(|known| known.path.equals(self.style, &path))
+        {
+            return;
+        }
+        // A general folder allows what's far enough inside it. Any other
+        // that is itself a protected place (a root, a system directory)
+        // grants nothing. One right under the root, such as `D:\Work` or
+        // `/data`, is fine. The rule that keeps top-level directories from
+        // being deleted guards the directory itself, not what's inside it, so
+        // it doesn't count here. Speculative paths skip it the same way.
+        let grant = if self.levels(&path).is_some() {
+            Grant::General
+        } else {
+            match self.classify_path(&path, Op::Delete, true) {
+                Class::Protected(reason) => Grant::Nothing(reason),
+                _ => Grant::All,
+            }
+        };
+        self.folders.push(Folder { path, grant });
+    }
+
+    /// The same, with `folders` as the general folders besides the home
+    /// directory and drives.
+    fn with_general(mut self, folders: Vec<AbsPath>) -> Self {
+        self.general = folders;
+        let folders: Vec<AbsPath> = self.folders.drain(..).map(|folder| folder.path).collect();
+        for folder in folders {
+            self.add_folder(Some(folder));
+        }
+        self
     }
 
     fn from_environment(guard: &CommandGuard, working_directory: &Path) -> Self {
@@ -248,7 +327,13 @@ impl Host {
             .iter()
             .filter_map(|path| absolute(&working_directory.join(path)))
             .collect();
+        let general = guard
+            .general_folders
+            .iter()
+            .filter_map(|path| absolute(path))
+            .collect();
         Self::new(style, absolute(working_directory), home, temp, allowed, env)
+            .with_general(general)
     }
 
     fn env(&self, name: &str) -> Option<String> {
@@ -316,7 +401,7 @@ impl Host {
         let Some(path) = &place.path else {
             return match op {
                 Op::Append | Op::Permissions { recursive: false } => Class::Allowed,
-                _ => Class::Outside,
+                _ => Class::Outside(Why::Unknown),
             };
         };
         match place.span {
@@ -339,7 +424,9 @@ impl Host {
 
     fn classify(&self, path: &AbsPath, op: Op, speculative: bool) -> Class {
         match (op, self.classify_path(path, op, speculative)) {
-            (Op::Append | Op::Permissions { recursive: false }, Class::Outside) => Class::Allowed,
+            (Op::Append | Op::Permissions { recursive: false }, Class::Outside(_)) => {
+                Class::Allowed
+            }
             (_, class) => class,
         }
     }
@@ -464,16 +551,14 @@ impl Host {
         if system {
             return Class::Protected("a system directory");
         }
-        Class::Outside
+        self.in_folders(path, op)
     }
 
     fn granted(&self, path: &AbsPath) -> bool {
         let style = self.style;
-        (self.workspace_usable
-            && self
-                .workspace
-                .as_ref()
-                .is_some_and(|workspace| workspace.contains(style, path)))
+        self.folders
+            .iter()
+            .any(|folder| folder.grant == Grant::All && folder.path.contains(style, path))
             || self
                 .temp
                 .iter()
@@ -482,6 +567,144 @@ impl Host {
                 .allowed
                 .iter()
                 .any(|allowed| allowed.contains(style, path))
+    }
+
+    /// Whether being in a working folder that is general allows `op` on
+    /// `path`, which no grant covers, and why not otherwise.
+    fn in_folders(&self, path: &AbsPath, op: Op) -> Class {
+        let mut refusal = None;
+        for folder in &self.folders {
+            if !folder.path.contains(self.style, path) {
+                continue;
+            }
+            let class = match folder.grant {
+                Grant::All => Class::Allowed,
+                Grant::General => self.in_general(&folder.path, path, op),
+                Grant::Nothing(reason) => Class::Outside(Why::Nothing {
+                    folder: folder.path.clone(),
+                    reason,
+                }),
+            };
+            if class == Class::Allowed {
+                return class;
+            }
+            refusal.get_or_insert(class);
+        }
+        refusal.unwrap_or(Class::Outside(Why::Elsewhere))
+    }
+
+    /// Whether `op` on `path` in the general working folder `workspace` is
+    /// allowed. Each general folder from `workspace` down to `path` keeps
+    /// its hidden entries, and deletes and moves to what is far enough
+    /// inside it (see [`levels`](Self::levels)). Another user's home stays
+    /// out of reach.
+    fn in_general(&self, workspace: &AbsPath, path: &AbsPath, op: Op) -> Class {
+        let style = self.style;
+        let other_user = self.home.as_ref().is_some_and(|home| {
+            home.parts.len() >= 2
+                && path.parts.len() >= home.parts.len()
+                && home
+                    .parent()
+                    .is_some_and(|homes| homes.contains(style, path))
+                && !home.contains(style, path)
+        });
+        if other_user {
+            return Class::Outside(Why::OtherUser);
+        }
+        let deep = matches!(
+            op,
+            Op::Delete | Op::Move | Op::Permissions { recursive: true } | Op::Disk
+        );
+        for length in workspace.parts.len()..=path.parts.len() {
+            let folder = AbsPath {
+                root: path.root.clone(),
+                parts: path.parts[..length].to_vec(),
+            };
+            let Some(levels) = self.levels(&folder) else {
+                continue;
+            };
+            let rest = &path.parts[length..];
+            if let Some(name) = rest.first()
+                && self.hidden(&folder, name)
+            {
+                return Class::Outside(Why::Hidden {
+                    folder,
+                    name: name.clone(),
+                });
+            }
+            if deep && rest.len() <= levels {
+                let mut example = path.clone();
+                example
+                    .parts
+                    .extend((rest.len()..=levels).map(|_| "…".to_string()));
+                return Class::Outside(Why::Shallow {
+                    folder,
+                    depth: rest.len(),
+                    levels,
+                    example,
+                });
+            }
+        }
+        Class::Allowed
+    }
+
+    /// How many levels inside `folder` hold whole projects, or folders of
+    /// them, when it is a general folder. Deleting and moving start below
+    /// them. The home directory, a drive and a mounted volume have two
+    /// (`~/Desktop/app`, `~/code/app`, `D:\Work\app`), other general
+    /// folders one (`~/Desktop/app` in Desktop). The filesystem root, the
+    /// folders that hold homes or drives, and the temporary directories
+    /// aren't general here. The first are protected, and anything inside the
+    /// temporary directories may change.
+    fn levels(&self, folder: &AbsPath) -> Option<usize> {
+        let style = self.style;
+        if self
+            .home
+            .as_ref()
+            .is_some_and(|home| home.equals(style, folder))
+        {
+            return Some(2);
+        }
+        if self.temp.iter().any(|temp| temp.equals(style, folder)) {
+            return None;
+        }
+        let parts = &folder.parts;
+        let drive = if style.windows {
+            parts.is_empty() && folder.root != r"\\.\"
+        } else {
+            matches!(parts.len(), 2 if matches!(parts[0].as_str(), "Volumes" | "mnt" | "media"))
+                || (parts.len() == 3 && parts[0] == "media")
+                || (parts.len() == 4 && parts[0] == "run" && parts[1] == "media")
+        };
+        if drive {
+            return Some(2);
+        }
+        self.general
+            .iter()
+            .any(|general| general.equals(style, folder))
+            .then_some(1)
+    }
+
+    /// Whether `name`, in the general folder `folder`, is hidden. A name
+    /// that starts with a dot is, and so is `~/Library` on macOS and
+    /// `AppData` in a Windows home, which hold settings the same way. So is
+    /// a pattern, which may match a hidden name.
+    fn hidden(&self, folder: &AbsPath, name: &str) -> bool {
+        let style = self.style;
+        let home = self
+            .home
+            .as_ref()
+            .is_some_and(|home| home.equals(style, folder));
+        let settings = if style.windows {
+            "AppData"
+        } else if style.ignore_case {
+            "Library"
+        } else {
+            ""
+        };
+        name.starts_with('.')
+            || name == ANY_CHILD
+            || (home && !settings.is_empty() && name.eq_ignore_ascii_case(settings))
     }
 }
 
@@ -581,11 +804,41 @@ enum Span {
     Child,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Class {
     Allowed,
-    Outside,
+    /// Allowed only with outside access, for this reason.
+    Outside(Why),
     Protected(&'static str),
+}
+
+/// Why a path needs outside access.
+#[derive(Debug, Clone, PartialEq)]
+enum Why {
+    /// It is outside the working folders, the temporary directories and
+    /// the allowed paths.
+    Elsewhere,
+    /// It is only known when the command runs.
+    Unknown,
+    /// It is in a working folder that is itself a protected place, for this
+    /// reason, so being in it allows nothing.
+    Nothing {
+        folder: AbsPath,
+        reason: &'static str,
+    },
+    /// It is the hidden entry `name` of the general folder `folder`, or in
+    /// it.
+    Hidden { folder: AbsPath, name: String },
+    /// It is `depth` levels inside the general folder `folder`, where
+    /// deleting and moving start below `levels`, as in `example`.
+    Shallow {
+        folder: AbsPath,
+        depth: usize,
+        levels: usize,
+        example: AbsPath,
+    },
+    /// It is in another user's home directory.
+    OtherUser,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -611,6 +864,10 @@ impl Op {
     }
 }
 
+/// The note on a path that is only partly known, which a refusal of a path
+/// only known when the command runs already says.
+const PARTLY_KNOWN: &str = "part of the path is only known when the command runs";
+
 struct Finding {
     program: String,
     op: Op,
@@ -620,17 +877,45 @@ struct Finding {
 }
 
 impl Finding {
-    fn refusal(self, host: &Host) -> CommandRefusal {
+    /// The refusal, which ends with `hint` when outside access would lift
+    /// it.
+    fn refusal(self, host: &Host, hint: &str) -> CommandRefusal {
+        let style = host.style;
+        let unknown = self.class == Class::Outside(Why::Unknown);
         let note = self
             .note
+            .filter(|note| !(unknown && note == PARTLY_KNOWN))
             .map(|note| format!(" ({note})"))
             .unwrap_or_default();
-        let action = format!(
-            "`{}` would {} `{}`",
-            self.program,
-            self.op.verb(),
-            self.target
+        let verb = self.op.verb();
+        let action = format!("`{}` would {verb} `{}`", self.program, self.target);
+        // The folders being in which allows changes, as in "inside {where}".
+        let folders: Vec<String> = host
+            .folders
+            .iter()
+            .map(|folder| format!("`{}`", folder.path.display(style)))
+            .collect();
+        let (place, them) = match folders.as_slice() {
+            [one] => (format!("the working directory {one}"), "it"),
+            many => (
+                format!("the working directories {}", many.join(" and ")),
+                "them",
+            ),
+        };
+        let may = format!(
+            "Commands may delete, move or overwrite files inside {them} or in a temporary directory."
         );
+        let named = |folder: &AbsPath| {
+            if host
+                .home
+                .as_ref()
+                .is_some_and(|home| home.equals(style, folder))
+            {
+                "the home directory".to_string()
+            } else {
+                format!("`{}`", folder.display(style))
+            }
+        };
         let (message, protected) = match self.class {
             Class::Protected(reason) => (
                 format!(
@@ -638,19 +923,52 @@ impl Finding {
                 ),
                 true,
             ),
-            _ => {
-                let workspace = host
-                    .workspace
-                    .as_ref()
-                    .map(|workspace| workspace.display(host.style))
-                    .unwrap_or_default();
-                (
-                    format!(
-                        "Refused {action} because it is outside the working directory `{workspace}`{note}. Keep commands that delete, move or overwrite files inside the working directory or a temporary directory. Other paths need the user's permission in the terminal settings."
+            Class::Outside(why) => (
+                match why {
+                    Why::Elsewhere => {
+                        format!("Refused: {action}, which is outside {place}{note}. {may} {hint}")
+                    }
+                    Why::Unknown => format!(
+                        "Refused: {action}, a path only known when the command runs{note}. Write out the paths that commands delete, move or overwrite, inside {place} or a temporary directory. {hint}"
                     ),
-                    false,
-                )
-            }
+                    Why::Nothing { folder, reason } => format!(
+                        "Refused: {action}{note}. The working directory `{}` is {reason}, so being in it allows no changes. Commands may delete, move or overwrite files only in a temporary directory. {hint}",
+                        folder.display(style)
+                    ),
+                    Why::Hidden { folder, name } if name == ANY_CHILD => format!(
+                        "Refused: {action}{note}, which may match hidden files and folders in {}. They hold settings, keys and installed programs. {hint}",
+                        named(&folder)
+                    ),
+                    Why::Hidden { folder, name } => format!(
+                        "Refused: {action}{note}. Hidden files and folders in {}, such as `{name}`, hold settings, keys and installed programs. {hint}",
+                        named(&folder)
+                    ),
+                    Why::Shallow { depth: 0, .. } => format!(
+                        "Refused: {action}, a folder that holds many unrelated things{note}. {hint}"
+                    ),
+                    Why::Shallow {
+                        folder,
+                        depth,
+                        levels,
+                        example,
+                    } => format!(
+                        "Refused: {action}, which may {}{note}. Commands may {verb} only what is at least {} levels into {}, such as `{}`. {hint}",
+                        if depth == levels {
+                            "be a whole project"
+                        } else {
+                            "hold whole projects"
+                        },
+                        if levels == 1 { "two" } else { "three" },
+                        named(&folder),
+                        example.display(style)
+                    ),
+                    Why::OtherUser => format!(
+                        "Refused: {action}, which is in another user's home directory{note}. {hint}"
+                    ),
+                },
+                false,
+            ),
+            Class::Allowed => unreachable!("allowed paths aren't refused"),
         };
         CommandRefusal {
             message,
@@ -1150,7 +1468,7 @@ impl Analysis<'_> {
                 }
             ))
         } else if resolved.unknown {
-            Some("part of the path is only known when the command runs".to_string())
+            Some(PARTLY_KNOWN.to_string())
         } else {
             None
         };

@@ -596,30 +596,6 @@ fn settings_allow_outside_paths_but_never_protected_ones() {
 }
 
 #[test]
-fn a_home_working_directory_allows_nothing_by_being_the_working_directory() {
-    let style = PathStyle {
-        windows: false,
-        ignore_case: false,
-    };
-    let home = host(
-        style,
-        "/home/ada",
-        "/home/ada",
-        &["/tmp"],
-        &[("HOME", "/home/ada")],
-    );
-    expect(
-        &home,
-        ShellDialect::Posix,
-        &[
-            (Protected, "rm -rf *"),
-            (Outside, "rm -rf Documents"),
-            (Allowed, "ls -la"),
-        ],
-    );
-}
-
-#[test]
 fn refusals_explain_the_path_and_the_variable() {
     let refusal = CommandGuard::default()
         .check_on(&linux(), ShellDialect::Posix, "rm -rf \"$OUT\"/*")
@@ -1726,6 +1702,8 @@ fn assignments_after_posix_keywords_are_tracked() {
     );
 }
 
+// ------------------------------------------------------- general folders
+
 fn linux_style() -> PathStyle {
     PathStyle {
         windows: false,
@@ -1742,6 +1720,291 @@ fn linux_home() -> Host {
         &["/tmp", "/var/tmp"],
         &[("HOME", "/home/ada"), ("TMPDIR", "/tmp")],
     )
+}
+
+/// Started in the home directory, commands change what's inside its
+/// ordinary folders, from three levels down.
+#[test]
+fn a_home_working_directory_allows_changes_deep_in_its_folders() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (Allowed, "rm -rf Desktop/app/target"),
+            (Allowed, "cd Desktop/work/wt/stamp && rm -rf target"),
+            (Allowed, "rm -f ~/Desktop/work/builds/*"),
+            (Allowed, "rm -rf ~/Desktop/work/builds/old"),
+            (
+                Allowed,
+                "tee Desktop/work/scratch/evidence/run.log < /dev/null",
+            ),
+            (Allowed, "echo x > Desktop/lab/qjs-port/.gitignore"),
+            (Allowed, "echo x > Desktop/lab/qjs-port/target/baseline.log"),
+            (
+                Allowed,
+                "sha256sum *.bin > Desktop/work/scratch/rounds/SHA256SUMS",
+            ),
+            (
+                Allowed,
+                "echo hi > ~/Desktop/work/scratch/studio/logs/a.log",
+            ),
+            (Allowed, "echo hi > Desktop/work/wt/studio/target-t.log"),
+            (Allowed, "rm Desktop/work/wt/studio/.cargo/config.toml"),
+            (
+                Allowed,
+                "echo 4.12.0 > ~/Desktop/lab/language/lean-toolchain",
+            ),
+            (
+                Allowed,
+                "mv Desktop/work/bin/box/config.json.new Desktop/work/bin/box/config.json",
+            ),
+            (
+                Allowed,
+                "cd Desktop/work && mv bin/box/README.md.new bin/box/README.md",
+            ),
+            (Allowed, "echo x > ~/scratch/colab/data/uv.lock"),
+            (Allowed, "echo x > ~/audit_scratch/.smoke.txt"),
+            (Allowed, "echo x > ~/notes.txt"),
+            (Allowed, "chmod -R 755 Desktop/app/scripts"),
+            (Allowed, "rm -rf /tmp/build"),
+            (Allowed, "echo 'export PATH=$PATH:~/bin' >> ~/.bashrc"),
+            (Allowed, "ls -la"),
+        ],
+    );
+}
+
+/// Started in the home directory, commands can't delete or move it, the
+/// folders in it or the folders in those, which may hold whole projects.
+/// Its hidden folders and files hold settings, keys and installed programs,
+/// so they stay refused too.
+#[test]
+fn a_home_working_directory_keeps_its_top_and_hidden_entries() {
+    expect(
+        &linux_home(),
+        ShellDialect::Posix,
+        &[
+            (Protected, "rm -rf ~"),
+            (Protected, "rm -rf *"),
+            (Protected, "rm -rf ."),
+            (Outside, "rm -rf ~/Desktop"),
+            (Outside, "rm -rf Documents"),
+            (Outside, "rm -rf ~/Desktop/app"),
+            (Outside, "rm -rf ~/Desktop/app/*"),
+            (Outside, "rm -rf ~/scratch/project"),
+            (Outside, "mv ~/Documents x"),
+            (Outside, "mv Desktop/app Desktop/app.old"),
+            (Outside, "rm ~/notes.txt"),
+            (Outside, "chmod -R 777 ~/Desktop/app"),
+            (Outside, "rsync -a --delete empty/ ~/Desktop/app/"),
+            (Outside, "> ~/.bashrc"),
+            (Outside, "echo x > .profile"),
+            (Outside, "mv ~/.cargo/bin/arko.new ~/.cargo/bin/arko"),
+            (Outside, "echo x > ~/.local/share/app/probe/logs/a.log"),
+            (Outside, "echo x > ~/.cache/naming/batch1.log"),
+            (Outside, "rm -rf ~/.ssh"),
+            (Outside, "rm -f ~/.config/app/settings.json"),
+            (Outside, "truncate -s 0 ~/.ssh/authorized_keys"),
+            (Outside, "rm -rf ../bob/project/src"),
+        ],
+    );
+}
+
+/// The refusals say why, and that the user can allow it.
+#[test]
+fn refusals_in_a_general_working_directory_say_why() {
+    let host = linux_home();
+    let guard = CommandGuard {
+        outside_hint: Some("Only the user can allow it, with /outside on.".into()),
+        ..CommandGuard::default()
+    };
+    let message = |command: &str| {
+        guard
+            .check_on(&host, ShellDialect::Posix, command)
+            .unwrap_err()
+            .message
+    };
+    for command in ["rm -rf ~/Desktop/app", "> ~/.bashrc", "rm -rf ~/.ssh/x"] {
+        let message = message(command);
+        assert!(
+            !message.contains("outside the working directory"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("Only the user can allow it, with /outside on."),
+            "{message}"
+        );
+    }
+    let shallow = message("rm -rf ~/Desktop/app");
+    assert!(shallow.contains("may be a whole project"), "{shallow}");
+    assert!(shallow.contains("`/home/ada/Desktop/app/…`"), "{shallow}");
+    let hidden = message("> ~/.bashrc");
+    assert!(hidden.contains("such as `.bashrc`"), "{hidden}");
+    let elsewhere = message("rm -rf /opt/app/cache");
+    assert!(
+        elsewhere.contains("outside the working directory `/home/ada`"),
+        "{elsewhere}"
+    );
+    assert!(!elsewhere.contains("terminal settings"), "{elsewhere}");
+}
+
+/// macOS keeps settings in `~/Library`, and Windows in `AppData`, so they
+/// count as hidden in the home directory.
+#[test]
+fn library_and_appdata_count_as_hidden_in_the_home_directory() {
+    let mac = host(
+        PathStyle {
+            windows: false,
+            ignore_case: true,
+        },
+        "/Users/ada",
+        "/Users/ada",
+        &["/private/tmp"],
+        &[("HOME", "/Users/ada")],
+    );
+    expect(
+        &mac,
+        ShellDialect::Posix,
+        &[
+            (Outside, "rm -rf ~/Library/Caches/app/x"),
+            (Allowed, "rm -rf ~/Desktop/app/target"),
+        ],
+    );
+    let windows = host(
+        PathStyle {
+            windows: true,
+            ignore_case: true,
+        },
+        r"C:\Users\ada",
+        r"C:\Users\ada",
+        &[r"C:\Users\ada\AppData\Local\Temp"],
+        &[("USERPROFILE", r"C:\Users\ada")],
+    );
+    expect(
+        &windows,
+        ShellDialect::PowerShell,
+        &[
+            (
+                Outside,
+                r"Remove-Item -Recurse C:\Users\ada\AppData\Roaming\app\x",
+            ),
+            (
+                Allowed,
+                r"Remove-Item -Recurse C:\Users\ada\AppData\Local\Temp\x",
+            ),
+            (Allowed, r"Remove-Item -Recurse Desktop\app\target"),
+            (Outside, r"Remove-Item -Recurse Desktop\app"),
+            (Outside, r"Set-Content -Path .gitconfig -Value x"),
+        ],
+    );
+}
+
+/// A drive or mounted volume as the working directory is general too.
+/// Another user's home, below a drive's root, stays out of reach.
+#[test]
+fn drive_roots_as_working_directories() {
+    expect(
+        &host(
+            linux_style(),
+            "/mnt/data",
+            "/home/ada",
+            &["/tmp"],
+            &[("HOME", "/home/ada")],
+        ),
+        ShellDialect::Posix,
+        &[
+            (Allowed, "rm -rf work/app/target"),
+            (Outside, "rm -rf work/app"),
+            (Outside, "rm -rf .Trash-1000/files/x"),
+            (Protected, "rm -rf /mnt/data"),
+        ],
+    );
+    expect(
+        &host(
+            PathStyle {
+                windows: true,
+                ignore_case: true,
+            },
+            r"C:\",
+            r"C:\Users\ada",
+            &[r"C:\Users\ada\AppData\Local\Temp"],
+            &[("USERPROFILE", r"C:\Users\ada")],
+        ),
+        ShellDialect::PowerShell,
+        &[
+            (Allowed, r"Remove-Item -Recurse C:\Work\app\target"),
+            (Outside, r"Remove-Item -Recurse C:\Work\app"),
+            (Protected, r"Remove-Item -Recurse C:\Windows\Temp\x"),
+            (
+                Outside,
+                r"Remove-Item -Recurse C:\Users\bob\Desktop\app\target",
+            ),
+            (Outside, r"Remove-Item -Recurse C:\Users\ada\.ssh\x"),
+            (
+                Allowed,
+                r"Remove-Item -Recurse C:\Users\ada\Desktop\app\target",
+            ),
+        ],
+    );
+    // The filesystem root holds the system, and grants nothing.
+    let root = host(
+        linux_style(),
+        "/",
+        "/home/ada",
+        &["/tmp"],
+        &[("HOME", "/home/ada")],
+    );
+    expect(
+        &root,
+        ShellDialect::Posix,
+        &[
+            (Outside, "rm -rf /home/ada/Desktop/app/target"),
+            (Allowed, "rm -rf /tmp/x"),
+        ],
+    );
+    let message = CommandGuard::default()
+        .check_on(&root, ShellDialect::Posix, "rm -rf /srv/www/site/old")
+        .unwrap_err()
+        .message;
+    assert!(message.contains("`/` is the filesystem root"), "{message}");
+}
+
+/// A standard folder, such as Desktop, holds projects directly, so started
+/// there, commands may change what's inside a project but not delete or
+/// move the project.
+#[test]
+fn a_standard_folder_as_the_working_directory() {
+    let mut desktop = host(
+        linux_style(),
+        "/home/ada/Desktop",
+        "/home/ada",
+        &["/tmp"],
+        &[("HOME", "/home/ada")],
+    );
+    expect(
+        &desktop,
+        ShellDialect::Posix,
+        &[(Allowed, "rm -rf app"), (Allowed, "rm -rf app/target")],
+    );
+    desktop = desktop.with_general(
+        ["/home/ada/Desktop", "/home/ada/Documents"]
+            .iter()
+            .map(|folder| AbsPath::parse(linux_style(), folder, None).unwrap())
+            .collect(),
+    );
+    expect(
+        &desktop,
+        ShellDialect::Posix,
+        &[
+            (Allowed, "rm -rf app/target"),
+            (Allowed, "echo x > app/src/main.rs"),
+            (Allowed, "echo x > notes.txt"),
+            (Outside, "rm -rf app"),
+            (Outside, "rm -rf ."),
+            (Outside, "rm notes.txt"),
+            (Outside, "echo x > .hidden"),
+            (Outside, "rm -rf ../Documents/app/target"),
+        ],
+    );
 }
 
 /// `mktemp` with a template makes the path the template names.
