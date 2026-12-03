@@ -1738,3 +1738,20 @@ async fn a_nested_ask_dropped_before_the_host_took_it_closes_its_questions() {
         AgentEvent::QuestionsClosed { ids, .. } if ids == &["q1".to_string()]
     )));
 }
+
+/// The tools a call may reach from inside it are the task's, less the
+/// calling tool and those that end a turn or a task.
+#[test]
+fn the_tools_a_call_may_reach_are_listed_by_name() {
+    let log = Arc::new(Log::default());
+    let mut registry = registry(&log, &[("b", returns("b")), ("a", returns("a"))]);
+    registry.register(Arc::new(crate::tool::builtins::CompleteTaskTool));
+    let (events, _received) = mpsc::channel(10);
+    let calls = nested_calls(registry, events);
+    let names = calls.tool_names();
+    assert!(names.is_sorted(), "{names:?}");
+    assert!(names.contains(&"a".to_string()) && names.contains(&"b".to_string()));
+    for refused in ["caller", "complete_task"] {
+        assert!(!names.contains(&refused.to_string()), "{names:?}");
+    }
+}

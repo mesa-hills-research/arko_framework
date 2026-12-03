@@ -388,6 +388,20 @@ impl NestedCalls {
         self.refusal(tool_name).is_none()
     }
 
+    /// The tools these calls may reach ([`may_call`](Self::may_call)), by
+    /// name, in order.
+    pub fn tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .gate
+            .registry
+            .list_tool_names()
+            .into_iter()
+            .filter(|name| self.may_call(name))
+            .collect();
+        names.sort();
+        names
+    }
+
     /// Calls `tool_name` with `params`, after the calls made before it end.
     pub async fn call(&self, tool_name: &str, params: HashMap<String, Value>) -> NestedOutcome {
         let _turn = self.order.lock().await;
