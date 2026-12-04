@@ -558,9 +558,7 @@ async fn automatic_recovery_fails_clearly_on_an_error_retrying_cant_fix() {
     };
     // The failure is the agent's own error, which says it wasn't retried.
     assert!(
-        reason.ends_with(
-            "It wasn't retried, since only a change to the request, a credential or the settings can fix it."
-        ),
+        reason.ends_with("It wasn't retried, since a retry would fail the same way."),
         "{reason}"
     );
     assert_eq!(server.requests(), 1);

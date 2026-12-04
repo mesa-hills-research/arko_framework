@@ -109,7 +109,7 @@ fn with_fallback(message: String, fallback: bool) -> String {
 
 /// What a failed request's error says when it isn't retried, after the
 /// error itself.
-pub(crate) const NOT_RETRIED: &str = "It wasn't retried, since only a change to the request, a credential or the settings can fix it.";
+pub(crate) const NOT_RETRIED: &str = "It wasn't retried, since a retry would fail the same way.";
 
 /// Why recovery stops at this attempt, with the pause's cause, either an error
 /// that retrying can't fix, or the attempts used up (not for a wait that
