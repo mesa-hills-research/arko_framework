@@ -21,7 +21,7 @@ use super::{
 use crate::context::SharedContext;
 use crate::error::WorkflowError;
 use crate::persistence::PersistenceManager;
-use crate::policy::{AgentPause, AgentResume};
+use crate::policy::AgentResume;
 use crate::workflow::engine::{
     Recovery, StartOptions, drive_to_result, is_superseded, recorded_result, reopened_message,
 };
@@ -1346,30 +1346,38 @@ impl Board {
                         },
                     )
                 } else {
-                    let error = match &outcome {
+                    let pause = result.as_ref().and_then(paused_error);
+                    let paused = pause.is_some();
+                    let error = pause.unwrap_or_else(|| match &outcome {
                         Ok(result) => result
                             .error
                             .clone()
                             .unwrap_or_else(|| format!("its run ended {:?}", result.status)),
                         Err(error) => error.to_string(),
-                    };
-                    let resumable = result.as_ref().is_some_and(resumable);
-                    let next = if resumable {
-                        "\n\nmessage_agent continues it from where it was."
+                    });
+                    let workers = self.stopped_workers_news(&record, stops_workers);
+                    let (heading, body) =
+                        error_news(&record, &error, workers.as_deref(), result.as_ref());
+                    if paused {
+                        (
+                            SubagentState::Stopped,
+                            MailKind::Stopped,
+                            heading,
+                            body,
+                            SubagentEventKind::Stopped {
+                                reason: error,
+                                by_caller: false,
+                            },
+                        )
                     } else {
-                        "\n\nIts run can't go on: start a new one if the work is still needed."
-                    };
-                    let workers = self
-                        .stopped_workers_news(&record, stops_workers)
-                        .map(|news| format!("\n\n{news}"))
-                        .unwrap_or_default();
-                    (
-                        SubagentState::Failed,
-                        MailKind::Failed,
-                        format!("{handle} (agent `{agent}`) stopped with an error:"),
-                        format!("{error}{workers}{next}"),
-                        SubagentEventKind::Failed { error },
-                    )
+                        (
+                            SubagentState::Failed,
+                            MailKind::Failed,
+                            heading,
+                            body,
+                            SubagentEventKind::Failed { error },
+                        )
+                    }
                 }
             }
         };
@@ -3157,15 +3165,7 @@ async fn run(
                     };
                     engine.recover_nested(&previous, ctx, recovery).await
                 }
-                AgentRunStatus::Paused
-                    if matches!(
-                        previous
-                            .task()
-                            .ok()
-                            .and_then(|task| AgentPause::of(&task.current_state)),
-                        Some(AgentPause::ErrorRecovery { .. })
-                    ) =>
-                {
+                AgentRunStatus::Paused if paused_error(&previous).is_some() => {
                     let note = if message.trim().is_empty() {
                         "Continue your task.".to_string()
                     } else {
@@ -3190,6 +3190,45 @@ async fn run(
     }
 }
 
+fn paused_error(result: &AgentResult) -> Option<String> {
+    if result.status != AgentRunStatus::Paused {
+        return None;
+    }
+    match &result.task().ok()?.current_state {
+        arko_agents::TaskState::AwaitingErrorRecoveryApproval { error_message, .. } => {
+            Some(error_message.clone())
+        }
+        _ => None,
+    }
+}
+
+fn error_news(
+    record: &SubagentRecord,
+    error: &str,
+    workers: Option<&str>,
+    result: Option<&AgentResult>,
+) -> (String, String) {
+    let SubagentRecord { handle, agent, .. } = record;
+    let refused = result.and_then(AgentResult::failure_cause)
+        == Some(&arko_agents::ErrorRecoveryCause::Refusal);
+    let heading = if refused {
+        format!("{handle} (agent `{agent}`)'s model refused the task.")
+    } else {
+        format!("{handle} (agent `{agent}`) stopped with an error:")
+    };
+    let next = if refused {
+        "This run can't continue."
+    } else if result.is_some_and(resumable) {
+        "message_agent continues it where it stopped."
+    } else {
+        "Its run can't go on: start a new one if the work is still needed."
+    };
+    let workers = workers
+        .map(|news| format!("\n\n{news}"))
+        .unwrap_or_default();
+    (heading, format!("{error}{workers}\n\n{next}"))
+}
+
 /// Whether a run that ended as `result` can go on with a message.
 fn resumable(result: &AgentResult) -> bool {
     match result.status {
@@ -3203,13 +3242,7 @@ fn resumable(result: &AgentResult) -> bool {
                     .as_ref()
                     .is_some_and(StopRecord::is_retired)
         }
-        AgentRunStatus::Paused => matches!(
-            result
-                .task()
-                .ok()
-                .and_then(|task| AgentPause::of(&task.current_state)),
-            Some(AgentPause::ErrorRecovery { .. })
-        ),
+        AgentRunStatus::Paused => paused_error(result).is_some(),
         AgentRunStatus::Failed => false,
     }
 }
@@ -3278,8 +3311,22 @@ fn settle_restored(
                 record.error = result.stopped_by.as_ref().map(|stop| stop.reason.clone());
             }
             Some((AgentRunStatus::Failed, result)) => {
-                move_to(record, SubagentState::Failed);
-                record.error = result.error.clone();
+                let error = result
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "its run failed".to_string());
+                let (heading, body) = error_news(record, &error, None, Some(result));
+                settle_record(record, SubagentState::Failed, None, Some(error));
+                news.push((record.clone(), MailKind::Failed, heading, body));
+            }
+            Some((AgentRunStatus::Paused, result)) => {
+                if let Some(error) = paused_error(result) {
+                    let (heading, body) = error_news(record, &error, None, Some(result));
+                    settle_record(record, SubagentState::Stopped, None, Some(error));
+                    news.push((record.clone(), MailKind::Stopped, heading, body));
+                } else {
+                    move_to(record, SubagentState::Interrupted);
+                }
             }
             _ => {
                 move_to(record, SubagentState::Interrupted);
@@ -3292,12 +3339,21 @@ fn settle_restored(
             .mail
             .iter()
             .any(|item| item.from == MailSender::Run(record.run_id) && item.kind == kind);
-        if delivered {
-            continue;
-        }
         let result = results
             .iter()
             .find(|result| result.agent_run_id == record.run_id);
+        // A run's board state and end report are posted together. If it was
+        // still running here, an earlier error report was for a different attempt.
+        if delivered
+            && !result.is_some_and(|result| {
+                matches!(
+                    result.status,
+                    AgentRunStatus::Paused | AgentRunStatus::Failed
+                )
+            })
+        {
+            continue;
+        }
         let body = with_note(body, report_note(config, &record, result));
         state.last_mail += 1;
         state.mail.push(MailItem {

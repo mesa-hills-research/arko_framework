@@ -340,7 +340,7 @@ async fn a_failed_run_s_news_names_the_subagents_that_stopped_with_it() {
     let told = result_of(&lead[2], "lead", 1);
     assert!(
         told.contains("r1 (agent `worker`) stopped with an error:")
-            && told.contains("\n\nIts worker r2 stopped with it.\n\nIts run can't go on"),
+            && told.contains("\n\nIts worker r2 stopped with it.\n\nmessage_agent continues it"),
         "{told}"
     );
 }

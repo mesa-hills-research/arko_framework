@@ -144,8 +144,8 @@ pub enum ErrorRecoveryPolicy {
     ///   for another reason (a dropped connection, a server error) pauses
     ///   with that failure's cause and is recovered from as such.
     /// - Errors retrying can't fix (a request, credential or configuration
-    ///   error) and responses the runtime can't use. The run fails with a
-    ///   clear reason.
+    ///   error) and responses the runtime can't use pause for the caller.
+    ///   A message from a background worker's lead continues its run.
     /// - A pause by an opt-in monitor (the plan-usage threshold's `Pause`
     ///   action, the cache monitor's `pause_below`) stops for the
     ///   application as configured. The agent pauses and the run call
@@ -330,6 +330,8 @@ pub(crate) enum RecoveryAction {
     Fail(String),
     /// Pause the agent for the run's caller.
     ReturnToCaller,
+    /// Keep the run paused until the caller or the worker's lead continues it.
+    AwaitFix,
 }
 
 /// The waits of automatic recovery. Tests shorten them.
@@ -392,8 +394,7 @@ impl ErrorRecoveryPolicy {
         now_unix_ms: u64,
     ) -> RecoveryAction {
         let limit = match self {
-            Self::ReturnToCaller => return RecoveryAction::ReturnToCaller,
-            Self::Automatic => None,
+            Self::ReturnToCaller | Self::Automatic => None,
             Self::Limited { max } => Some(*max),
         };
         // After the first pause of a series the growing wait applies too, so
@@ -407,6 +408,10 @@ impl ErrorRecoveryPolicy {
             }
         };
         let wait = match cause {
+            ErrorRecoveryCause::NonRetryable | ErrorRecoveryCause::UnusableResponses => {
+                return RecoveryAction::AwaitFix;
+            }
+            _ if *self == Self::ReturnToCaller => return RecoveryAction::ReturnToCaller,
             ErrorRecoveryCause::RetriesExhausted {
                 retry_after_ms: Some(delay),
             } => Duration::from_millis(*delay).max(waits.backoff(repeat)),
@@ -425,14 +430,8 @@ impl ErrorRecoveryPolicy {
                 resets_at_unix_ms: None,
             } => return RecoveryAction::ReturnToCaller,
             ErrorRecoveryCause::ToolError => Duration::ZERO,
-            // The pause's error already says what failed and that it wasn't
-            // retried, so the failure keeps it as it is. A refused input isn't
-            // sent again (ReturnToCaller lets the caller change it and go on).
-            ErrorRecoveryCause::NonRetryable
-            | ErrorRecoveryCause::Refusal
-            | ErrorRecoveryCause::UnusableResponses => {
-                return RecoveryAction::Fail(error.to_string());
-            }
+            // ReturnToCaller lets the caller change the input and go on.
+            ErrorRecoveryCause::Refusal => return RecoveryAction::Fail(error.to_string()),
             // A monitor's pause stops for the application, as configured, and so
             // does a pause the execution middleware asked for (a completion
             // a verifier could not review), and a cause not recorded. A
@@ -582,16 +581,21 @@ mod tests {
             action(&automatic, ErrorRecoveryCause::ToolError, 0),
             RecoveryAction::ContinueAfter(Duration::ZERO)
         );
-        for cause in [
-            ErrorRecoveryCause::NonRetryable,
-            ErrorRecoveryCause::Refusal,
-            ErrorRecoveryCause::UnusableResponses,
+        assert_eq!(
+            action(&automatic, ErrorRecoveryCause::Refusal, 0),
+            RecoveryAction::Fail("boom".into())
+        );
+        for policy in [
+            automatic.clone(),
+            ErrorRecoveryPolicy::Limited { max: 0 },
+            ErrorRecoveryPolicy::ReturnToCaller,
         ] {
-            assert_eq!(
-                action(&automatic, cause.clone(), 0),
-                RecoveryAction::Fail("boom".into()),
-                "{cause:?}"
-            );
+            for cause in [
+                ErrorRecoveryCause::NonRetryable,
+                ErrorRecoveryCause::UnusableResponses,
+            ] {
+                assert_eq!(action(&policy, cause, 0), RecoveryAction::AwaitFix);
+            }
         }
         for cause in [
             ErrorRecoveryCause::Monitor,
@@ -629,7 +633,6 @@ mod tests {
 
         for cause in [
             exhausted(None),
-            ErrorRecoveryCause::NonRetryable,
             ErrorRecoveryCause::ToolError,
             ErrorRecoveryCause::Refusal,
         ] {

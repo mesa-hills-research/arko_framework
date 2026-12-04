@@ -639,31 +639,20 @@ happens when an agent would otherwise stop for a person:
   an outage it waits (30 seconds, growing to 15 minutes while failures repeat) and
   sends the request again unchanged. At a plan usage limit it waits until the limit
   resets, and when the provider didn't say when, the agent pauses for the caller. After
-  tool errors it continues. It fails the run with a clear reason on
-  errors that retrying can't fix (authentication, invalid requests), on refusals that
-  stand after the agent's refusal fallback, and on responses the runtime can't use.
+  tool errors it continues. A content refusal that stands after the agent's refusal
+  fallback fails the run. Other errors that retrying can't fix pause with the error
+  and the conversation intact. These include a lost login, missing permissions, OpenAI's
+  `cyber_policy` error, bad settings, a request that is too large, and unusable responses.
   A `Middleware` pause, including an execution-middleware hook error, always returns
   to the caller under every policy. The model is never told that a user approved
   anything. `Limited { max }` caps the automatic recoveries per run call.
   `ReturnToCaller` pauses at every other error-recovery pause.
 
-A failed run says what kind of error failed it. `AgentResult::failure_kind()` is the
-model request's `arko_ai::ErrorKind`, when it was classified (`Authentication`,
-`Billing`, `ContextOverflow`, `InvalidRequest`, ...), and `AgentPause::ErrorRecovery`
-and the `PostAgentFailure` hook's `error_kind` metadata carry it too. Decide by it
-instead of matching error text, since a lost login fails every agent on that credential,
-while a request too large for the model fails only one run.
-
-```rust
-use arko_ai::ErrorKind;
-use arko_workflows::StopRequest;
-
-let result = workflow.agent_result(task_id).unwrap();
-if result.failure_kind() == Some(ErrorKind::Authentication) {
-    // Every run on this login would fail, so stop, save, and ask to sign in again.
-    workflow.stop(StopRequest::failure("the login expired"));
-}
-```
+`AgentPause::ErrorRecovery` gives the model request's `arko_ai::ErrorKind` when it
+was classified. Use it instead of matching error text. A lost login affects every
+agent on that credential, while a request that is too large affects one run.
+A failure at an error-recovery pause also keeps the kind in `AgentResult::failure_kind()`
+and the `PostAgentFailure` hook's `error_kind` metadata.
 
 A paused agent is recorded with `AgentRunStatus::Paused`, the call returns
 `WorkflowError::AgentPaused { agent, task_id, pause }`, and `OnAgentPaused` fires.
@@ -827,8 +816,11 @@ moves it to the background, after what it collected.
   next turn boundary, and ends a call that waits for it, such as a `terminal_control
   wait` (a `wait_for_agents` given `runs` waits on for the others' mail). A copy for a
   lead ends no wait. A message to a subagent that finished continues its run, with
-  its conversation, and a message from its lead restarts a stopped one. When the
-  recipient is a run the host drives and it is idle, `subscribe_subagents()` sends
+  its conversation. A message from its lead resumes a worker after an error that
+  needs a fix, in the same conversation. If the error still occurs, the worker pauses
+  again. A content refusal ends the run. A retired worker or one whose workspace was
+  removed can't be resumed. When the recipient is a run the host drives and it is idle,
+  `subscribe_subagents()` sends
   `NewsWaiting` so the host can start its next turn.
 - Starts over `max_running` wait in a queue (`unlimited()` lifts the cap).
   Subagents start no subagents of their own unless `max_depth` allows it. Two peers

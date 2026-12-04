@@ -135,7 +135,7 @@ fn chatgpt_oauth_backend_errors() {
             (
                 None,
                 r#"{"error":{"code":"cyber_policy","message":"This request was flagged for cyber policy."}}"#,
-                Refusal,
+                CyberPolicy,
             ),
         ],
     );

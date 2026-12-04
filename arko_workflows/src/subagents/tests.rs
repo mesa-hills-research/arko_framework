@@ -1014,6 +1014,258 @@ async fn start_worker(workflow: &Workflow, caller: Uuid, task: &str) -> Uuid {
 }
 
 #[tokio::test]
+async fn model_errors_a_lead_can_resume() {
+    use crate::policy::AgentPause;
+    use crate::test_support::{Reply, text_turn};
+    use arko_agents::{ErrorRecoveryCause, LLMErrorPolicy};
+    use arko_ai::ErrorKind;
+
+    let cases = [
+        (401, "invalid_api_key", ErrorKind::Authentication),
+        (403, "permission_denied", ErrorKind::Permission),
+        (404, "model_not_found", ErrorKind::NotFound),
+        (400, "context_length_exceeded", ErrorKind::ContextOverflow),
+        (413, "request_too_large", ErrorKind::RequestTooLarge),
+        (400, "cyber_policy", ErrorKind::CyberPolicy),
+        (200, "unusable", ErrorKind::Unknown),
+        (400, "content_policy_violation", ErrorKind::Refusal),
+    ];
+    for (status, code, kind) in cases {
+        let server = ResponsesServer::start_async(move |n, _| {
+            let reply = match (n, status) {
+                (0, 200) => Reply::Stream(text_turn("m1", "No tool call.")),
+                (0, _) => Reply::Status {
+                    status,
+                    retry_after: None,
+                    body: json!({"error": {"code": code, "message": "The request was rejected."}})
+                        .to_string(),
+                },
+                _ => Reply::Stream(complete_turn("m2", "Counted.")),
+            };
+            Box::pin(async move { Some(reply) })
+        })
+        .await;
+        let workspace = Workspace::new();
+        let mut worker = agent_config("Worker");
+        worker.llm_error_policy =
+            LLMErrorPolicy::RetryThenPauseAndAwaitApproval { max_attempts: 1 };
+        let workflow = builder_with(&server, &workspace, SubagentsConfig::default(), worker)
+            .build()
+            .unwrap();
+        let ctx = workflow.context();
+        let lead = Uuid::new_v4();
+        let id = start_worker(&workflow, lead, "Count the files.").await;
+        let expected = if kind == ErrorKind::Refusal {
+            SubagentState::Failed
+        } else {
+            SubagentState::Stopped
+        };
+        until(|| !workflow.subagents()[0].state.is_active()).await;
+        assert_eq!(workflow.subagents()[0].state, expected, "{code}");
+        let run = workflow.agent_result(id).unwrap();
+        let mail = ctx.subagents.pending(lead);
+        assert_eq!(server.bodies().len(), 1, "{code}");
+        if code == "content_policy_violation" {
+            assert_eq!(run.status, AgentRunStatus::Failed, "{code}");
+            assert_eq!(run.failure_cause(), Some(&ErrorRecoveryCause::Refusal));
+            assert!(mail[0].heading.contains("refused the task"), "{mail:?}");
+            assert!(ctx.subagents.message(ctx, lead, "r1", "Continue.").is_err());
+            continue;
+        }
+        let pause = AgentPause::of(&run.task().unwrap().current_state);
+        assert_eq!(
+            run.status,
+            AgentRunStatus::Paused,
+            "{code}: {:?}",
+            run.error
+        );
+        let Some(AgentPause::ErrorRecovery {
+            error,
+            cause,
+            error_kind,
+        }) = pause
+        else {
+            panic!("{code}: {pause:?}");
+        };
+        assert_eq!(
+            cause,
+            if status == 200 {
+                ErrorRecoveryCause::UnusableResponses
+            } else {
+                ErrorRecoveryCause::NonRetryable
+            },
+            "{code}"
+        );
+        assert_eq!(
+            error_kind,
+            (kind != ErrorKind::Unknown).then_some(kind),
+            "{code}"
+        );
+        assert!(mail[0].body.contains(&error), "{mail:?}");
+        assert!(
+            mail[0].body.contains("message_agent continues it"),
+            "{mail:?}"
+        );
+        ctx.subagents.message(ctx, lead, "r1", "Continue.").unwrap();
+        until(|| workflow.subagents()[0].state == SubagentState::Finished).await;
+        assert_eq!(workflow.agent_result(id).unwrap().summary, "Counted.");
+        let bodies = server.bodies();
+        assert_eq!(bodies.len(), 2, "{code}");
+        assert!(
+            bodies[1].contains("Count the files.") && bodies[1].contains("Continue."),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_worker_paused_at_a_saved_error_waits_for_a_message_after_reopen() {
+    let (server, workspace, path, lead, id) = saved_worker_error(
+        401,
+        "invalid_api_key",
+        "Credential expired.",
+        AgentRunStatus::Paused,
+    )
+    .await;
+    let reopened = builder(&server, &workspace, SubagentsConfig::default())
+        .persistence(PersistenceConfig::new(workspace.0.join(".run")))
+        .resume_from(path)
+        .build()
+        .unwrap();
+    assert!(reopened.resume_subagents().is_empty());
+    assert_eq!(bodies_of(&server, "r1").len(), 1);
+    let news = reopened.pending_news(lead);
+    assert!(
+        news.iter()
+            .any(|item| item.body.contains("Credential expired.")
+                && item.body.contains("message_agent continues it")),
+        "{news:?}"
+    );
+    reopened
+        .context()
+        .subagents
+        .message(reopened.context(), lead, "r1", "Continue counting.")
+        .unwrap();
+    until(|| reopened.subagents()[0].state == SubagentState::Finished).await;
+    assert_eq!(reopened.agent_result(id).unwrap().summary, "Counted.");
+    assert_eq!(bodies_of(&server, "r1").len(), 2);
+}
+
+#[tokio::test]
+async fn a_saved_content_refusal_is_reported_to_the_lead_after_reopen() {
+    let (server, workspace, path, lead, _) = saved_worker_error(
+        400,
+        "content_policy_violation",
+        "This content was refused.",
+        AgentRunStatus::Failed,
+    )
+    .await;
+    let reopened = builder(&server, &workspace, SubagentsConfig::default())
+        .persistence(PersistenceConfig::new(workspace.0.join(".run")))
+        .resume_from(path)
+        .build()
+        .unwrap();
+    assert!(reopened.resume_subagents().is_empty());
+    let news = reopened.pending_news(lead);
+    assert!(
+        news.iter()
+            .any(|item| item.heading.contains("refused the task")
+                && item.body.contains("This content was refused.")),
+        "{news:?}"
+    );
+    assert!(
+        reopened
+            .context()
+            .subagents
+            .message(reopened.context(), lead, "r1", "Continue counting.")
+            .is_err()
+    );
+    assert_eq!(bodies_of(&server, "r1").len(), 1);
+}
+
+/// A checkpoint with the task saved but the board still running the worker.
+async fn saved_worker_error(
+    status: u16,
+    code: &'static str,
+    message: &'static str,
+    outcome: AgentRunStatus,
+) -> (ResponsesServer, Workspace, std::path::PathBuf, Uuid, Uuid) {
+    use crate::persistence::state::WorkflowState;
+    use crate::test_support::Reply;
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let finish_worker = finish.clone();
+    let server = ResponsesServer::start_async(move |_, body| {
+        let finish = finish_worker.clone();
+        Box::pin(async move {
+            let reply = match (role(&body).as_str(), turn(&body)) {
+                ("lead", 0) => Reply::Stream(tool_call_turn(
+                    "start",
+                    "start_agent",
+                    json!({"agent": "worker", "task": "Count the files."}),
+                )),
+                ("lead", _) => Reply::Stream(complete_turn("lead_done", "Delegated.")),
+                _ if body.contains("Continue counting.") => {
+                    Reply::Stream(complete_turn("worker_done", "Counted."))
+                }
+                _ => {
+                    finish.notified().await;
+                    Reply::Status {
+                        status,
+                        retry_after: None,
+                        body: json!({"error": {"code": code, "message": message}}).to_string(),
+                    }
+                }
+            };
+            Some(reply)
+        })
+    })
+    .await;
+    let workspace = Workspace::new();
+    let dir = workspace.0.join(".run");
+    let build = || {
+        builder(&server, &workspace, SubagentsConfig::default())
+            .persistence(PersistenceConfig::new(&dir))
+    };
+    let workflow = build().build().unwrap();
+    let lead = within(workflow.run_agent("lead", "Delegate."))
+        .await
+        .unwrap();
+    finish.notify_one();
+    until(|| {
+        workflow
+            .subagents()
+            .first()
+            .is_some_and(|worker| !worker.state.is_active())
+    })
+    .await;
+    let id = workflow.subagents()[0].run_id;
+    // The task's pause is saved before the board posts the worker's news.
+    let path = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("checkpoint-"))
+        })
+        .find(|path| {
+            let state: WorkflowState =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            state.subagents.is_some_and(|board| {
+                board
+                    .runs
+                    .iter()
+                    .any(|run| run.run_id == id && run.state == SubagentState::Running)
+            }) && state
+                .agent_runs
+                .iter()
+                .any(|run| run.agent_run_id == id && run.status == outcome)
+        })
+        .expect("checkpoint with the task saved before the board settled");
+    (server, workspace, path, lead.agent_run_id, id)
+}
+
+#[tokio::test]
 async fn a_host_stop_of_a_queued_subagent_saves_news_and_allows_restart() {
     let server = serve(vec![("r1", vec![("gate", json!({}))])]).await;
     let workspace = Workspace::new();
