@@ -267,7 +267,7 @@ pub(crate) mod tests {
                     StopReason::Refusal,
                     Some(Refusal::new(RefusalSource::Model)),
                 ),
-                "refused by model",
+                "refused by the model",
                 false,
             ),
             // Even with a clean stop reason, a refusal is never a summary.
@@ -277,7 +277,7 @@ pub(crate) mod tests {
                     StopReason::EndTurn,
                     Some(Refusal::new(RefusalSource::Model)),
                 ),
-                "refused by model",
+                "refused by the model",
                 false,
             ),
             (
@@ -286,7 +286,7 @@ pub(crate) mod tests {
                     StopReason::Refusal,
                     Some(Refusal::new(RefusalSource::SafetyClassifier)),
                 ),
-                "refused by safety classifier",
+                "refused by a safety classifier",
                 false,
             ),
             (
@@ -295,7 +295,7 @@ pub(crate) mod tests {
                     StopReason::Refusal,
                     Some(Refusal::new(RefusalSource::ContentFilter)),
                 ),
-                "refused by content filter",
+                "refused by a content filter",
                 false,
             ),
         ];
@@ -330,12 +330,12 @@ pub(crate) mod tests {
         let legacy: DistillationRecord = serde_json::from_value(json).unwrap();
         assert!(legacy.rejection.is_none());
         let rejected = DistillationRecord {
-            rejection: Some("refused by model".into()),
+            rejection: Some("refused by the model".into()),
             ..record
         };
         let restored: DistillationRecord =
             serde_json::from_value(serde_json::to_value(&rejected).unwrap()).unwrap();
-        assert_eq!(restored.rejection.as_deref(), Some("refused by model"));
+        assert_eq!(restored.rejection.as_deref(), Some("refused by the model"));
     }
 
     /// A local HTTP server answering every request with the same JSON body
@@ -548,7 +548,7 @@ pub(crate) mod tests {
             // is still counted.
             (
                 anthropic_reply("The failing test", "refusal"),
-                "refused by safety classifier",
+                "refused by a safety classifier",
                 "The failing test".len(),
             ),
         ] {
@@ -626,7 +626,7 @@ pub(crate) mod tests {
         assert_eq!(records[0].output_chars, "Here is a summ".len());
         assert_eq!(
             records[0].rejection.as_deref(),
-            Some("refused by model: I can't help with that.")
+            Some("refused by the model: I can't help with that.")
         );
     }
 

@@ -596,7 +596,7 @@ pub enum Error {
     InvalidDimension(String),
 
     /// The model or a filter around it declined the request.
-    #[error("Model refused the request: {0}")]
+    #[error("The request was {0}")]
     Refusal(Box<Refusal>),
 
     /// The response stream ended before the provider reported completion.
@@ -612,6 +612,14 @@ pub enum Error {
         stop_reason: StopReason,
         found: Vec<String>,
     },
+
+    /// Daybreak is on and the ChatGPT login's model catalog lists no
+    /// Daybreak program for `model`, so the request wasn't sent
+    /// ([`Daybreak`](crate::providers::openai::Daybreak)).
+    #[error(
+        "Daybreak isn't available for {model} on this ChatGPT login, so the request wasn't sent. Turn Daybreak off, or choose a model that offers it."
+    )]
+    DaybreakUnavailable { model: String },
 
     /// The model produced tool arguments that are not valid JSON.
     #[error("Tool `{name}` received arguments that are not valid JSON: {raw}")]
@@ -766,7 +774,9 @@ impl Error {
             Self::AuthenticationFailed(_)
             | Self::MissingApiKey(_)
             | Self::MissingHuggingFaceToken(_) => ErrorKind::Authentication,
-            Self::InvalidRequest(_) | Self::InvalidDimension(_) => ErrorKind::InvalidRequest,
+            Self::InvalidRequest(_)
+            | Self::InvalidDimension(_)
+            | Self::DaybreakUnavailable { .. } => ErrorKind::InvalidRequest,
             Self::ProviderNotSupported(_)
             | Self::ModelNotSupported(_)
             | Self::UnsupportedFeature(_) => ErrorKind::Unsupported,

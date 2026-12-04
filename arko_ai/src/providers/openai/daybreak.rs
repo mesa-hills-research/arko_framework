@@ -325,9 +325,9 @@ impl OpenAIClient {
                 }
                 Ok(None)
             }
-            DaybreakChoice::Unavailable => Err(Error::InvalidRequest(format!(
-                "Daybreak isn't available for {model} on this ChatGPT login."
-            ))),
+            DaybreakChoice::Unavailable => Err(Error::DaybreakUnavailable {
+                model: model.to_string(),
+            }),
         }
     }
 

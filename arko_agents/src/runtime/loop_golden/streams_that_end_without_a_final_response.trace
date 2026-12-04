@@ -57,9 +57,9 @@ E {"ModelRequestStarted":{"bytes_per_token":3.0,"model":"gpt-5.6-luna","sent_at"
 E {"AssistantResponseChunk":"I can't do"}
 E {"RefusalReceived":{"explanation":"I can't help with that.","source":"model"}}
 E {"RefusedInput":{"messages":[{"message_index":0,"runtime":false}]}}
-E {"TaskStateChanged":{"AwaitingErrorRecoveryApproval":{"cause":"refusal","error_kind":"refusal","error_message":"Model refused the request: refused by model: I can't help with that. It wasn't retried, since a retry would fail the same way."}}}
-E {"ErrorEncountered":{"error_kind":"refusal","error_message":"Model refused the request: refused by model: I can't help with that. It wasn't retried, since a retry would fail the same way.","requires_approval_to_retry":true,"tool_call_id":null}}
-S durable=0 msgs=2 native_results=0 native_calls=0 text_results=0 running=0 injections=0 handovers=0 state={"AwaitingErrorRecoveryApproval":{"cause":"refusal","error_kind":"refusal","error_message":"Model refused the request: refused by model: I can't help with that. It wasn't retried, since a retry would fail the same way."}} task=4fcbaab4322676fa
+E {"TaskStateChanged":{"AwaitingErrorRecoveryApproval":{"cause":"refusal","error_kind":"refusal","error_message":"The request was refused by the model: I can't help with that. It wasn't retried, since a retry would fail the same way."}}}
+E {"ErrorEncountered":{"error_kind":"refusal","error_message":"The request was refused by the model: I can't help with that. It wasn't retried, since a retry would fail the same way.","requires_approval_to_retry":true,"tool_call_id":null}}
+S durable=0 msgs=2 native_results=0 native_calls=0 text_results=0 running=0 injections=0 handovers=0 state={"AwaitingErrorRecoveryApproval":{"cause":"refusal","error_kind":"refusal","error_message":"The request was refused by the model: I can't help with that. It wasn't retried, since a retry would fail the same way."}} task=edd8fd26e6646557
 E {"TaskStateChanged":"InProgress"}
 R msgs=3 model=gpt-5.6-luna request=220686a8593a50f4
 E {"ModelRequestStarted":{"bytes_per_token":3.0,"model":"gpt-5.6-luna","sent_at":"<time>","sizes":{"assistant_text":10,"image_tokens":0,"images":0,"system_prompt":436,"tool_calls":0,"tool_definitions":605,"tool_results":0,"user_text":69}}}

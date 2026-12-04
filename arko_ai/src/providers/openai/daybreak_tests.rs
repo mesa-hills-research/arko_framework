@@ -295,10 +295,13 @@ async fn a_model_without_daybreak_is_refused_before_sending() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    assert!(
+        matches!(error, Error::DaybreakUnavailable { .. }),
+        "{error:?}"
+    );
     assert_eq!(
         error.to_string(),
-        "Invalid request: Daybreak isn't available for gpt-6-astra on this ChatGPT login."
+        "Daybreak isn't available for gpt-6-astra on this ChatGPT login, so the request wasn't sent. Turn Daybreak off, or choose a model that offers it."
     );
     assert!(!error.is_retryable());
     assert!(server.responses().is_empty());
