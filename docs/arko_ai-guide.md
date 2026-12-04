@@ -79,14 +79,29 @@ OpenRouter models aren't in the registry. `Model::openrouter(slug)` accepts any 
 and the OpenRouter catalog supplies limits and prices on request. See
 [Models and the catalog](#models-and-the-catalog).
 
-`Model::max_input_tokens` is the provider's published input limit. The ChatGPT OAuth
-backend accepts less, so `LLMClient::max_input_tokens(&model)` returns the limit for the
-client's auth path, capping OpenAI models over ChatGPT OAuth at
-`chatgpt_oauth_max_input_tokens(id)`, the `context_window` of the model's Codex catalog
-entry. That is `CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS` (500,000) for GPT-6.2 Sol, GPT-6.1
-Sol and GPT-6.1 Terra, and `CHATGPT_OAUTH_MAX_INPUT_TOKENS` (272,000) for the others.
+`Model::max_input_tokens` is the provider's published input limit. Over ChatGPT OAuth,
+OpenAI models have the smaller context window of their Codex catalog entry, so
+`LLMClient::max_input_tokens(&model)` returns the limit for the client's auth path. By
+default that is `chatgpt_oauth_max_input_tokens(id)`, the entry's `context_window`, which
+is `CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS` (500,000) for GPT-6.2 Sol, GPT-6.1 Sol and
+GPT-6.1 Terra, and `CHATGPT_OAUTH_MAX_INPUT_TOKENS` (272,000) for the others.
 `effective_max_input_tokens(&model, chatgpt_oauth)` computes the same without a client.
 Both return `None` when the limit is unknown.
+
+The window is the client's, since requests don't carry one, and the overflow guard goes by
+it. As Codex's `model_context_window` does, a host can raise it up to the entry's
+`max_context_window` (872,000 for GPT-5.6 and GPT-6 models), which `chatgpt_oauth_window(id)`
+gives with the default. A model without an entry keeps 272,000.
+
+```rust
+let client = LLMClient::new().with_codex_auth_file(&CodexAuthFile::load_default()?)?;
+client.chatgpt_windows().set("gpt-6-astra", Some(872_000));
+assert_eq!(client.max_input_tokens(&Model::openai_gpt_6_astra()).await, Some(872_000));
+```
+
+Every clone of the client shares its `ChatGptWindows`, and `with_chatgpt_windows` gives
+several clients one set. A window set applies from the next request, to the overflow guard
+and to the window the responses report in `ModelCallUsage::max_input_tokens`.
 
 ## Generation settings and tool calls
 

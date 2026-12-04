@@ -99,9 +99,9 @@ expected.
 The overflow guard is the safety net (`AgentToolConfig::result_limits`, on by
 default in arko's own runtime with native tool calling). It changes nothing until a
 turn's results would certainly put the next request over the model's input limit
-(272,000 tokens on ChatGPT OAuth, counting what the turn added at 10 bytes per token,
-more than any text packs into one, so a request that may fit is sent and the provider
-decides). Then it shortens the largest results to a head-and-tail preview with
+(on ChatGPT OAuth the model's window there, counting what the turn added at 10 bytes
+per token, more than any text packs into one, so a request that may fit is sent and the
+provider decides). Then it shortens the largest results to a head-and-tail preview with
 a notice that names terminal commands for the rest (without a terminal, `read_file`'s
 line ranges when they are on, or else it asks for less), and if the provider still
 finds the request too long, it shortens the largest

@@ -1,3 +1,4 @@
+use crate::input_limit::ChatGptWindows;
 use crate::{
     config::GenerationConfig,
     conversation::Conversation,
@@ -6,6 +7,7 @@ use crate::{
     providers::{self, GenerationResponse, ProviderClient, StreamEvent},
     trace::RequestTrace,
 };
+use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::sync::Arc;
 
@@ -26,6 +28,9 @@ pub struct LLMClient {
     /// The provider clients set while the client is in use, shared by every
     /// clone (see [`set_anthropic_client`](Self::set_anthropic_client)).
     set_clients: Arc<std::sync::RwLock<SetClients>>,
+    /// Context windows raised on the ChatGPT login, shared by every clone
+    /// (see [`chatgpt_windows`](Self::chatgpt_windows)).
+    chatgpt_windows: ChatGptWindows,
 }
 
 /// Provider clients set with [`LLMClient::set_openai_client`] and the like.
@@ -52,6 +57,7 @@ impl LLMClient {
             openai_user_agent: None,
             stream_idle_timeout: None,
             set_clients: Arc::default(),
+            chatgpt_windows: ChatGptWindows::new(),
         }
     }
 
@@ -532,11 +538,48 @@ impl LLMClient {
     /// The most input tokens this client's requests to `model` may carry.
     /// See [`effective_max_input_tokens`](crate::input_limit::effective_max_input_tokens).
     /// For OpenAI models it depends on the client's OpenAI auth, API key or
-    /// ChatGPT OAuth.
+    /// ChatGPT OAuth, and on the ChatGPT login on the window set for the
+    /// model ([`chatgpt_windows`](Self::chatgpt_windows)).
     pub async fn max_input_tokens(&self, model: &Model) -> Option<usize> {
         let chatgpt_oauth =
             model.provider == Provider::OpenAI && self.is_openai_chatgpt_oauth().await;
-        crate::input_limit::effective_max_input_tokens(model, chatgpt_oauth)
+        self.chatgpt_windows
+            .effective_max_input_tokens(model, chatgpt_oauth)
+    }
+
+    /// The context windows raised on the ChatGPT login, by model ID, for this
+    /// client and every clone of it. A window set here applies from the next
+    /// request to [`max_input_tokens`](Self::max_input_tokens), which the
+    /// agent runtime's overflow guard reads, and to the context window the
+    /// responses report ([`ModelCallUsage::max_input_tokens`](crate::usage::ModelCallUsage::max_input_tokens)).
+    pub fn chatgpt_windows(&self) -> &ChatGptWindows {
+        &self.chatgpt_windows
+    }
+
+    /// Uses `windows` in place of this client's own
+    /// [`chatgpt_windows`](Self::chatgpt_windows), for a host that keeps one
+    /// set of windows for several clients.
+    pub fn with_chatgpt_windows(mut self, windows: ChatGptWindows) -> Self {
+        self.chatgpt_windows = windows;
+        self
+    }
+
+    /// Measures `response`, a reply of `model`, against the window raised
+    /// for the model in `windows`, in place of the default the provider
+    /// reports, when it came over the ChatGPT login. The response says which
+    /// way it went (the OpenAI client bills ChatGPT OAuth calls to the
+    /// subscription), so a client replaced while the call waited can't
+    /// mislead it.
+    fn apply_window(windows: &ChatGptWindows, model: &Model, response: &mut GenerationResponse) {
+        if model.provider != Provider::OpenAI
+            || response.usage.billing != crate::usage::BillingKind::Subscription
+            || windows.get(&model.id).is_none()
+        {
+            return;
+        }
+        if let Some(window) = windows.effective_max_input_tokens(model, true) {
+            response.model_call_usage.set_max_input_tokens(window);
+        }
     }
 
     /// Replaces the ChatGPT OAuth credentials only if the client still holds
@@ -879,13 +922,16 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<GenerationResponse, Error> {
-        if let Some(set) = self.set_client(&conversation.model.provider) {
+        let mut response = if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
-            return set.generate_text(conversation, &config).await;
-        }
-        let provider = self.get_provider(&conversation.model.provider)?;
-        self.note_untraced(&conversation.model.provider);
-        provider.generate_text(conversation, &config).await
+            set.generate_text(conversation, &config).await?
+        } else {
+            let provider = self.get_provider(&conversation.model.provider)?;
+            self.note_untraced(&conversation.model.provider);
+            provider.generate_text(conversation, &config).await?
+        };
+        Self::apply_window(&self.chatgpt_windows, &conversation.model, &mut response);
+        Ok(response)
     }
 
     /// Generate a streamed completion from the conversation.
@@ -898,13 +944,28 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
-        if let Some(set) = self.set_client(&conversation.model.provider) {
+        let stream = if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
-            return set.generate_stream(conversation, &config).await;
+            set.generate_stream(conversation, &config).await?
+        } else {
+            let provider = self.get_provider(&conversation.model.provider)?;
+            self.note_untraced(&conversation.model.provider);
+            provider.generate_stream(conversation, &config).await?
+        };
+        if conversation.model.provider != Provider::OpenAI {
+            return Ok(stream);
         }
-        let provider = self.get_provider(&conversation.model.provider)?;
-        self.note_untraced(&conversation.model.provider);
-        provider.generate_stream(conversation, &config).await
+        let windows = self.chatgpt_windows.clone();
+        let model = conversation.model.clone();
+        Ok(Box::pin(stream.map(move |event| {
+            event.map(|event| match event {
+                StreamEvent::End(mut response) => {
+                    Self::apply_window(&windows, &model, &mut response);
+                    StreamEvent::End(response)
+                }
+                event => event,
+            })
+        })))
     }
 }
 
