@@ -143,6 +143,12 @@ pub struct GenerationConfig {
     /// [`ModelPricing::service_tiers`]: crate::model::ModelPricing::service_tiers
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_service_tier: Option<OpenAIServiceTier>,
+    /// Daybreak on the ChatGPT login, which names a cyber access program on
+    /// OpenAI requests ([`Daybreak`](crate::providers::openai::Daybreak)).
+    /// A session's [`LLMClient::with_daybreak`](crate::LLMClient::with_daybreak)
+    /// sets it on every request. It isn't saved with the config.
+    #[serde(skip)]
+    pub openai_daybreak: Option<crate::providers::openai::Daybreak>,
     /// Anthropic prompt-cache lifetime for the automatic `cache_control` this
     /// client sends when caching is enabled. `None` sends no `ttl`, which is the
     /// provider's 5-minute default. 1-hour writes cost 2x base input (5-minute
@@ -364,6 +370,12 @@ impl GenerationConfig {
     /// Requests an OpenAI processing tier.
     pub fn with_openai_service_tier(mut self, tier: OpenAIServiceTier) -> Self {
         self.openai_service_tier = Some(tier);
+        self
+    }
+
+    /// Goes by `daybreak` on OpenAI requests over the ChatGPT login.
+    pub fn with_openai_daybreak(mut self, daybreak: crate::providers::openai::Daybreak) -> Self {
+        self.openai_daybreak = Some(daybreak);
         self
     }
 

@@ -82,6 +82,19 @@ fn recovery_message(
     with_fallback(message, fallback)
 }
 
+/// `first`, then the sentence `next`, with a period between them where
+/// `first` ends without one.
+fn then(first: &str, next: &str) -> String {
+    let first = first.trim_end();
+    if first.is_empty() {
+        next.to_string()
+    } else if first.ends_with(['.', '!', '?']) {
+        format!("{first} {next}")
+    } else {
+        format!("{first}. {next}")
+    }
+}
+
 /// `message` about a request, said of the refusal fallback's when it was
 /// that model's.
 fn with_fallback(message: String, fallback: bool) -> String {
@@ -94,9 +107,13 @@ fn with_fallback(message: String, fallback: bool) -> String {
     }
 }
 
+/// What a failed request's error says when it isn't retried, after the
+/// error itself.
+pub(crate) const NOT_RETRIED: &str = "It wasn't retried, since a retry would fail the same way.";
+
 /// Why recovery stops at this attempt, with the pause's cause, either an error
 /// that retrying can't fix, or the attempts used up (not for a wait that
-/// doesn't count them).
+/// doesn't count them). The words follow the error.
 fn recovery_stop(
     error: &ai::Error,
     indefinite: bool,
@@ -106,8 +123,7 @@ fn recovery_stop(
 ) -> Option<(String, ErrorRecoveryCause)> {
     if !error.is_retryable() {
         Some((
-            "Retrying won't fix this. The request, a credential or the configuration must change"
-                .to_string(),
+            NOT_RETRIED.to_string(),
             if matches!(error, ai::Error::Refusal(_)) {
                 ErrorRecoveryCause::Refusal
             } else {
@@ -116,7 +132,7 @@ fn recovery_stop(
         ))
     } else if !indefinite && attempt >= max_attempts {
         Some((
-            format!("Gave up after {attempt} attempts"),
+            format!("Gave up after {attempt} attempts."),
             if model_output {
                 ErrorRecoveryCause::UnusableResponses
             } else {
@@ -482,15 +498,16 @@ impl AgentLoop {
         let message = recovery_message(&wait, &error, &note, fallback);
         let stop = recovery_stop(&error, indefinite, attempt, max_attempts, model_output);
         if let Some((reason, cause)) = stop {
-            // What failed follows why recovery stops, without the attempt.
+            // What failed, without the attempt, then why recovery stops. A
+            // request that was never sent says so itself.
             let failure = note.clone().unwrap_or_else(|| error.to_string());
+            let failure = with_fallback(failure, fallback);
+            let message = match error {
+                ai::Error::DaybreakUnavailable { .. } => failure,
+                _ => then(&failure, &reason),
+            };
             return self
-                .finish_llm_recovery(
-                    format!("{reason}. {}", with_fallback(failure, fallback)),
-                    tool_call_id,
-                    cause,
-                    error_kind,
-                )
+                .finish_llm_recovery(message, tool_call_id, cause, error_kind)
                 .await;
         }
         let delay = retry_delay_for(&wait, &config, attempt, &error, model_output);

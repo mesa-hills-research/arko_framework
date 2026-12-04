@@ -291,7 +291,10 @@ async fn service_unavailable_statuses_are_capacity_signals() {
             "{error}"
         );
         assert_eq!(error.kind(), ErrorKind::Unknown, "{error}");
-        assert!(error.to_string().contains(&body), "{error}");
+        assert!(
+            matches!(&error, Error::ProviderError { message, .. } if message.contains(&body)),
+            "{error:?}"
+        );
     }
     let error = failure(with_header(reply(503, ""), "Retry-After", "3")).await;
     assert_eq!(error.retry_class(), RetryClass::Capacity, "{error}");

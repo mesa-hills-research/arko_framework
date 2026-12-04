@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Errors
+
+- The error a recovery stops on says what failed first, then whether it was retried: "It wasn't
+  retried, since a retry would fail the same way." or "Gave up after 10 attempts.". It read
+  "Retrying won't fix this. The request, a credential or the configuration must change." before
+  the error. A request that was never sent (`DaybreakUnavailable`) says so in its own words.
+- `ArkoAgentsError::LLM` and `ArkoAgentsError::TaskExecution` read as their message, without
+  "LLM Error:" or "Task Execution Error:" in front.
+
 ## 0.11.0 (2026-12-03)
 
 ### Calls made from inside a call

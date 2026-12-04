@@ -25,6 +25,9 @@ pub struct LLMClient {
     openai_originator: Option<String>,
     openai_user_agent: Option<String>,
     stream_idle_timeout: Option<std::time::Duration>,
+    /// Daybreak on the ChatGPT login, for every request, shared by every
+    /// clone (see [`daybreak`](Self::daybreak)).
+    daybreak: providers::openai::Daybreak,
     /// The provider clients set while the client is in use, shared by every
     /// clone (see [`set_anthropic_client`](Self::set_anthropic_client)).
     set_clients: Arc<std::sync::RwLock<SetClients>>,
@@ -56,6 +59,7 @@ impl LLMClient {
             openai_originator: None,
             openai_user_agent: None,
             stream_idle_timeout: None,
+            daybreak: providers::openai::Daybreak::default(),
             set_clients: Arc::default(),
             chatgpt_windows: ChatGptWindows::new(),
         }
@@ -708,6 +712,57 @@ impl LLMClient {
         self
     }
 
+    /// Daybreak on the ChatGPT login, which every OpenAI request of this
+    /// client and its clones goes by, whichever account sends it. A host
+    /// turns it on or off here for all its agents at once. Until then,
+    /// requests name no cyber access program. The requests of a config that
+    /// carries its own ([`GenerationConfig::openai_daybreak`]) go by that.
+    pub fn daybreak(&self) -> &providers::openai::Daybreak {
+        &self.daybreak
+    }
+
+    /// Uses `daybreak` in place of this client's own
+    /// [`daybreak`](Self::daybreak), for a host that keeps one for several
+    /// clients.
+    pub fn with_daybreak(mut self, daybreak: providers::openai::Daybreak) -> Self {
+        self.daybreak = daybreak;
+        self
+    }
+
+    /// Fetches the Codex model catalog of each ChatGPT login this client
+    /// sends with, in the background, so the first request rarely waits for
+    /// it. Nothing happens until [`daybreak`](Self::daybreak) is turned on or
+    /// off. Call it on a tokio runtime.
+    pub fn prefetch_daybreak_catalogs(&self) {
+        if !self.daybreak.is_set() {
+            return;
+        }
+        let accounts = self.openai_accounts.iter().flat_map(|accounts| {
+            accounts
+                .accounts()
+                .iter()
+                .map(|account| account.client().clone())
+        });
+        let clients: Vec<providers::openai::OpenAIClient> = self
+            .set_openai()
+            .into_iter()
+            .chain(accounts)
+            .chain(self.openai_client.clone())
+            .collect();
+        for client in clients {
+            let daybreak = self.daybreak.clone();
+            tokio::spawn(async move { client.prefetch_catalog(&daybreak).await });
+        }
+    }
+
+    /// `config` with this client's Daybreak setting, unless it has its own.
+    fn with_session_settings(&self, mut config: GenerationConfig) -> GenerationConfig {
+        if config.openai_daybreak.is_none() {
+            config.openai_daybreak = Some(self.daybreak.clone());
+        }
+        config
+    }
+
     /// The OpenRouter client the `LLMClient` was built with, for catalog
     /// access ([`fetch_models`](providers::openrouter::OpenRouterClient::fetch_models),
     /// [`model`](providers::openrouter::OpenRouterClient::model)).
@@ -922,6 +977,7 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<GenerationResponse, Error> {
+        let config = self.with_session_settings(config);
         let mut response = if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             set.generate_text(conversation, &config).await?
@@ -944,6 +1000,7 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
+        let config = self.with_session_settings(config);
         let stream = if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             set.generate_stream(conversation, &config).await?

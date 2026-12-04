@@ -6183,14 +6183,17 @@ mod tests {
             }
         };
         let decide = |events: Vec<AgentEvent>| decide_from(None, events);
-        let rejected = |commands: &[UserCommand]| match commands {
+        // The rejection tells the host the pause's own error.
+        let rejected_with = |commands: &[UserCommand], error: &str| match commands {
             [
                 UserCommand::RejectErrorRecovery {
                     message: Some(message),
                 },
-            ] => message.contains("can't succeed without a change to the request, a credential"),
+            ] => message == error,
             _ => false,
         };
+        let rejected =
+            |commands: &[UserCommand]| rejected_with(commands, "401 refresh_token_invalidated");
         let state_first = decide(vec![pause(), error()]).await;
         let error_first = decide(vec![error(), pause()]).await;
         assert!(rejected(&state_first), "{state_first:?}");
@@ -6230,10 +6233,8 @@ mod tests {
             }],
         )
         .await;
-        assert!(rejected(&resumed), "{resumed:?}");
         assert!(
-            matches!(&resumed[..], [UserCommand::RejectErrorRecovery { message: Some(message) }]
-                if message.contains("Could not resolve the refusal")),
+            rejected_with(&resumed, "Could not resolve the refusal: no refused input"),
             "{resumed:?}"
         );
     }

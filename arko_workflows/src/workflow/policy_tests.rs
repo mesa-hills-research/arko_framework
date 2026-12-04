@@ -556,10 +556,9 @@ async fn automatic_recovery_fails_clearly_on_an_error_retrying_cant_fix() {
     let WorkflowError::Agent(arko_agents::ArkoAgentsError::TaskExecution(reason)) = &error else {
         panic!("{error:?}");
     };
+    // The failure is the agent's own error, which says it wasn't retried.
     assert!(
-        reason.contains(
-            "can't succeed without a change to the request, a credential, or the configuration"
-        ),
+        reason.ends_with("It wasn't retried, since a retry would fail the same way."),
         "{reason}"
     );
     assert_eq!(server.requests(), 1);
@@ -1237,10 +1236,7 @@ async fn fail_fast_stops_the_other_agents_at_the_first_failure() {
         ]))
         .await
         .unwrap_err();
-        assert!(
-            error.to_string().contains("can't succeed without a change"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("It wasn't retried"), "{error}");
         let held = workflow
             .result()
             .agent_results

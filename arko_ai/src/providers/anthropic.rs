@@ -591,7 +591,7 @@ impl ProviderClient for AnthropicClient {
         let response = request.json(&json).send().await?;
 
         if !response.status().is_success() {
-            return Err(Error::from_response("anthropic API error", response).await);
+            return Err(Error::from_response("Anthropic request failed", response).await);
         }
 
         let response_data: AnthropicResponse = response.json().await?;
@@ -635,7 +635,7 @@ impl ProviderClient for AnthropicClient {
         let response = request.json(&json).send().await?;
 
         if !response.status().is_success() {
-            return Err(Error::from_response("anthropic API error", response).await);
+            return Err(Error::from_response("Anthropic request failed", response).await);
         }
 
         let (model, config) = (conversation.model.clone(), config.clone());
@@ -887,11 +887,8 @@ impl AnthropicClient {
                         }
                     }
                     Some("error") => {
-                        let message = value["error"]["message"]
-                            .as_str()
-                            .unwrap_or("unknown");
-
-                        Err(Error::provider_error(&format!("Anthropic stream error: {message}"), None, None, &value.to_string()))?;
+                        // The error reads the message from the body.
+                        Err(Error::provider_error("Anthropic request failed", None, None, &value.to_string()))?;
 
                         break;
                     }

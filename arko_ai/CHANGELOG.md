@@ -11,6 +11,38 @@
   `LLMClient::max_input_tokens` (and so to the overflow guard) and to the window responses
   report. Requests are unchanged, because the backend takes no window.
 
+### Errors
+
+- A provider's error reads as what failed, its code and HTTP status, and the provider's own message
+  once, such as "OpenAI refused the request (cyber_policy): This content was flagged for possible
+  cybersecurity risk. ...". It read "Provider error (status None, code Some("cyber_policy")): OpenAI
+  stream error: <message>: <the body's JSON>". The message is taken from `error.message`, a flat
+  event's `message`, the first of Gemini's `errors`, Voyage AI's `detail` or an OAuth error's
+  `error_description`, the first that isn't blank. A body that isn't JSON shows as it came.
+  `ProviderError::message` still holds the whole body, and classification is unchanged.
+- A refusal reads "The request was refused by the model: ..." (or "by a safety classifier", "by
+  a content filter"), where it read "Model refused the request: refused by model: ...".
+
+### Daybreak
+
+- Daybreak, OpenAI's broader access for authorized cybersecurity work, is asked for as Codex asks
+  for it. A request on the ChatGPT login names `access_programs.cyber` from the programs the
+  login's Codex model catalog lists for the model: Daybreak Blue (else Daybreak Red) while Daybreak
+  is on, `standard` while it's off, and nothing when the catalog says nothing of the model. While
+  Daybreak is on, a model that lists programs but no Daybreak one is refused before its request is
+  sent, with `Error::DaybreakUnavailable` ("Daybreak isn't available for gpt-6-astra on this
+  ChatGPT login, so the request wasn't sent. Turn Daybreak off, or choose a model that offers
+  it.").
+- Turn it on or off with `LLMClient::daybreak().set_enabled`, which every clone and every account
+  of the client goes by. Until then nothing changes, and no catalog is fetched.
+  `LLMClient::prefetch_daybreak_catalogs` fetches each login's catalog in the background, and
+  `Daybreak::unconfirmed` says each model a request went without Daybreak for while it was on.
+- The catalog (`GET {base}/models?client_version=0.174.0`) is fetched the first time a request
+  needs it, kept five minutes, fetched again when a response's `X-Models-Etag` names another
+  version, and given at most five seconds. Each login's fetch is shared by the requests that need
+  it meanwhile, without a lock held while they wait. A fetch that fails leaves the programs
+  unknown, or keeps the last catalog's, which then still names `standard` but never Daybreak.
+
 ## 0.4.1 (2026-12-03)
 
 ### TLS

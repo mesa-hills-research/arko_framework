@@ -500,6 +500,40 @@ OpenRouter call whose `requested_model` is set.
 
 See also [OpenAI reasoning context](https://developers.openai.com/api/docs/guides/reasoning), [openai/codex](https://github.com/openai/codex) (`codex-rs/core/src/client.rs`, `codex-rs/codex-api/src/sse/responses.rs`).
 
+### Daybreak
+
+Daybreak is OpenAI's broader access for authorized cybersecurity work. A request on the ChatGPT
+login asks for it as Codex does, by naming a cyber access program in `access_programs.cyber`, from
+the programs the login's Codex model catalog lists for the model.
+
+| The catalog lists for the model | Daybreak on | Daybreak off |
+|---|---|---|
+| Daybreak and `standard` | `daybreak_blue` (else `daybreak_red`) | `standard` |
+| `standard` only | `Error::DaybreakUnavailable`, before sending | `standard` |
+| Daybreak only | `daybreak_blue` (else `daybreak_red`) | nothing |
+| nothing | nothing, said by `Daybreak::unconfirmed` | nothing |
+
+```rust,no_run
+# async fn run(client: arko_ai::LLMClient) {
+client.daybreak().set_enabled(true);
+// Each ChatGPT login's catalog, in the background.
+client.prefetch_daybreak_catalogs();
+let mut unconfirmed = client.daybreak().unconfirmed();
+while let Some(model) = unconfirmed.recv().await {
+    println!("Daybreak couldn't be confirmed for {model}.");
+}
+# }
+```
+
+Every clone and every account of the client goes by its `daybreak()`. Until it is turned on or
+off, requests name no program and no catalog is fetched. API-key requests name none.
+
+The catalog (`GET {base}/models?client_version=0.174.0`) is fetched when a request needs it and it
+is older than five minutes or a response's `X-Models-Etag` named another version. A fetch may take
+five seconds, and the requests that need it meanwhile wait for that one fetch, with no lock held.
+A failed fetch leaves the programs unknown. When an earlier catalog was read, its programs are
+kept, but only to name `standard`, never Daybreak, nor to refuse a request.
+
 ### ChatGPT OAuth credentials
 
 ChatGPT OAuth refresh tokens rotate. A refresh returns a new refresh token, and the old one
@@ -946,6 +980,11 @@ limit without any of these takes the wait its message names ("Please try again i
 read as Codex reads it). All are capped at `retry::MAX_SERVER_DELAY_HINT` (30 days), so a
 hint can always be added to the current time.
 
+A provider error reads as what failed, its code and HTTP status, and the provider's own
+message, once: "OpenAI refused the request (cyber_policy): This content was flagged for possible
+cybersecurity risk. ...". `ProviderError::message` keeps the whole body for logs and
+classification.
+
 arko_ai does not retry model calls itself. `arko_ai::retry::BackoffPolicy` is the shared
 backoff used by arko_agents and the OAuth refresh retries, exponential with a
 cap and equal jitter, and it treats a server hint as a minimum with jitter above it.
@@ -963,7 +1002,7 @@ without matching error text. It doesn't change the retry class.
 | `Billing` | A credit, spend or quota wall on the account. | HTTP 402. `insufficient_quota`, `billing_error`, `payment_required`, Gemini's `quota_exceeded`, the ChatGPT backend's spend walls. |
 | `ContextOverflow` | The request's input is over the model's input limit. | `context_length_exceeded`. "prompt is too long: N tokens > M maximum" (Anthropic). "Your input exceeds the context window of this model" (OpenAI, ChatGPT backend). "maximum context length is N tokens" (OpenAI Chat, OpenRouter). "The input token count (N) exceeds the maximum number of tokens allowed (M)" (Gemini). |
 | `RequestTooLarge` | The body, or one value in it, is over a size limit. | HTTP 413. `request_too_large`, `string_above_max_length`. |
-| `InvalidRequest` | Any other request the provider rejects. | HTTP 400 or 422 without a more specific code or phrase. Image and parameter codes. |
+| `InvalidRequest` | Any other request the provider rejects, or arko doesn't send. | HTTP 400 or 422 without a more specific code or phrase. Image and parameter codes. `DaybreakUnavailable`. |
 | `NotFound` | The model or resource doesn't exist or isn't available. | HTTP 404. `model_not_found`, `not_found_error`. |
 | `Refusal` | The model or a filter around it declined. | `Error::Refusal`. `content_policy_violation`, `cyber_policy`. |
 | `Unsupported` | A feature the provider or arko doesn't support. | HTTP 501. `UnsupportedFeature`, `ModelNotSupported`. |

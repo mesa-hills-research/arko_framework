@@ -113,9 +113,9 @@ impl Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let source = match self.source {
-            RefusalSource::SafetyClassifier => "safety classifier",
-            RefusalSource::Model => "model",
-            RefusalSource::ContentFilter => "content filter",
+            RefusalSource::SafetyClassifier => "a safety classifier",
+            RefusalSource::Model => "the model",
+            RefusalSource::ContentFilter => "a content filter",
         };
         write!(f, "refused by {source}")?;
         if let Some(category) = &self.category {
@@ -155,7 +155,7 @@ mod tests {
         refusal.explanation = Some("Declined.".into());
         assert_eq!(
             refusal.to_string(),
-            "refused by safety classifier (cyber): Declined."
+            "refused by a safety classifier (cyber): Declined."
         );
         let value = serde_json::to_value(Refusal::new(RefusalSource::Model)).unwrap();
         assert_eq!(value, serde_json::json!({"source": "model"}));
