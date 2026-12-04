@@ -14,14 +14,15 @@
 //! kept for five minutes and fetched again sooner when a response's
 //! `X-Models-Etag` says it changed, as Codex keeps it
 //! (`codex-rs/models-manager/src/manager.rs`). A fetch that fails or takes
-//! over five seconds leaves the programs unknown, and the last catalog that
-//! worked is used until the next try.
+//! over five seconds leaves the programs unknown until the next try.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use reqwest::header::{ACCEPT, ETAG};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -96,10 +97,10 @@ pub fn daybreak_choice(programs: Option<&[CyberProgram]>, enabled: bool) -> Dayb
 }
 
 /// Whether Daybreak is on, with the catalogs of the ChatGPT logins that
-/// asked, for every clone. A host keeps one for a session and installs it
-/// with [`LLMClient::with_daybreak`](crate::LLMClient::with_daybreak), so
-/// every request of the session's agents goes by it. Without one, no
-/// program is named and no catalog is fetched.
+/// asked, for every clone. Every [`LLMClient`](crate::LLMClient) has one
+/// ([`LLMClient::daybreak`](crate::LLMClient::daybreak)), which all its
+/// requests go by. Until it is turned on or off, no program is named and no
+/// catalog is fetched.
 #[derive(Clone, Default)]
 pub struct Daybreak {
     inner: Arc<Inner>,
@@ -107,27 +108,47 @@ pub struct Daybreak {
 
 #[derive(Default)]
 struct Inner {
-    enabled: AtomicBool,
+    /// [`UNSET`], [`OFF`] or [`ON`].
+    setting: AtomicU8,
     /// The catalog of each ChatGPT account, by account ID.
-    catalogs: Mutex<HashMap<String, Catalog>>,
-    /// Held while a catalog is fetched, so requests made meanwhile wait for
-    /// it rather than fetch it again.
-    refresh: tokio::sync::Mutex<()>,
+    catalogs: Mutex<HashMap<String, Entry>>,
     /// The models whose programs couldn't be confirmed, each said once.
     unconfirmed: Mutex<HashSet<String>>,
     /// Where those models are said ([`Daybreak::unconfirmed`]).
     notices: Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>,
 }
 
+/// A catalog being fetched, which every request that needs it meanwhile
+/// waits for, without a lock.
+type Fetch = Shared<BoxFuture<'static, Catalog>>;
+
+/// One account's catalog, or its fetch.
+enum Entry {
+    Ready(Catalog),
+    Fetching(Fetch),
+}
+
+/// What a request finds of an account's catalog.
+enum Look {
+    Fresh(Catalog),
+    Fetching(Fetch),
+    /// None fresh, with the models of the last catalog.
+    Old(Option<Arc<HashMap<String, Vec<CyberProgram>>>>),
+}
+
 /// One account's catalog.
 #[derive(Clone)]
 struct Catalog {
-    /// When it was fetched or last tried, or `None` when it must be
-    /// fetched again before use.
+    /// When it was fetched or tried, or `None` when it must be fetched
+    /// again before use.
     checked: Option<Instant>,
-    /// The programs of each model the catalog lists them for. `None` while
-    /// no fetch has worked.
+    /// The programs of each model the catalog lists them for. `None` when
+    /// the fetch failed, so they are unknown.
     models: Option<Arc<HashMap<String, Vec<CyberProgram>>>>,
+    /// The models are those of an earlier catalog, kept as a fetch of a new
+    /// one failed. They still name `standard`, but never a Daybreak program
+    /// the new one may have withdrawn.
+    stale: bool,
     /// The version the catalog names, from its `ETag`.
     etag: Option<String>,
 }
@@ -141,7 +162,16 @@ impl Catalog {
     fn programs(&self, model: &str) -> Option<Vec<CyberProgram>> {
         self.models.as_ref()?.get(model).cloned()
     }
+
+    /// The models to keep should the next fetch fail.
+    fn kept(&self) -> Option<Arc<HashMap<String, Vec<CyberProgram>>>> {
+        self.models.clone()
+    }
 }
+
+const UNSET: u8 = 0;
+const OFF: u8 = 1;
+const ON: u8 = 2;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -149,27 +179,39 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl std::fmt::Debug for Daybreak {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let setting = match self.inner.setting.load(Ordering::SeqCst) {
+            ON => "on",
+            OFF => "off",
+            _ => "unset",
+        };
         f.debug_struct("Daybreak")
-            .field("enabled", &self.enabled())
+            .field("setting", &setting)
             .finish_non_exhaustive()
     }
 }
 
 impl Daybreak {
-    /// Daybreak on when `enabled`, with no catalog yet.
+    /// Daybreak on when `enabled`, else off, with no catalog yet.
     pub fn new(enabled: bool) -> Self {
         let daybreak = Self::default();
         daybreak.set_enabled(enabled);
         daybreak
     }
 
+    /// Whether Daybreak is on.
     pub fn enabled(&self) -> bool {
-        self.inner.enabled.load(Ordering::SeqCst)
+        self.inner.setting.load(Ordering::SeqCst) == ON
+    }
+
+    /// Whether it was turned on or off, so requests name a program.
+    pub fn is_set(&self) -> bool {
+        self.inner.setting.load(Ordering::SeqCst) != UNSET
     }
 
     /// Turns Daybreak on or off from the next request.
     pub fn set_enabled(&self, enabled: bool) {
-        self.inner.enabled.store(enabled, Ordering::SeqCst);
+        let setting = if enabled { ON } else { OFF };
+        self.inner.setting.store(setting, Ordering::SeqCst);
     }
 
     /// The models a request went without Daybreak for while it was on,
@@ -192,12 +234,39 @@ impl Daybreak {
         }
     }
 
-    fn cached(&self, account: &str) -> Option<Catalog> {
-        lock(&self.inner.catalogs).get(account).cloned()
+    /// What there is of `account`'s catalog now.
+    fn look(&self, account: &str) -> Look {
+        match lock(&self.inner.catalogs).get(account) {
+            Some(Entry::Ready(catalog)) if catalog.fresh() => Look::Fresh(catalog.clone()),
+            Some(Entry::Ready(catalog)) => Look::Old(catalog.kept()),
+            Some(Entry::Fetching(under_way)) => Look::Fetching(under_way.clone()),
+            None => Look::Old(None),
+        }
     }
 
-    fn store(&self, account: &str, catalog: Catalog) {
-        lock(&self.inner.catalogs).insert(account.to_string(), catalog);
+    /// Makes `fetch` the fetch of `account`'s catalog, unless another
+    /// request started one or fetched it meanwhile.
+    fn start(&self, account: &str, fetch: Fetch) -> Look {
+        let mut catalogs = lock(&self.inner.catalogs);
+        match catalogs.get(account) {
+            Some(Entry::Ready(catalog)) if catalog.fresh() => Look::Fresh(catalog.clone()),
+            Some(Entry::Fetching(under_way)) => Look::Fetching(under_way.clone()),
+            _ => {
+                catalogs.insert(account.to_string(), Entry::Fetching(fetch.clone()));
+                Look::Fetching(fetch)
+            }
+        }
+    }
+
+    /// Keeps `catalog` as the result of `fetch`, unless a later fetch
+    /// started since.
+    fn fetched(&self, account: &str, fetch: &Fetch, catalog: Catalog) {
+        let mut catalogs = lock(&self.inner.catalogs);
+        if let Some(Entry::Fetching(under_way)) = catalogs.get(account)
+            && under_way.ptr_eq(fetch)
+        {
+            catalogs.insert(account.to_string(), Entry::Ready(catalog));
+        }
     }
 
     /// Takes in a response's `X-Models-Etag`. The same version as the
@@ -211,7 +280,7 @@ impl Daybreak {
             return;
         };
         let mut catalogs = lock(&self.inner.catalogs);
-        if let Some(catalog) = catalogs.get_mut(account) {
+        if let Some(Entry::Ready(catalog)) = catalogs.get_mut(account) {
             catalog.checked = (catalog.etag.as_deref() == Some(etag)).then(Instant::now);
         }
     }
@@ -231,11 +300,23 @@ impl OpenAIClient {
         let OpenAIAuth::ChatGptOAuth(credentials) = auth else {
             return Ok(None);
         };
-        let programs = self
-            .catalog_programs(daybreak, auth, &credentials.account_id, model)
-            .await;
+        if !daybreak.is_set() {
+            return Ok(None);
+        }
+        let catalog = self.catalog(daybreak, auth, &credentials.account_id).await;
         let enabled = daybreak.enabled();
-        match daybreak_choice(programs.as_deref(), enabled) {
+        let choice = match daybreak_choice(catalog.programs(model).as_deref(), enabled) {
+            // An earlier catalog, kept as a new one couldn't be fetched,
+            // neither grants Daybreak nor refuses it.
+            DaybreakChoice::Send(CyberProgram::DaybreakBlue | CyberProgram::DaybreakRed)
+            | DaybreakChoice::Unavailable
+                if catalog.stale =>
+            {
+                DaybreakChoice::Unconfirmed
+            }
+            choice => choice,
+        };
+        match choice {
             DaybreakChoice::Send(cyber) => Ok(Some(AccessPrograms { cyber })),
             DaybreakChoice::Omit => Ok(None),
             DaybreakChoice::Unconfirmed => {
@@ -250,69 +331,94 @@ impl OpenAIClient {
         }
     }
 
-    /// The programs the catalog of `account` lists for `model`, fetching
-    /// the catalog when it isn't fresh.
-    async fn catalog_programs(
+    /// The catalog of `account`, fetched when it isn't fresh. Requests that
+    /// need it while it is fetched wait for that fetch, and no lock is held
+    /// while they wait.
+    async fn catalog(&self, daybreak: &Daybreak, auth: &OpenAIAuth, account: &str) -> Catalog {
+        let fetch = match daybreak.look(account) {
+            Look::Fresh(catalog) => return catalog,
+            Look::Fetching(fetch) => fetch,
+            Look::Old(kept) => {
+                let (client, auth) = (self.clone(), auth.clone());
+                let fetch = async move { client.load_catalog(&auth, kept).await }
+                    .boxed()
+                    .shared();
+                match daybreak.start(account, fetch) {
+                    Look::Fresh(catalog) => return catalog,
+                    Look::Fetching(fetch) => fetch,
+                    Look::Old(_) => unreachable!("a fetch starts or is under way"),
+                }
+            }
+        };
+        let catalog = fetch.clone().await;
+        daybreak.fetched(account, &fetch, catalog.clone());
+        catalog
+    }
+
+    /// The catalog `auth` gets now. One that fails or takes over
+    /// [`CATALOG_TIMEOUT`] keeps the models of the last catalog (`kept`) as
+    /// stale, or leaves them unknown, until the next try five minutes on, as
+    /// Codex keeps its last catalog (`fetch_and_update_models` in
+    /// `codex-rs/models-manager/src/manager.rs`). A refused login is tried
+    /// again at the next request, which may have new credentials by then
+    /// (it answers at once), with the models unknown meanwhile, as Codex
+    /// clears them.
+    async fn load_catalog(
         &self,
-        daybreak: &Daybreak,
         auth: &OpenAIAuth,
-        account: &str,
-        model: &str,
-    ) -> Option<Vec<CyberProgram>> {
-        if let Some(catalog) = daybreak.cached(account).filter(Catalog::fresh) {
-            return catalog.programs(model);
-        }
-        let _refresh = daybreak.inner.refresh.lock().await;
-        // Another request may have fetched it while this one waited.
-        let earlier = daybreak.cached(account);
-        if let Some(catalog) = earlier.as_ref().filter(|catalog| catalog.fresh()) {
-            return catalog.programs(model);
-        }
-        let fetched = tokio::time::timeout(CATALOG_TIMEOUT, self.fetch_catalog(auth)).await;
-        let catalog = match fetched {
+        kept: Option<Arc<HashMap<String, Vec<CyberProgram>>>>,
+    ) -> Catalog {
+        let failed = |checked| Catalog {
+            checked,
+            stale: kept.is_some(),
+            models: kept.clone(),
+            etag: None,
+        };
+        match tokio::time::timeout(CATALOG_TIMEOUT, self.fetch_catalog(auth)).await {
             Ok(Ok((models, etag))) => Catalog {
                 checked: Some(Instant::now()),
                 models: Some(Arc::new(models)),
+                stale: false,
                 etag,
             },
-            // A rejected login is tried again at the next request, which
-            // may have new credentials by then. It answers at once.
-            Ok(Err(Error::ProviderError {
-                status: Some(401), ..
-            })) => {
-                log::warn!("arko_ai: The ChatGPT model catalog refused the login.");
-                return None;
+            Ok(Err(
+                error @ Error::ProviderError {
+                    status: Some(401 | 403),
+                    ..
+                },
+            )) => {
+                log::warn!("arko_ai: The ChatGPT model catalog refused the login ({error}).");
+                Catalog {
+                    checked: None,
+                    models: None,
+                    stale: false,
+                    etag: None,
+                }
             }
-            // Other failures keep the catalog that worked last, until the
-            // next try.
             Ok(Err(error)) => {
                 log::warn!("arko_ai: Couldn't read the ChatGPT model catalog ({error}).");
-                Catalog {
-                    checked: Some(Instant::now()),
-                    ..earlier.unwrap_or(Catalog {
-                        checked: None,
-                        models: None,
-                        etag: None,
-                    })
-                }
+                failed(Some(Instant::now()))
             }
             Err(_) => {
                 log::warn!(
                     "arko_ai: The ChatGPT model catalog took over {} s to answer.",
                     CATALOG_TIMEOUT.as_secs()
                 );
-                Catalog {
-                    checked: Some(Instant::now()),
-                    ..earlier.unwrap_or(Catalog {
-                        checked: None,
-                        models: None,
-                        etag: None,
-                    })
-                }
+                failed(Some(Instant::now()))
             }
-        };
-        daybreak.store(account, catalog.clone());
-        catalog.programs(model)
+        }
+    }
+
+    /// Fetches the catalog of this client's ChatGPT login under `daybreak`,
+    /// unless it is fresh or Daybreak was never turned on or off, so a
+    /// request rarely waits for it.
+    pub(crate) async fn prefetch_catalog(&self, daybreak: &Daybreak) {
+        let auth = self.snapshot_auth().await;
+        if let OpenAIAuth::ChatGptOAuth(credentials) = &auth
+            && daybreak.is_set()
+        {
+            self.catalog(daybreak, &auth, &credentials.account_id).await;
+        }
     }
 
     /// The programs each model of the catalog lists for `auth`, with the

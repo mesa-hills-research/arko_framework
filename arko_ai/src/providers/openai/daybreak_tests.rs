@@ -47,6 +47,8 @@ enum Answer {
     Status(u16),
     /// Answers after this long.
     Slow(Duration, Value),
+    /// The catalog with its ETag the first time, then this status.
+    Then(Value, &'static str, u16),
 }
 
 struct Server {
@@ -62,9 +64,10 @@ impl Server {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let kept = seen.clone();
+        let catalogs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                let (seen, catalog) = (kept.clone(), catalog.clone());
+                let (seen, catalog, catalogs) = (kept.clone(), catalog.clone(), catalogs.clone());
                 tokio::spawn(async move {
                     let Some(request) = read(&mut socket).await else {
                         return;
@@ -82,6 +85,13 @@ impl Server {
                             Answer::Slow(wait, body) => {
                                 tokio::time::sleep(wait).await;
                                 (200, body.to_string(), None, "application/json")
+                            }
+                            Answer::Then(body, etag, status) => {
+                                if catalogs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                                    (200, body.to_string(), Some(etag), "application/json")
+                                } else {
+                                    (status, "{}".to_string(), None, "application/json")
+                                }
                             }
                         }
                     } else {
@@ -385,13 +395,15 @@ async fn a_new_catalog_version_is_fetched_again() {
     }
 }
 
-/// An API key, or a request without Daybreak, fetches no catalog and names
-/// no program.
+/// An API key, or a request without Daybreak turned on or off, fetches no
+/// catalog and names no program.
 #[tokio::test]
 async fn only_the_chatgpt_login_names_a_program() {
     let listed = catalog(&[("gpt-6.2-sol", json!(["standard", "daybreak_blue"]))]);
     let server = Server::start(Answer::Catalog(listed.clone(), None), None).await;
-    ask(&client(&server.url), "gpt-6.2-sol", None)
+    let client = client(&server.url);
+    ask(&client, "gpt-6.2-sol", None).await.unwrap();
+    ask(&client, "gpt-6.2-sol", Some(&Daybreak::default()))
         .await
         .unwrap();
     let server_key = Server::start(Answer::Catalog(listed, None), None).await;
@@ -450,4 +462,114 @@ async fn requests_at_once_share_one_fetch() {
                 .all(|seen| seen.access_programs() == Some(json!({"cyber": "daybreak_blue"})))
         );
     }
+}
+
+/// A catalog that changed (a response named another version) and then
+/// couldn't be fetched again names no Daybreak program from the old one,
+/// nor refuses by it, while `standard` still goes out.
+#[tokio::test]
+async fn an_old_catalog_never_grants_daybreak() {
+    let listed = catalog(&[
+        ("gpt-6.2-sol", json!(["standard", "daybreak_blue"])),
+        ("gpt-6-astra", json!(["standard"])),
+    ]);
+    for status in [503, 403] {
+        for (model, enabled, second) in [
+            ("gpt-6.2-sol", true, None),
+            ("gpt-6-astra", true, None),
+            ("gpt-6.2-sol", false, Some(json!({"cyber": "standard"}))),
+        ] {
+            let server = Server::start(
+                Answer::Then(listed.clone(), "\"v1\"", status),
+                Some("\"v2\""),
+            )
+            .await;
+            let daybreak = Daybreak::new(enabled);
+            let client = client(&server.url);
+            // The first request goes by the catalog, and its response names
+            // another version.
+            ask(&client, "gpt-6.2-sol", Some(&daybreak)).await.unwrap();
+            ask(&client, model, Some(&daybreak)).await.unwrap();
+            assert_eq!(server.catalogs(), 2);
+            let responses = server.responses();
+            let last = responses.last().unwrap();
+            let expected = if status == 403 { None } else { second.clone() };
+            assert_eq!(
+                last.access_programs(),
+                expected,
+                "{status} {model} {enabled}"
+            );
+        }
+    }
+}
+
+/// One login's slow catalog doesn't hold up a request of another login
+/// on the same Daybreak setting.
+#[tokio::test]
+async fn one_logins_slow_catalog_doesnt_hold_up_another() {
+    let listed = catalog(&[("gpt-6.2-sol", json!(["daybreak_blue"]))]);
+    let slow = Server::start(Answer::Slow(Duration::from_secs(30), listed.clone()), None).await;
+    let fast = Server::start(Answer::Catalog(listed, None), None).await;
+    let daybreak = Daybreak::new(true);
+    let first = client(&slow.url);
+    let mut second = client(&fast.url);
+    let OpenAIAuth::ChatGptOAuth(mut credentials) = second.snapshot_auth().await else {
+        unreachable!()
+    };
+    credentials.account_id = "another-account".into();
+    second.auth = Arc::new(tokio::sync::RwLock::new(OpenAIAuth::ChatGptOAuth(
+        credentials,
+    )));
+    let waiting = {
+        let daybreak = daybreak.clone();
+        tokio::spawn(async move { ask(&first, "gpt-6.2-sol", Some(&daybreak)).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    ask(&second, "gpt-6.2-sol", Some(&daybreak)).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        fast.responses()[0].access_programs(),
+        Some(json!({"cyber": "daybreak_blue"}))
+    );
+    waiting.abort();
+}
+
+/// A session's client fetches its login's catalog as it starts, so the
+/// first request finds it.
+#[tokio::test]
+async fn the_catalog_is_fetched_ahead() {
+    let listed = catalog(&[("gpt-6.2-sol", json!(["daybreak_blue"]))]);
+    let server = Server::start(Answer::Catalog(listed, None), None).await;
+    let llm = crate::LLMClient::new().with_openai_client(client(&server.url));
+    llm.prefetch_daybreak_catalogs();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(server.catalogs(), 0, "nothing until Daybreak is set");
+    llm.daybreak().set_enabled(true);
+    llm.prefetch_daybreak_catalogs();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.catalogs() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let model = Model::get(crate::model::Provider::OpenAI, "gpt-6.2-sol").unwrap();
+    let mut conversation = Conversation::new(model);
+    conversation.add_user_message("Hi.");
+    let mut stream = llm
+        .generate_stream(&conversation, GenerationConfig::default())
+        .await
+        .unwrap();
+    while stream.next().await.is_some() {}
+    assert_eq!(server.catalogs(), 1);
+    assert_eq!(
+        server.responses()[0].access_programs(),
+        Some(json!({"cyber": "daybreak_blue"}))
+    );
 }
