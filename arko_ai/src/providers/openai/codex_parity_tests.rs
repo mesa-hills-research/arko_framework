@@ -1095,3 +1095,43 @@ async fn a_raised_window_is_the_reported_context_window() {
     .await
     .unwrap();
 }
+
+/// The window a call reports is the one of the way it went. A call that
+/// waits for a refresh while the host replaces the ChatGPT login with an API
+/// key goes out with the key, and reports the API's window.
+#[tokio::test]
+async fn a_call_reports_the_window_of_the_way_it_went() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let stream =
+            sse(&[json!({"type": "response.completed", "response": completed_response()})]);
+        let (url, server) = server(vec![reply("/responses", 200, &stream)]).await;
+        let oauth = client(&url);
+        let llm = crate::client::LLMClient::new().with_openai_client(oauth.clone());
+        llm.chatgpt_windows().set("gpt-6-astra", Some(600_000));
+        let conversation = conversation();
+        // Hold the credentials as a refresh does, and replace the client while
+        // the call waits for them.
+        let refresh_in_flight = oauth.auth.write().await;
+        let call = llm.generate_stream(&conversation, GenerationConfig::default());
+        tokio::pin!(call);
+        assert!(matches!(
+            futures::poll!(&mut call),
+            std::task::Poll::Pending
+        ));
+        llm.set_openai_client(api_key_client(&url));
+        drop(refresh_in_flight);
+        let mut events = call.await.unwrap();
+        let mut end = None;
+        while let Some(event) = events.next().await {
+            if let StreamEvent::End(response) = event.unwrap() {
+                end = response.model_call_usage.max_input_tokens;
+            }
+        }
+        let request = server.await.unwrap();
+        let over_oauth = header(&request[0].0, "chatgpt-account-id").is_some();
+        let expected = if over_oauth { 600_000 } else { 922_000 };
+        assert_eq!(end, Some(expected), "over_oauth={over_oauth}");
+    })
+    .await
+    .unwrap();
+}

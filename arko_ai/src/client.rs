@@ -564,17 +564,22 @@ impl LLMClient {
         self
     }
 
-    /// The context window that a window raised for `model` gives the
-    /// responses on the ChatGPT login, in place of the default the provider
-    /// reports. `None` when none is raised.
-    async fn raised_window(&self, model: &Model) -> Option<usize> {
+    /// Measures `response`, a reply of `model`, against the window raised
+    /// for the model in `windows`, in place of the default the provider
+    /// reports, when it came over the ChatGPT login. The response says which
+    /// way it went (the OpenAI client bills ChatGPT OAuth calls to the
+    /// subscription), so a client replaced while the call waited can't
+    /// mislead it.
+    fn apply_window(windows: &ChatGptWindows, model: &Model, response: &mut GenerationResponse) {
         if model.provider != Provider::OpenAI
-            || self.chatgpt_windows.get(&model.id).is_none()
-            || !self.is_openai_chatgpt_oauth().await
+            || response.usage.billing != crate::usage::BillingKind::Subscription
+            || windows.get(&model.id).is_none()
         {
-            return None;
+            return;
         }
-        self.chatgpt_windows.effective_max_input_tokens(model, true)
+        if let Some(window) = windows.effective_max_input_tokens(model, true) {
+            response.model_call_usage.set_max_input_tokens(window);
+        }
     }
 
     /// Replaces the ChatGPT OAuth credentials only if the client still holds
@@ -917,7 +922,6 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<GenerationResponse, Error> {
-        let raised = self.raised_window(&conversation.model).await;
         let mut response = if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             set.generate_text(conversation, &config).await?
@@ -926,9 +930,7 @@ impl LLMClient {
             self.note_untraced(&conversation.model.provider);
             provider.generate_text(conversation, &config).await?
         };
-        if let Some(window) = raised {
-            response.model_call_usage.set_max_input_tokens(window);
-        }
+        Self::apply_window(&self.chatgpt_windows, &conversation.model, &mut response);
         Ok(response)
     }
 
@@ -942,7 +944,6 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
-        let raised = self.raised_window(&conversation.model).await;
         let stream = if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             set.generate_stream(conversation, &config).await?
@@ -951,13 +952,15 @@ impl LLMClient {
             self.note_untraced(&conversation.model.provider);
             provider.generate_stream(conversation, &config).await?
         };
-        let Some(window) = raised else {
+        if conversation.model.provider != Provider::OpenAI {
             return Ok(stream);
-        };
+        }
+        let windows = self.chatgpt_windows.clone();
+        let model = conversation.model.clone();
         Ok(Box::pin(stream.map(move |event| {
             event.map(|event| match event {
                 StreamEvent::End(mut response) => {
-                    response.model_call_usage.set_max_input_tokens(window);
+                    Self::apply_window(&windows, &model, &mut response);
                     StreamEvent::End(response)
                 }
                 event => event,
