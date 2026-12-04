@@ -2146,7 +2146,7 @@ impl OpenAIClient {
         }
     }
 
-    fn request_model_id(model_id: &str, is_chatgpt_oauth: bool) -> String {
+    pub(crate) fn request_model_id(model_id: &str, is_chatgpt_oauth: bool) -> String {
         if !is_chatgpt_oauth
             || !(model_id.starts_with("gpt-5.4") || model_id.starts_with("gpt-5.5"))
         {

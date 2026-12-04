@@ -1045,3 +1045,53 @@ fn all_turns_reasoning_context_goes_where_documented_or_verified() {
             .is_none()
     );
 }
+
+/// A window raised as Codex's `model_context_window` raises one is the
+/// context window an `LLMClient` on the ChatGPT login reports, for text and
+/// streamed calls, and the request itself is unchanged.
+#[tokio::test]
+async fn a_raised_window_is_the_reported_context_window() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let stream =
+            sse(&[json!({"type": "response.completed", "response": completed_response()})]);
+        let (url, server) = server(vec![
+            reply("/responses", 200, &stream),
+            reply("/responses", 200, &stream),
+            reply("/responses", 200, &stream),
+        ])
+        .await;
+        let llm = crate::client::LLMClient::new().with_openai_client(client(&url));
+        let conversation = conversation();
+        let default = llm
+            .generate_text(&conversation, GenerationConfig::default())
+            .await
+            .unwrap();
+        assert_eq!(default.model_call_usage.max_input_tokens, Some(272_000));
+        llm.chatgpt_windows().set("gpt-6-astra", Some(1_000_000));
+        let text = llm
+            .generate_text(&conversation, GenerationConfig::default())
+            .await
+            .unwrap();
+        assert_eq!(text.model_call_usage.max_input_tokens, Some(872_000));
+        let percent = text.model_call_usage.context_usage_percent.unwrap();
+        assert!((percent - 100.0 / 872_000.0).abs() < 1e-12, "{percent}");
+        let mut events = llm
+            .generate_stream(&conversation, GenerationConfig::default())
+            .await
+            .unwrap();
+        let mut end = None;
+        while let Some(event) = events.next().await {
+            if let StreamEvent::End(response) = event.unwrap() {
+                end = Some(response);
+            }
+        }
+        assert_eq!(
+            end.unwrap().model_call_usage.max_input_tokens,
+            Some(872_000)
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(requests[0].1, requests[1].1, "the window isn't sent");
+    })
+    .await
+    .unwrap();
+}

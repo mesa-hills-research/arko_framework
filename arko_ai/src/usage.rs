@@ -381,6 +381,15 @@ impl ModelCallUsage {
         self
     }
 
+    /// Measures the call against a context window of `max_input_tokens`, in
+    /// place of the one the provider gave, such as a window raised on the
+    /// ChatGPT login ([`ChatGptWindows`](crate::input_limit::ChatGptWindows)).
+    pub fn set_max_input_tokens(&mut self, max_input_tokens: usize) {
+        self.max_input_tokens = Some(max_input_tokens);
+        self.context_usage_percent = (max_input_tokens > 0)
+            .then(|| self.context_size() as f64 / max_input_tokens as f64 * 100.0);
+    }
+
     /// How much of the context window the conversation takes after the call,
     /// which is what a host shows as the conversation's size.
     pub fn context_size(&self) -> usize {

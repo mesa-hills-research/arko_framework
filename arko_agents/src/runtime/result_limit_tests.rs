@@ -977,3 +977,37 @@ async fn an_overflow_recovered_once_continues_and_none_without_the_guard() {
     )));
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// On the ChatGPT login the guard goes by the model's window there, 272,000
+/// tokens for GPT-6 Astra, and by a window raised on the client's
+/// `ChatGptWindows` once one is. A result that takes a 300,000-token request
+/// past the default window is shortened, and sent whole under a raised one.
+#[tokio::test]
+async fn the_guard_goes_by_a_raised_chatgpt_window() {
+    let directory = workspace();
+    for raised in [None, Some(872_000)] {
+        let (mut agent, mut events, _commands) = harness(0, &["dump"], &directory);
+        agent.task.agent_config.llm_config.model = ai::Model::openai_gpt_6_astra();
+        agent.task.conversation.model = ai::Model::openai_gpt_6_astra();
+        let client = ai::LLMClient::new().with_openai_chatgpt_oauth("token", None, "account");
+        client.chatgpt_windows().set("gpt-6-astra", raised);
+        agent.llm_client = Arc::new(client);
+        push(
+            &mut agent,
+            vec![
+                respond(&[("data", "dump", json!({"bytes": 40_000}))], 300_000),
+                complete(),
+            ],
+        );
+        let (task, events) = run(agent, &mut events).await;
+        assert!(matches!(task.current_state, TaskState::Completed { .. }));
+        let whole = results(&task)["data"] == lines(40_000);
+        assert_eq!(whole, raised.is_some(), "{raised:?}");
+        assert_eq!(
+            shortened(&events).is_empty(),
+            raised.is_some(),
+            "{raised:?}"
+        );
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
