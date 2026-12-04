@@ -875,7 +875,9 @@ fn provider_error_text(message: &str, status: Option<u16>, code: Option<&str>) -
         Some(provider) if refused => format!("{provider} refused the request"),
         _ => label.to_string(),
     };
+    // A body that is only a message is its code too, so it's said once.
     let facts: Vec<String> = code
+        .filter(|code| *code != text)
         .map(str::to_string)
         .into_iter()
         .chain(status.map(|status| format!("status {status}")))
@@ -889,24 +891,30 @@ fn provider_error_text(message: &str, status: Option<u16>, code: Option<&str>) -
     said
 }
 
-/// The provider's own message in an error body: `error.message` (OpenAI,
-/// Anthropic, Gemini, OpenRouter), a flat stream event's `message`, Voyage
-/// AI's `detail`, or an OAuth error's `error_description`.
+/// The provider's own message in an error body, the first that isn't blank
+/// of `error.message` (OpenAI, Anthropic, Gemini, OpenRouter), a flat stream
+/// event's `message`, the first of Gemini's `errors`, Voyage AI's `detail`
+/// and an OAuth error's `error_description`, or a body that is only a
+/// string.
 fn body_message(value: &Value) -> Option<String> {
-    let error = value
-        .get("error")
-        .filter(|error| error.is_object())
-        .unwrap_or(value);
-    [error, value]
-        .iter()
+    if let Some(text) = value.as_str() {
+        return Some(text.trim().to_string()).filter(|text| !text.is_empty());
+    }
+    let error = value.get("error").filter(|error| error.is_object());
+    let listed = value
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first());
+    [error, Some(value), listed]
+        .into_iter()
+        .flatten()
         .flat_map(|value| {
             ["message", "detail", "error_description"]
                 .iter()
                 .map(move |key| value.get(key))
         })
-        .find_map(|found| found.and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|message| !message.is_empty())
+        .filter_map(|found| found.and_then(Value::as_str).map(str::trim))
+        .find(|message| !message.is_empty())
         .map(str::to_string)
 }
 
@@ -1210,6 +1218,27 @@ mod tests {
                 None,
                 r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
                 "Anthropic request failed (overloaded_error): Overloaded",
+            ),
+            // Gemini's list of errors.
+            (
+                "google API error",
+                Some(503),
+                r#"{"errors":[{"code":"service_unavailable","message":"The service is temporarily overloaded."}]}"#,
+                "google API error (status 503): The service is temporarily overloaded.",
+            ),
+            // A blank message gives way to the next.
+            (
+                "OpenAI request failed",
+                Some(400),
+                r#"{"error":{"message":" ","detail":"The detail."}}"#,
+                "OpenAI request failed (status 400): The detail.",
+            ),
+            // A body that is only a string is said once.
+            (
+                "OpenAI request failed",
+                Some(400),
+                r#""The proxy could not reach the provider.""#,
+                "OpenAI request failed (status 400): The proxy could not reach the provider.",
             ),
         ];
         for (label, status, body, read) in cases {
