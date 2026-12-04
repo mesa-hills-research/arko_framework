@@ -535,7 +535,11 @@ fn code_status(code: &str) -> Option<u16> {
 #[derive(Error, Debug)]
 pub enum Error {
     /// A provider failure with machine-readable recovery information.
-    #[error("Provider error (status {status:?}, code {code:?}): {message}")]
+    /// `message` holds what failed and the provider's error body as it came
+    /// ("OpenAI request failed: {...}"). The error reads as what failed, its
+    /// code and HTTP status, and the provider's own message once ("OpenAI
+    /// refused the request (cyber_policy): This content was flagged...").
+    #[error("{}", provider_error_text(message, *status, code.as_deref()))]
     ProviderError {
         message: String,
         status: Option<u16>,
@@ -850,6 +854,62 @@ impl Error {
     }
 }
 
+/// What a provider error with `message`, `status` and `code` reads as
+/// ([`Error::ProviderError`]). A message of what failed and the provider's
+/// body ("OpenAI request failed: {...}") reads as what failed, with the code
+/// and status in brackets, then the provider's own message from the body. A
+/// body that isn't JSON is shown as it came, and a JSON body without a
+/// message adds nothing to the code and status. A request a policy refused
+/// says so ("OpenAI refused the request"). A message of another shape is
+/// shown as it is.
+fn provider_error_text(message: &str, status: Option<u16>, code: Option<&str>) -> String {
+    let Some((label, body)) = message.split_once(": ") else {
+        return message.to_string();
+    };
+    let text = match serde_json::from_str::<Value>(body.trim()) {
+        Ok(value) => body_message(&value).unwrap_or_default(),
+        Err(_) => body.trim().to_string(),
+    };
+    let refused = provider_error_kind(status, code, message) == ErrorKind::Refusal;
+    let mut said = match label.strip_suffix(" request failed") {
+        Some(provider) if refused => format!("{provider} refused the request"),
+        _ => label.to_string(),
+    };
+    let facts: Vec<String> = code
+        .map(str::to_string)
+        .into_iter()
+        .chain(status.map(|status| format!("status {status}")))
+        .collect();
+    if !facts.is_empty() {
+        said = format!("{said} ({})", facts.join(", "));
+    }
+    if !text.is_empty() {
+        said = format!("{said}: {text}");
+    }
+    said
+}
+
+/// The provider's own message in an error body: `error.message` (OpenAI,
+/// Anthropic, Gemini, OpenRouter), a flat stream event's `message`, Voyage
+/// AI's `detail`, or an OAuth error's `error_description`.
+fn body_message(value: &Value) -> Option<String> {
+    let error = value
+        .get("error")
+        .filter(|error| error.is_object())
+        .unwrap_or(value);
+    [error, value]
+        .iter()
+        .flat_map(|value| {
+            ["message", "detail", "error_description"]
+                .iter()
+                .map(move |key| value.get(key))
+        })
+        .find_map(|found| found.and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(str::to_string)
+}
+
 /// Delay requested by response headers, `Retry-After` (seconds or an HTTP
 /// date) on any status. On a 429 without it, OpenAI-style
 /// `x-ratelimit-reset-requests` / `x-ratelimit-reset-tokens` durations such
@@ -1096,6 +1156,78 @@ mod kind_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider's error reads as what failed, its code and status in
+    /// plain words, and the provider's message once, without the body's
+    /// JSON.
+    #[test]
+    fn provider_errors_read_in_plain_words() {
+        let flagged = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+        let event = serde_json::json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "code": "cyber_policy", "message": flagged},
+            "sequence_number": 2,
+        });
+        let error = Error::provider_error("OpenAI request failed", None, None, &event.to_string());
+        assert_eq!(
+            error.to_string(),
+            format!("OpenAI refused the request (cyber_policy): {flagged}")
+        );
+        let cases = [
+            (
+                "OpenAI request failed",
+                Some(400),
+                r#"{"error":{"message":"The request failed","type":"invalid_request_error"}}"#,
+                "OpenAI request failed (invalid_request_error, status 400): The request failed",
+            ),
+            (
+                "OpenAI request failed",
+                Some(502),
+                "<html>Bad gateway</html>",
+                "OpenAI request failed (status 502): <html>Bad gateway</html>",
+            ),
+            // A JSON body without a message adds nothing to its code.
+            (
+                "OAuth token refresh failed",
+                Some(400),
+                r#"{"error":"invalid_grant"}"#,
+                "OAuth token refresh failed (invalid_grant, status 400)",
+            ),
+            (
+                "OAuth token refresh failed",
+                Some(400),
+                r#"{"error":"invalid_grant","error_description":"The refresh token was already used."}"#,
+                "OAuth token refresh failed (invalid_grant, status 400): The refresh token was already used.",
+            ),
+            (
+                "Voyage AI",
+                Some(503),
+                r#"{"detail":"Service Unavailable"}"#,
+                "Voyage AI (status 503): Service Unavailable",
+            ),
+            (
+                "Anthropic request failed",
+                None,
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+                "Anthropic request failed (overloaded_error): Overloaded",
+            ),
+        ];
+        for (label, status, body, read) in cases {
+            let error = Error::provider_error(label, status, None, body);
+            assert_eq!(error.to_string(), read);
+        }
+        // A message of another shape stays as it is.
+        let usage = Error::ProviderError {
+            message: "Every ChatGPT account reached its usage limit".into(),
+            status: Some(429),
+            code: Some("usage_limit_reached".into()),
+            retry_after: None,
+        };
+        assert_eq!(
+            usage.to_string(),
+            "Every ChatGPT account reached its usage limit"
+        );
+    }
 
     #[test]
     fn status_and_error_codes_distinguish_outages_from_configuration_errors() {

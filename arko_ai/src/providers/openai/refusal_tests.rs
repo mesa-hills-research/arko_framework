@@ -344,9 +344,7 @@ async fn stream_error_events_without_a_code_stay_retryable() {
         let (_, error) = events(body).await;
         let error = error.unwrap();
         assert!(
-            error
-                .to_string()
-                .contains("OpenAI stream error: Fixture failure."),
+            error.to_string().ends_with("): Fixture failure."),
             "{error}"
         );
         assert_eq!(error.retry_class(), class, "{code}");

@@ -1808,8 +1808,10 @@ impl OpenAIClient {
                             trace.fail(&format!("OpenAI stream error: {message}"), Some(value));
                         }
 
+                        // The error reads the message from the body, so the
+                        // label leaves it out.
                         Err(Error::provider_error(
-                            &format!("OpenAI stream error: {message}"),
+                            "OpenAI request failed",
                             None,
                             None,
                             &value.to_string(),
