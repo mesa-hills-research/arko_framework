@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 (2026-12-04)
 
 ### Errors
 
@@ -10,6 +10,10 @@
   the error. A request that was never sent (`DaybreakUnavailable`) says so in its own words.
 - `ArkoAgentsError::LLM` and `ArkoAgentsError::TaskExecution` read as their message, without
   "LLM Error:" or "Task Execution Error:" in front.
+
+### Breaking changes
+
+- arko_agents takes arko_ai 0.5, whose types its public API holds.
 
 ## 0.11.0 (2026-12-03)
 

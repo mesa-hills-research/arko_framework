@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-04)
 
 ### ChatGPT OAuth
 
@@ -9,7 +9,8 @@
   GPT-5.6 and GPT-6 models). `chatgpt_oauth_window(id)` gives the default and the maximum. A
   window set on `LLMClient::chatgpt_windows()`, which every clone shares, applies to
   `LLMClient::max_input_tokens` (and so to the overflow guard) and to the window responses
-  report. Requests are unchanged, because the backend takes no window.
+  report. Requests are unchanged, because the backend takes no window. The windows come from the
+  catalog bundled with Codex 0.174.0, the version the Daybreak catalog request names.
 
 ### Errors
 
@@ -42,6 +43,11 @@
   version, and given at most five seconds. Each login's fetch is shared by the requests that need
   it meanwhile, without a lock held while they wait. A fetch that fails leaves the programs
   unknown, or keeps the last catalog's, which then still names `standard` but never Daybreak.
+
+### Breaking changes
+
+- `Error` has a `DaybreakUnavailable` variant, so an exhaustive `match` on it needs an arm for it.
+- `GenerationConfig` has a new public field, `openai_daybreak`, so struct literals break.
 
 ## 0.4.1 (2026-12-03)
 

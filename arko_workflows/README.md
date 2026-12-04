@@ -18,9 +18,9 @@ and your code decides which agents run and in what order.
 
 ```toml
 [dependencies]
-arko_workflows = "0.12"
-arko_agents = "0.11"
-arko_ai = "0.4"
+arko_workflows = "0.13"
+arko_agents = "0.12"
+arko_ai = "0.5"
 tokio = { version = "1", features = ["full"] }
 ```
 

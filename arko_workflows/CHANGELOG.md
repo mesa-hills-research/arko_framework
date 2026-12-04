@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (2026-12-04)
 
 ### Errors
 
@@ -11,6 +11,10 @@
   not retry it: ..."). The cause is recorded as before.
 - `WorkflowError::Agent` and `WorkflowError::Llm` read as the error they hold, without "Agent
   error:" or "LLM error:" in front.
+
+### Breaking changes
+
+- arko_workflows takes arko_ai 0.5 and arko_agents 0.12, whose types its public API holds.
 
 ## 0.12.0 (2026-12-03)
 
