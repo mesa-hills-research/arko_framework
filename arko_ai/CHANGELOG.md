@@ -11,6 +11,8 @@
   event's `message`, the first of Gemini's `errors`, Voyage AI's `detail` or an OAuth error's
   `error_description`, the first that isn't blank. A body that isn't JSON shows as it came.
   `ProviderError::message` still holds the whole body, and classification is unchanged.
+- A refusal reads "The request was refused by the model: ..." (or "by a safety classifier", "by
+  a content filter"), where it read "Model refused the request: refused by model: ...".
 
 ### Daybreak
 
@@ -19,7 +21,9 @@
   login's Codex model catalog lists for the model: Daybreak Blue (else Daybreak Red) while Daybreak
   is on, `standard` while it's off, and nothing when the catalog says nothing of the model. While
   Daybreak is on, a model that lists programs but no Daybreak one is refused before its request is
-  sent (`Error::InvalidRequest`).
+  sent, with `Error::DaybreakUnavailable` ("Daybreak isn't available for gpt-6-astra on this
+  ChatGPT login, so the request wasn't sent. Turn Daybreak off, or choose a model that offers
+  it.").
 - Turn it on or off with `LLMClient::daybreak().set_enabled`, which every clone and every account
   of the client goes by. Until then nothing changes, and no catalog is fetched.
   `LLMClient::prefetch_daybreak_catalogs` fetches each login's catalog in the background, and
