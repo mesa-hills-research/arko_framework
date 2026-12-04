@@ -29,13 +29,7 @@ use serde_json::Value;
 
 use super::{CODEX_BASE_URL, OpenAIAuth, OpenAIClient};
 use crate::error::Error;
-
-/// The Codex release whose model catalog is read, rust-v0.174.0 (openai/codex
-/// 2d42293d). The catalog lists only the models a client of this version
-/// handles. The ChatGPT context windows (`input_limit.rs`) come from the
-/// models.json bundled with the same release, so the two are updated
-/// together.
-pub(crate) const CODEX_CATALOG_VERSION: &str = "0.174.0";
+use crate::input_limit::CODEX_CATALOG_VERSION;
 
 /// How long a catalog is used before it is fetched again (Codex's
 /// `DEFAULT_MODEL_CACHE_TTL`).
