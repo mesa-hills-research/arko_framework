@@ -6,7 +6,8 @@ use crate::tool::ToolError;
 
 #[derive(Error, Debug)]
 pub enum ArkoAgentsError {
-    #[error("LLM Error: {0}")]
+    /// The model client's error, which reads as it is.
+    #[error(transparent)]
     LLM(#[from] arko_ai::Error),
 
     #[error("Tool Error: {0}")]
@@ -30,7 +31,8 @@ pub enum ArkoAgentsError {
     #[error("Runtime Error: {0}")]
     Runtime(String),
 
-    #[error("Task Execution Error: {0}")]
+    /// Why the task failed, which reads as it is.
+    #[error("{0}")]
     TaskExecution(String),
 
     #[error("Tool not found in registry: {0}")]

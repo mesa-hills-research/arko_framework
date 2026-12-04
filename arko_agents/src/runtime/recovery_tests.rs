@@ -57,7 +57,7 @@ async fn alternating_capacity_and_ordinary_failures_still_exhaust_the_attempt_li
     assert!(matches!(
         agent.task.current_state,
         TaskState::AwaitingErrorRecoveryApproval { ref error_message, .. }
-            if error_message.starts_with("Gave up after 3 attempts. ")
+            if error_message.ends_with(" Gave up after 3 attempts.")
     ));
     let delays: Vec<u64> = events_of(&mut events)
         .into_iter()
@@ -376,7 +376,7 @@ async fn responses_without_a_tool_call_are_bounded_without_an_attempt_limit() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(task.current_state, TaskState::Interrupted { ref reason } if reason.starts_with("Gave up after ")),
+        matches!(task.current_state, TaskState::Interrupted { ref reason } if reason.ends_with(" Gave up after 10 attempts.")),
         "{:?}",
         task.current_state
     );
