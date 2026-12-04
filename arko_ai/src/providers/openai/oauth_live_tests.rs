@@ -43,7 +43,8 @@ fn long_text(nonce: &str, tokens: usize) -> String {
 
 /// The backend takes a request past the default context window of the
 /// model's Codex catalog entry (272,000 tokens for most models), since the
-/// window is the client's, and the model reads the start of it.
+/// window is the client's, and the model reads the start of it. On a model
+/// whose default is larger, `OPENAI_LIVE_INPUT_TOKENS` must pass it.
 #[tokio::test]
 #[ignore = "live ChatGPT request on the plan's quota, needs a Codex login"]
 async fn the_backend_takes_input_past_the_default_window() {
@@ -98,10 +99,11 @@ async fn the_backend_takes_input_past_the_default_window() {
             "expected": first_word,
         })
     );
+    let default = crate::input_limit::chatgpt_oauth_window(&model.id).default;
     assert!(
-        response.usage.input_tokens > crate::input_limit::CHATGPT_OAUTH_MAX_INPUT_TOKENS,
-        "{:?}",
-        response.usage
+        response.usage.input_tokens > default,
+        "{} input tokens, {default} by default",
+        response.usage.input_tokens
     );
     assert!(reply.contains(&first_word), "{reply}");
 }
