@@ -498,15 +498,16 @@ impl AgentLoop {
         let message = recovery_message(&wait, &error, &note, fallback);
         let stop = recovery_stop(&error, indefinite, attempt, max_attempts, model_output);
         if let Some((reason, cause)) = stop {
-            // What failed, without the attempt, then why recovery stops.
+            // What failed, without the attempt, then why recovery stops. A
+            // request that was never sent says so itself.
             let failure = note.clone().unwrap_or_else(|| error.to_string());
+            let failure = with_fallback(failure, fallback);
+            let message = match error {
+                ai::Error::DaybreakUnavailable { .. } => failure,
+                _ => then(&failure, &reason),
+            };
             return self
-                .finish_llm_recovery(
-                    then(&with_fallback(failure, fallback), &reason),
-                    tool_call_id,
-                    cause,
-                    error_kind,
-                )
+                .finish_llm_recovery(message, tool_call_id, cause, error_kind)
                 .await;
         }
         let delay = retry_delay_for(&wait, &config, attempt, &error, model_output);

@@ -518,6 +518,32 @@ async fn error_recovery_pauses_record_their_cause() {
     ));
 }
 
+/// A request Daybreak can't be asked for on its model was never sent, and
+/// its pause says so in its own words, without a sentence on retries.
+#[tokio::test(start_paused = true)]
+async fn a_request_never_sent_pauses_with_its_own_words() {
+    let (mut agent, _events, _commands) = harness();
+    agent.task.agent_config.llm_error_policy =
+        LLMErrorPolicy::RetryThenPauseAndAwaitApproval { max_attempts: 3 };
+    let error = ai::Error::DaybreakUnavailable {
+        model: "gpt-6-astra".into(),
+    };
+    let words = error.to_string();
+    agent
+        .run_llm_attempt::<()>(async { Err(error) })
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            &agent.task.current_state,
+            TaskState::AwaitingErrorRecoveryApproval { error_message, cause: ErrorRecoveryCause::NonRetryable, .. }
+                if *error_message == words
+        ),
+        "{:?}",
+        agent.task.current_state
+    );
+}
+
 /// Runs `agent`, answering its error-recovery pause with `command`, and returns
 /// the task and the pause's cause.
 async fn run_answering_the_pause(
