@@ -425,20 +425,13 @@ impl ErrorRecoveryPolicy {
                 resets_at_unix_ms: None,
             } => return RecoveryAction::ReturnToCaller,
             ErrorRecoveryCause::ToolError => Duration::ZERO,
-            ErrorRecoveryCause::NonRetryable => {
-                return RecoveryAction::Fail(format!(
-                    "The model request can't succeed without a change to the request, a credential, or the configuration, so the workflow did not retry it: {error}"
-                ));
-            }
-            ErrorRecoveryCause::Refusal => {
-                return RecoveryAction::Fail(format!(
-                    "The model refused, and the workflow does not send a refused input again (use ErrorRecoveryPolicy::ReturnToCaller to change the input and continue): {error}"
-                ));
-            }
-            ErrorRecoveryCause::UnusableResponses => {
-                return RecoveryAction::Fail(format!(
-                    "The model's responses could not be used: {error}"
-                ));
+            // The pause's error already says what failed and that it wasn't
+            // retried, so the failure keeps it as it is. A refused input isn't
+            // sent again (ReturnToCaller lets the caller change it and go on).
+            ErrorRecoveryCause::NonRetryable
+            | ErrorRecoveryCause::Refusal
+            | ErrorRecoveryCause::UnusableResponses => {
+                return RecoveryAction::Fail(error.to_string());
             }
             // A monitor's pause stops for the application, as configured, and so
             // does a pause the execution middleware asked for (a completion
@@ -594,8 +587,9 @@ mod tests {
             ErrorRecoveryCause::Refusal,
             ErrorRecoveryCause::UnusableResponses,
         ] {
-            assert!(
-                matches!(action(&automatic, cause.clone(), 0), RecoveryAction::Fail(reason) if reason.ends_with(": boom")),
+            assert_eq!(
+                action(&automatic, cause.clone(), 0),
+                RecoveryAction::Fail("boom".into()),
                 "{cause:?}"
             );
         }

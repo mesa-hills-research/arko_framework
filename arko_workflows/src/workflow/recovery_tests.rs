@@ -1593,9 +1593,7 @@ async fn a_claude_code_agent_that_cant_start_fails_with_its_cause() {
     .expect("the run returned")
     .unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("can't succeed without a change to the request, a credential"),
+        error.to_string().starts_with("Claude Code could not start"),
         "{error}"
     );
     let result = &workflow.result().agent_results[0];
@@ -1633,7 +1631,7 @@ async fn a_claude_code_agent_that_cant_sign_in_fails_with_its_cause() {
     let error = within(workflow.run_agent("coder", "Write it."))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("a credential"), "{error}");
+    assert!(error.to_string().contains("Not logged in"), "{error}");
     let result = &workflow.result().agent_results[0];
     assert_eq!(
         result.failure_cause(),

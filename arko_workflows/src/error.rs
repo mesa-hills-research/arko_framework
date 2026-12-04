@@ -3,10 +3,12 @@ use thiserror::Error;
 /// Errors that can occur during workflow construction or execution.
 #[derive(Error, Debug)]
 pub enum WorkflowError {
-    #[error("Agent error: {0}")]
+    /// The agent's error, which reads as it is.
+    #[error(transparent)]
     Agent(#[from] arko_agents::ArkoAgentsError),
 
-    #[error("LLM error: {0}")]
+    /// The model client's error, which reads as it is.
+    #[error(transparent)]
     Llm(#[from] arko_ai::Error),
 
     #[error("Builder is missing required field '{field}'")]
