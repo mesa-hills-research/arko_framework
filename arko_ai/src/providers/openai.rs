@@ -54,6 +54,9 @@ mod reasoning_stream_tests;
 mod request_hook;
 pub use request_hook::OpenAIRequestHook;
 
+mod daybreak;
+pub use daybreak::{CyberProgram, Daybreak, DaybreakChoice, daybreak_choice};
+
 mod credential_store;
 pub use credential_store::ChatGptOAuthStore;
 
@@ -1528,12 +1531,22 @@ impl ProviderClient for OpenAIClient {
         let auth = self.snapshot_auth().await;
         let mut request = self.build_request(conversation, config, auth.is_chatgpt_oauth())?;
         request.stream = Some(true);
+        if let Some(daybreak) = &config.openai_daybreak {
+            request.access_programs = self
+                .access_programs(daybreak, &auth, &request.model)
+                .await?;
+        }
 
         let mut trace = self.begin_trace(conversation, &request, true);
         let (response, auth, summaries_dropped) = self
             .send_response_request(&mut request, auth, conversation, &mut trace)
             .await?;
         let head = ResponseHead::new(&request.model, response.headers());
+        if let (Some(daybreak), OpenAIAuth::ChatGptOAuth(credentials)) =
+            (&config.openai_daybreak, &auth)
+        {
+            daybreak.seen_etag(&credentials.account_id, response.headers());
+        }
 
         let (model, config) = (conversation.model.clone(), config.clone());
         let stream = super::idle::parse_with_idle_timeout(
@@ -2249,6 +2262,7 @@ impl OpenAIClient {
             prompt_cache_key: Some(conversation.prompt_cache_key.clone()),
             prompt_cache_options: None,
             service_tier,
+            access_programs: None,
         };
 
         if conversation.model.supports_openai_prompt_cache_options() && !is_chatgpt_oauth {
@@ -3142,6 +3156,10 @@ struct OpenAIRequest {
     prompt_cache_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt_cache_options: Option<OpenAIPromptCacheOptions>,
+    /// The cyber access program, on the ChatGPT login under Daybreak
+    /// ([`Daybreak`]), after the other settings as Codex sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access_programs: Option<daybreak::AccessPrograms>,
 }
 
 #[derive(Debug, Serialize)]

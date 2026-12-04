@@ -23,6 +23,9 @@ pub struct LLMClient {
     openai_originator: Option<String>,
     openai_user_agent: Option<String>,
     stream_idle_timeout: Option<std::time::Duration>,
+    /// Daybreak on the ChatGPT login, for every request (see
+    /// [`with_daybreak`](Self::with_daybreak)).
+    daybreak: Option<providers::openai::Daybreak>,
     /// The provider clients set while the client is in use, shared by every
     /// clone (see [`set_anthropic_client`](Self::set_anthropic_client)).
     set_clients: Arc<std::sync::RwLock<SetClients>>,
@@ -51,6 +54,7 @@ impl LLMClient {
             openai_originator: None,
             openai_user_agent: None,
             stream_idle_timeout: None,
+            daybreak: None,
             set_clients: Arc::default(),
         }
     }
@@ -668,6 +672,28 @@ impl LLMClient {
     /// The OpenRouter client the `LLMClient` was built with, for catalog
     /// access ([`fetch_models`](providers::openrouter::OpenRouterClient::fetch_models),
     /// [`model`](providers::openrouter::OpenRouterClient::model)).
+    /// Goes by `daybreak` on every OpenAI request over the ChatGPT login,
+    /// whichever client or account sends it, so a host turns Daybreak on
+    /// or off for all its agents at once. The requests of a config that
+    /// carries its own ([`GenerationConfig::openai_daybreak`]) go by that.
+    pub fn with_daybreak(mut self, daybreak: providers::openai::Daybreak) -> Self {
+        self.daybreak = Some(daybreak);
+        self
+    }
+
+    /// The Daybreak setting the requests go by, when one is set.
+    pub fn daybreak(&self) -> Option<&providers::openai::Daybreak> {
+        self.daybreak.as_ref()
+    }
+
+    /// `config` with this client's Daybreak setting, unless it has its own.
+    fn with_session_settings(&self, mut config: GenerationConfig) -> GenerationConfig {
+        if config.openai_daybreak.is_none() {
+            config.openai_daybreak = self.daybreak.clone();
+        }
+        config
+    }
+
     pub fn openrouter(&self) -> Option<&providers::openrouter::OpenRouterClient> {
         self.openrouter_client.as_ref()
     }
@@ -879,6 +905,7 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<GenerationResponse, Error> {
+        let config = self.with_session_settings(config);
         if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             return set.generate_text(conversation, &config).await;
@@ -898,6 +925,7 @@ impl LLMClient {
         conversation: &Conversation,
         config: GenerationConfig,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
+        let config = self.with_session_settings(config);
         if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             return set.generate_stream(conversation, &config).await;
