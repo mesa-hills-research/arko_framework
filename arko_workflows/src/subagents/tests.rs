@@ -1128,6 +1128,7 @@ async fn a_worker_paused_at_a_saved_error_waits_for_a_message_after_reopen() {
     )
     .await;
     let reopened = builder(&server, &workspace, SubagentsConfig::default())
+        .persistence(PersistenceConfig::new(workspace.0.join(".run")))
         .resume_from(path)
         .build()
         .unwrap();
@@ -1160,6 +1161,7 @@ async fn a_saved_content_refusal_is_reported_to_the_lead_after_reopen() {
     )
     .await;
     let reopened = builder(&server, &workspace, SubagentsConfig::default())
+        .persistence(PersistenceConfig::new(workspace.0.join(".run")))
         .resume_from(path)
         .build()
         .unwrap();
