@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Errors
+
+- `ErrorRecoveryPolicy::Automatic` fails a run at a pause for an error retrying can't fix, a
+  refusal or responses that can't be used with the pause's own error, which already says what
+  failed and that it wasn't retried. It added a sentence in front ("The model request can't
+  succeed without a change to the request, a credential, or the configuration, so the workflow did
+  not retry it: ..."). The cause is recorded as before.
+- `WorkflowError::Agent` and `WorkflowError::Llm` read as the error they hold, without "Agent
+  error:" or "LLM error:" in front.
+
 ## 0.12.0 (2026-12-03)
 
 ### A usage limit with no known reset returns to the caller
