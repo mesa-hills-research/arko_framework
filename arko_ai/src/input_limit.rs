@@ -8,10 +8,10 @@ use crate::providers::openai::OpenAIClient;
 /// The input limit, in tokens, of the ChatGPT OAuth (Codex) backend for most
 /// models by default, and for every model Codex's catalog lacks (see
 /// [`chatgpt_oauth_window`]). It is the `context_window` of most GPT-5.x and
-/// GPT-6 entries in that catalog. OpenAI does not document it. The backend
-/// takes larger requests, because the window is the client's (requests carry
-/// none), and [`ChatGptWindows`] raises it. The API accepts 922,000 input
-/// tokens for GPT-5.6 and GPT-6.
+/// GPT-6 entries in that catalog. OpenAI does not document it. The window is
+/// the client's, since requests carry none, and [`ChatGptWindows`] raises
+/// it. GPT-6 Astra took a request of 431,529 input tokens over ChatGPT OAuth.
+/// The API accepts 922,000 input tokens for GPT-5.6 and GPT-6.
 pub const CHATGPT_OAUTH_MAX_INPUT_TOKENS: usize = 272_000;
 
 /// The default ChatGPT OAuth input limit of the models whose Codex catalog
