@@ -331,7 +331,7 @@ that, and changes nothing while the request may fit:
 - Once per turn, as the turn's results (parallel calls included) go into the
   conversation, after result interceptors and distillers, it checks whether the next
   request would certainly be over the model's input limit (`LLMClient::max_input_tokens`,
-  272,000 tokens on ChatGPT OAuth). No tokenizer is used. It counts the latest request's
+  on ChatGPT OAuth the model's window there). No tokenizer is used. It counts the latest request's
   reported input, plus every byte added since (the reply and the results) at 10 bytes per
   token, more than any content packs into a token (code takes about 3.6 to 4.8 bytes per
   token, padded tables 8.6). When the request may fit, nothing changes. It is sent, and an

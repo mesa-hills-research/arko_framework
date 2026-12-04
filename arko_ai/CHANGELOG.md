@@ -6,7 +6,7 @@
 
 - A model's context window on ChatGPT OAuth can be raised, as Codex's `model_context_window`
   raises it, up to the `max_context_window` of its Codex catalog entry (872,000 tokens for
-  GPT-5.6 and GPT-6 models). `chatgpt_oauth_window(id)` gives the default and that most. A
+  GPT-5.6 and GPT-6 models). `chatgpt_oauth_window(id)` gives the default and the maximum. A
   window set on `LLMClient::chatgpt_windows()`, which every clone shares, applies to
   `LLMClient::max_input_tokens` (and so to the overflow guard) and to the window responses
   report. Requests are unchanged, because the backend takes no window.
