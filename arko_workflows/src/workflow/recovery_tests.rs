@@ -1688,7 +1688,7 @@ async fn a_claude_code_worker_can_resume_after_an_expired_login() {
     let run = workflow.subagents()[0].run_id;
     let error = "Claude Code could not authenticate: OAuth session expired";
     for attempts in 1..=2 {
-        until(|| workflow.subagents()[0].state == SubagentState::Failed).await;
+        until(|| workflow.subagents()[0].state == SubagentState::Stopped).await;
         let result = workflow.agent_result(run).unwrap();
         assert_eq!(result.status, AgentRunStatus::Paused, "{:?}", result.error);
         assert!(

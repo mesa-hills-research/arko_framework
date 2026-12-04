@@ -1004,7 +1004,8 @@ without matching error text. It doesn't change the retry class.
 | `RequestTooLarge` | The body, or one value in it, is over a size limit. | HTTP 413. `request_too_large`, `string_above_max_length`. |
 | `InvalidRequest` | Any other request the provider rejects, or arko doesn't send. | HTTP 400 or 422 without a more specific code or phrase. Image and parameter codes. `DaybreakUnavailable`. |
 | `NotFound` | The model or resource doesn't exist or isn't available. | HTTP 404. `model_not_found`, `not_found_error`. |
-| `Refusal` | The model or a filter around it declined. | `Error::Refusal`. `content_policy_violation`, `cyber_policy`. |
+| `Refusal` | The model or a filter around it declined the content. | `Error::Refusal`, `content_policy_violation`. |
+| `CyberPolicy` | OpenAI declined the request with its `cyber_policy` code. | `cyber_policy`. |
 | `Unsupported` | A feature the provider or arko doesn't support. | HTTP 501. `UnsupportedFeature`, `ModelNotSupported`. |
 | `Unknown` | Not classified. | Rate limits, capacity, server and network errors, unrecognised errors. |
 

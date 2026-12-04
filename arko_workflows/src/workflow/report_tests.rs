@@ -814,14 +814,16 @@ async fn a_dropped_report_call_leaves_the_run_to_go_on() {
     assert_eq!(saved.task().unwrap().conversation.messages.len(), length);
     drop(resumed);
 
-    // The automatic policy decides its pauses again. A refused credential
-    // fails the run rather than coming back as a pause for the caller.
     let error = workflow
         .continue_agent(&went_on, "Fail now.")
         .await
         .unwrap_err();
     assert!(
-        !matches!(error, WorkflowError::AgentPaused { .. }),
+        matches!(error, WorkflowError::AgentPaused {
+        task_id,
+        pause: crate::policy::AgentPause::ErrorRecovery { error_kind: Some(arko_ai::ErrorKind::Authentication), .. },
+        ..
+    } if task_id == first.agent_run_id),
         "{error}"
     );
 }

@@ -6117,7 +6117,7 @@ mod tests {
 
     /// An error-recovery pause is decided by its cause whichever a runtime
     /// reports first, the state change that gives the cause, or the error
-    /// needing a decision. A non-retryable cause fails the run under
+    /// needing a decision. A content refusal fails the run under
     /// `Automatic` in both orders (it was answered with an unknown cause,
     /// returned to the caller, when the error came first).
     #[tokio::test]
@@ -6143,13 +6143,13 @@ mod tests {
             .unwrap();
         let pause = || {
             AgentEvent::TaskStateChanged(TaskState::AwaitingErrorRecoveryApproval {
-                error_message: "401 refresh_token_invalidated".into(),
-                cause: arko_agents::ErrorRecoveryCause::NonRetryable,
-                error_kind: Some(arko_ai::ErrorKind::Authentication),
+                error_message: "The model refused the request.".into(),
+                cause: arko_agents::ErrorRecoveryCause::Refusal,
+                error_kind: Some(arko_ai::ErrorKind::Refusal),
             })
         };
         let error = || AgentEvent::ErrorEncountered {
-            error_message: "401 refresh_token_invalidated".into(),
+            error_message: "The model refused the request.".into(),
             requires_approval_to_retry: true,
             tool_call_id: None,
             error_kind: None,
@@ -6196,7 +6196,7 @@ mod tests {
             _ => false,
         };
         let rejected =
-            |commands: &[UserCommand]| rejected_with(commands, "401 refresh_token_invalidated");
+            |commands: &[UserCommand]| rejected_with(commands, "The model refused the request.");
         let state_first = decide(vec![pause(), error()]).await;
         let error_first = decide(vec![error(), pause()]).await;
         assert!(rejected(&state_first), "{state_first:?}");
@@ -6227,7 +6227,7 @@ mod tests {
         // (a refusal change the runtime can't apply) is decided by its
         // cause, and its own text is what the host is told.
         let resumed = decide_from(
-            Some(arko_agents::ErrorRecoveryCause::NonRetryable),
+            Some(arko_agents::ErrorRecoveryCause::Refusal),
             vec![AgentEvent::ErrorEncountered {
                 error_message: "Could not resolve the refusal: no refused input".into(),
                 requires_approval_to_retry: true,
