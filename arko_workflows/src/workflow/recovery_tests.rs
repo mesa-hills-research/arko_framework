@@ -1567,12 +1567,9 @@ impl Drop for FakeClaude {
     }
 }
 
-/// A Claude Code agent whose CLI can't start fails under `Automatic`, as an
-/// agent of arko's own runtime does for an error retrying can't fix. The
-/// runtime reports the pause's cause before the error, so the policy sees
-/// it (it saw an unknown cause before, and returned the agent paused).
+/// A Claude Code agent whose CLI can't start pauses with that error.
 #[tokio::test]
-async fn a_claude_code_agent_that_cant_start_fails_with_its_cause() {
+async fn a_claude_code_agent_that_cant_start_pauses_with_its_cause() {
     let workspace = Workspace::new();
     let fake = FakeClaude::new(json!([]));
     let mut config = fake.agent();
@@ -1593,56 +1590,143 @@ async fn a_claude_code_agent_that_cant_start_fails_with_its_cause() {
     .expect("the run returned")
     .unwrap_err();
     assert!(
-        error.to_string().starts_with("Claude Code could not start"),
+        matches!(error, WorkflowError::AgentPaused {
+        pause: crate::policy::AgentPause::ErrorRecovery {
+            cause: arko_agents::ErrorRecoveryCause::NonRetryable,
+            ref error,
+            ..
+        }, ..
+    } if error.starts_with("Claude Code could not start")),
         "{error}"
     );
-    let result = &workflow.result().agent_results[0];
-    assert_eq!(result.status, AgentRunStatus::Failed);
     assert_eq!(
-        result.failure_cause(),
-        Some(&arko_agents::ErrorRecoveryCause::NonRetryable)
-    );
-    assert!(
-        result
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("Claude Code could not start")
+        workflow.result().agent_results[0].status,
+        AgentRunStatus::Paused
     );
 }
 
-/// A Claude Code agent that isn't signed in (or whose login expired) fails
-/// under `Automatic` with that cause. Claude Code starts, and reports it
-/// on the first turn, as `authentication_failed` (it was retried for ever,
-/// as a session failure).
 #[tokio::test]
-async fn a_claude_code_agent_that_cant_sign_in_fails_with_its_cause() {
+async fn a_claude_code_request_too_large_to_send_pauses_without_retrying() {
     let workspace = Workspace::new();
-    let fake = FakeClaude::new(json!([[
-        {"api_error": "authentication_failed", "text": "Not logged in · Please run /login", "status": null},
-    ]]));
+    let fake = FakeClaude::new(json!([
+        [{"api_error": "invalid_request", "text": "Prompt is too long", "status": 400}],
+        [{"tool": "mcp__arko__complete_task", "input": {"summary": "Retried."}}],
+    ]));
     let workflow = Workflow::builder()
-        .name("cant-sign-in")
+        .name("request-too-large")
         .workspace(&workspace.0)
         .llm_client(Arc::new(arko_ai::LLMClient::new()))
         .agent("coder", fake.agent())
+        .recovery_waits(crate::policy::RecoveryWaits {
+            initial: Duration::ZERO,
+            max: Duration::ZERO,
+            max_jitter: Duration::ZERO,
+            ..Default::default()
+        })
         .build()
         .unwrap();
-    let error = within(workflow.run_agent("coder", "Write it."))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("Not logged in"), "{error}");
-    let result = &workflow.result().agent_results[0];
-    assert_eq!(
-        result.failure_cause(),
-        Some(&arko_agents::ErrorRecoveryCause::NonRetryable)
-    );
+    let result = within(workflow.run_agent("coder", "Count the files.")).await;
     assert!(
-        result.error.as_deref().unwrap().contains("Not logged in"),
-        "{:?}",
-        result.error
+        matches!(
+            result,
+            Err(WorkflowError::AgentPaused {
+                pause: crate::policy::AgentPause::ErrorRecovery {
+                    error_kind: Some(arko_ai::ErrorKind::ContextOverflow),
+                    ..
+                },
+                ..
+            })
+        ),
+        "{result:?}"
     );
-    assert_eq!(fake.logged("argv").len(), 1, "not retried");
+    assert_eq!(fake.logged("user").len(), 1);
+}
+
+/// A worker stays in the same Claude Code session after its login expires.
+#[tokio::test]
+async fn a_claude_code_worker_can_resume_after_an_expired_login() {
+    use crate::policy::AgentPause;
+    use crate::subagents::{SubagentState, SubagentsConfig};
+    let workspace = Workspace::new();
+    let expired = json!([{"api_error": "authentication_failed", "text": "OAuth session expired", "status": 401}]);
+    let fake = FakeClaude::new(json!([
+        expired, expired,
+        [{"tool": "mcp__arko__complete_task", "input": {"summary": "Counted."}}],
+    ]));
+    let workflow = Workflow::builder()
+        .name("expired-login")
+        .workspace(&workspace.0)
+        .llm_client(Arc::new(arko_ai::LLMClient::new()))
+        .agent("lead", agent_config("Lead"))
+        .agent("worker", fake.agent())
+        .workflow_services(
+            WorkflowServicesConfig::default()
+                .allow_caller("lead")
+                .allow_target("worker"),
+        )
+        .subagents(SubagentsConfig::default())
+        .build()
+        .unwrap();
+    let ctx = workflow.context();
+    let lead = uuid::Uuid::new_v4();
+    within(ctx.subagents.start(
+        ctx,
+        lead,
+        "lead",
+        0,
+        &ctx.workspace,
+        "worker",
+        "Count the files.",
+        None,
+        false,
+        None,
+        None,
+        Default::default(),
+    ))
+    .await
+    .unwrap();
+    let run = workflow.subagents()[0].run_id;
+    let error = "Claude Code could not authenticate: OAuth session expired";
+    for attempts in 1..=2 {
+        until(|| workflow.subagents()[0].state == SubagentState::Failed).await;
+        let result = workflow.agent_result(run).unwrap();
+        assert_eq!(result.status, AgentRunStatus::Paused, "{:?}", result.error);
+        assert!(
+            matches!(AgentPause::of(&result.task().unwrap().current_state),
+            Some(AgentPause::ErrorRecovery {
+                error: ref reason,
+                cause: arko_agents::ErrorRecoveryCause::NonRetryable,
+                error_kind: Some(arko_ai::ErrorKind::Authentication),
+            }) if reason == error)
+        );
+        assert_eq!(fake.logged("user").len(), attempts);
+        ctx.subagents
+            .message(ctx, lead, "r1", "Continue counting.")
+            .unwrap();
+    }
+    until(|| workflow.subagents()[0].state == SubagentState::Finished).await;
+    assert_eq!(workflow.agent_result(run).unwrap().summary, "Counted.");
+    let argv = fake.logged("argv");
+    let session = argv[0]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|arg| arg.as_str()?.strip_prefix("--session-id="))
+        .unwrap();
+    assert_eq!(argv.len(), 3);
+    for launch in &argv[1..] {
+        assert!(
+            launch["argv"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("--resume={session}")))
+        );
+    }
+    let last = &fake.logged("user")[2];
+    assert!(
+        last["history"].to_string().contains("Count the files."),
+        "{last}"
+    );
 }
 
 /// A Claude Code agent's refused input can't be changed (Claude Code keeps

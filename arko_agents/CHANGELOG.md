@@ -4,6 +4,7 @@
 
 ### Errors
 
+- A provider's content refusal records a refusal, distinct from OpenAI's `cyber_policy` error.
 - The error a recovery stops on says what failed first, then whether it was retried: "It wasn't
   retried, since a retry would fail the same way." or "Gave up after 10 attempts.". It read
   "Retrying won't fix this. The request, a credential or the configuration must change." before

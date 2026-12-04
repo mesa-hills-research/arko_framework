@@ -1347,15 +1347,27 @@ impl Board {
                     )
                 } else {
                     let error = match &outcome {
+                        Err(WorkflowError::AgentPaused {
+                            pause: AgentPause::ErrorRecovery { error, .. },
+                            ..
+                        }) => error.clone(),
                         Ok(result) => result
                             .error
                             .clone()
                             .unwrap_or_else(|| format!("its run ended {:?}", result.status)),
                         Err(error) => error.to_string(),
                     };
-                    let resumable = result.as_ref().is_some_and(resumable);
-                    let next = if resumable {
-                        "\n\nmessage_agent continues it from where it was."
+                    let refused = result.as_ref().and_then(AgentResult::failure_cause)
+                        == Some(&arko_agents::ErrorRecoveryCause::Refusal);
+                    let heading = if refused {
+                        format!("{handle} (agent `{agent}`)'s model refused the task.")
+                    } else {
+                        format!("{handle} (agent `{agent}`) stopped with an error:")
+                    };
+                    let next = if refused {
+                        "\n\nThis run can't continue."
+                    } else if result.as_ref().is_some_and(resumable) {
+                        "\n\nmessage_agent continues it where it stopped."
                     } else {
                         "\n\nIts run can't go on: start a new one if the work is still needed."
                     };
@@ -1366,7 +1378,7 @@ impl Board {
                     (
                         SubagentState::Failed,
                         MailKind::Failed,
-                        format!("{handle} (agent `{agent}`) stopped with an error:"),
+                        heading,
                         format!("{error}{workers}{next}"),
                         SubagentEventKind::Failed { error },
                     )

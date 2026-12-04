@@ -14,6 +14,7 @@
 
 ### Errors
 
+- OpenAI's `cyber_policy` error has its own kind, `ErrorKind::CyberPolicy`.
 - A provider's error reads as what failed, its code and HTTP status, and the provider's own message
   once, such as "OpenAI refused the request (cyber_policy): This content was flagged for possible
   cybersecurity risk. ...". It read "Provider error (status None, code Some("cyber_policy")): OpenAI

@@ -1014,6 +1014,105 @@ async fn start_worker(workflow: &Workflow, caller: Uuid, task: &str) -> Uuid {
 }
 
 #[tokio::test]
+async fn model_errors_a_lead_can_resume() {
+    use crate::policy::AgentPause;
+    use crate::test_support::{Reply, text_turn};
+    use arko_agents::{ErrorRecoveryCause, LLMErrorPolicy};
+    use arko_ai::ErrorKind;
+
+    let cases = [
+        (401, "invalid_api_key", ErrorKind::Authentication),
+        (403, "permission_denied", ErrorKind::Permission),
+        (404, "model_not_found", ErrorKind::NotFound),
+        (400, "context_length_exceeded", ErrorKind::ContextOverflow),
+        (413, "request_too_large", ErrorKind::RequestTooLarge),
+        (400, "cyber_policy", ErrorKind::CyberPolicy),
+        (200, "unusable", ErrorKind::Unknown),
+        (400, "content_policy_violation", ErrorKind::Refusal),
+    ];
+    for (status, code, kind) in cases {
+        let server = ResponsesServer::start_async(move |n, _| {
+            let reply = match (n, status) {
+                (0, 200) => Reply::Stream(text_turn("m1", "No tool call.")),
+                (0, _) => Reply::Status {
+                    status,
+                    retry_after: None,
+                    body: json!({"error": {"code": code, "message": "The request was rejected."}})
+                        .to_string(),
+                },
+                _ => Reply::Stream(complete_turn("m2", "Counted.")),
+            };
+            Box::pin(async move { Some(reply) })
+        })
+        .await;
+        let workspace = Workspace::new();
+        let mut worker = agent_config("Worker");
+        worker.llm_error_policy =
+            LLMErrorPolicy::RetryThenPauseAndAwaitApproval { max_attempts: 1 };
+        let workflow = builder_with(&server, &workspace, SubagentsConfig::default(), worker)
+            .build()
+            .unwrap();
+        let ctx = workflow.context();
+        let lead = Uuid::new_v4();
+        let id = start_worker(&workflow, lead, "Count the files.").await;
+        until(|| workflow.subagents()[0].state == SubagentState::Failed).await;
+        let run = workflow.agent_result(id).unwrap();
+        let mail = ctx.subagents.pending(lead);
+        assert_eq!(server.bodies().len(), 1, "{code}");
+        if code == "content_policy_violation" {
+            assert_eq!(run.status, AgentRunStatus::Failed, "{code}");
+            assert_eq!(run.failure_cause(), Some(&ErrorRecoveryCause::Refusal));
+            assert!(mail[0].heading.contains("refused the task"), "{mail:?}");
+            assert!(ctx.subagents.message(ctx, lead, "r1", "Continue.").is_err());
+            continue;
+        }
+        let pause = AgentPause::of(&run.task().unwrap().current_state);
+        assert_eq!(
+            run.status,
+            AgentRunStatus::Paused,
+            "{code}: {:?}",
+            run.error
+        );
+        let Some(AgentPause::ErrorRecovery {
+            error,
+            cause,
+            error_kind,
+        }) = pause
+        else {
+            panic!("{code}: {pause:?}");
+        };
+        assert_eq!(
+            cause,
+            if status == 200 {
+                ErrorRecoveryCause::UnusableResponses
+            } else {
+                ErrorRecoveryCause::NonRetryable
+            },
+            "{code}"
+        );
+        assert_eq!(
+            error_kind,
+            (kind != ErrorKind::Unknown).then_some(kind),
+            "{code}"
+        );
+        assert!(mail[0].body.contains(&error), "{mail:?}");
+        assert!(
+            mail[0].body.contains("message_agent continues it"),
+            "{mail:?}"
+        );
+        ctx.subagents.message(ctx, lead, "r1", "Continue.").unwrap();
+        until(|| workflow.subagents()[0].state == SubagentState::Finished).await;
+        assert_eq!(workflow.agent_result(id).unwrap().summary, "Counted.");
+        let bodies = server.bodies();
+        assert_eq!(bodies.len(), 2, "{code}");
+        assert!(
+            bodies[1].contains("Count the files.") && bodies[1].contains("Continue."),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_host_stop_of_a_queued_subagent_saves_news_and_allows_restart() {
     let server = serve(vec![("r1", vec![("gate", json!({}))])]).await;
     let workspace = Workspace::new();

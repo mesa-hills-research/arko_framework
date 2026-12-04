@@ -5664,30 +5664,6 @@ impl ExternalCliRun {
                 &message,
             );
             self.error_kind = Some(kind).filter(|kind| *kind != arko_ai::ErrorKind::Unknown);
-            // Failures retrying doesn't fix. Claude Code isn't signed in, or
-            // its login expired or was revoked (a new login is needed), its
-            // account can't be billed (a credit or spend wall), or its
-            // organization or plan may not use what was asked.
-            let lasting = match kind {
-                arko_ai::ErrorKind::Authentication => Some("could not authenticate"),
-                arko_ai::ErrorKind::Billing => Some("can't bill its account"),
-                arko_ai::ErrorKind::Permission => Some("isn't allowed to make the request"),
-                _ => None,
-            };
-            if let Some(what) = lasting {
-                self.pause_on_error(
-                    format!("Claude Code {what}: {message}"),
-                    ErrorRecoveryCause::NonRetryable,
-                )
-                .await?;
-                return Ok(Some(
-                    if matches!(self.task.current_state, TaskState::Interrupted { .. }) {
-                        SessionEnd::Stop
-                    } else {
-                        SessionEnd::Wait
-                    },
-                ));
-            }
             if kind == arko_ai::ErrorKind::ContextOverflow
                 && self.compacts()
                 && !self.handover_due()
@@ -5707,7 +5683,31 @@ impl ExternalCliRun {
             {
                 return Ok(Some(SessionEnd::Restart));
             }
-            return self.session_failed(message).await.map(Some);
+            use arko_ai::ErrorKind;
+            let message = match kind {
+                ErrorKind::Authentication => {
+                    format!("Claude Code could not authenticate: {message}")
+                }
+                ErrorKind::Billing => format!("Claude Code can't bill its account: {message}"),
+                ErrorKind::Permission => {
+                    format!("Claude Code isn't allowed to make the request: {message}")
+                }
+                ErrorKind::ContextOverflow
+                | ErrorKind::RequestTooLarge
+                | ErrorKind::InvalidRequest
+                | ErrorKind::NotFound
+                | ErrorKind::Unsupported => message,
+                _ => return self.session_failed(message).await.map(Some),
+            };
+            self.pause_on_error(message, ErrorRecoveryCause::NonRetryable)
+                .await?;
+            return Ok(Some(
+                if matches!(self.task.current_state, TaskState::Interrupted { .. }) {
+                    SessionEnd::Stop
+                } else {
+                    SessionEnd::Wait
+                },
+            ));
         }
         // The final reply of an agent whose reply in text ends the task. It is a
         // turn that ends with text, other than those above (Claude Code was

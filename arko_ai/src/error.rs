@@ -47,6 +47,8 @@ pub enum ErrorKind {
     /// The model or a filter around it declined the request (a policy
     /// block).
     Refusal,
+    /// OpenAI declined the request with its `cyber_policy` code.
+    CyberPolicy,
     /// A feature the provider or arko doesn't support.
     Unsupported,
     /// Not classified. Also what a kind added by a later version loads as.
@@ -124,7 +126,7 @@ const KIND_CODES: &[(&str, ErrorKind)] = &[
     ("content_policy_violation", ErrorKind::Refusal),
     ("refusal", ErrorKind::Refusal),
     ("bio_policy", ErrorKind::Refusal),
-    ("cyber_policy", ErrorKind::Refusal),
+    ("cyber_policy", ErrorKind::CyberPolicy),
     ("misalignment_policy_violation", ErrorKind::Refusal),
     ("image_content_policy_violation", ErrorKind::Refusal),
     // Unsupported operations.
@@ -244,6 +246,7 @@ impl ErrorKind {
             Self::InvalidRequest => "invalid_request",
             Self::NotFound => "not_found",
             Self::Refusal => "refusal",
+            Self::CyberPolicy => "cyber_policy",
             Self::Unsupported => "unsupported",
             Self::Unknown => "unknown",
         }
@@ -880,7 +883,10 @@ fn provider_error_text(message: &str, status: Option<u16>, code: Option<&str>) -
         Ok(value) => body_message(&value).unwrap_or_default(),
         Err(_) => body.trim().to_string(),
     };
-    let refused = provider_error_kind(status, code, message) == ErrorKind::Refusal;
+    let refused = matches!(
+        provider_error_kind(status, code, message),
+        ErrorKind::Refusal | ErrorKind::CyberPolicy
+    );
     let mut said = match label.strip_suffix(" request failed") {
         Some(provider) if refused => format!("{provider} refused the request"),
         _ => label.to_string(),
@@ -1187,6 +1193,7 @@ mod tests {
             "sequence_number": 2,
         });
         let error = Error::provider_error("OpenAI request failed", None, None, &event.to_string());
+        assert_eq!(error.kind(), ErrorKind::CyberPolicy);
         assert_eq!(
             error.to_string(),
             format!("OpenAI refused the request (cyber_policy): {flagged}")

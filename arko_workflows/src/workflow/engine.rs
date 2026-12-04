@@ -1227,8 +1227,11 @@ async fn answer_recovery_pause(
         // A completion a verifier could not review is left paused even inside
         // another agent's call, and the run call returns `VerifierFailed` at
         // once, so nothing waits on the pause.
-        RecoveryAction::ReturnToCaller
-            if nested && cause != arko_agents::ErrorRecoveryCause::Middleware =>
+        RecoveryAction::ReturnToCaller | RecoveryAction::AwaitFix
+            if nested
+                && cause != arko_agents::ErrorRecoveryCause::Middleware
+                && !(action == RecoveryAction::AwaitFix
+                    && ctx.subagents.is_subagent(agent_run_id)) =>
         {
             Err(nested_cannot_pause(
                 ctx,
@@ -1239,7 +1242,7 @@ async fn answer_recovery_pause(
                 ),
             ))
         }
-        RecoveryAction::ReturnToCaller => {
+        RecoveryAction::ReturnToCaller | RecoveryAction::AwaitFix => {
             pause_for_caller(
                 agent_name,
                 agent_run_id,

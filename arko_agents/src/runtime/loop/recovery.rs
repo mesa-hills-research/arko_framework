@@ -124,7 +124,7 @@ fn recovery_stop(
     if !error.is_retryable() {
         Some((
             NOT_RETRIED.to_string(),
-            if matches!(error, ai::Error::Refusal(_)) {
+            if error.kind() == ai::ErrorKind::Refusal {
                 ErrorRecoveryCause::Refusal
             } else {
                 ErrorRecoveryCause::NonRetryable

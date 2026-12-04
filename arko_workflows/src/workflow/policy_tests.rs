@@ -539,10 +539,9 @@ async fn an_agent_driven_through_into_parts_keeps_its_command_timeout() {
     );
 }
 
-/// `Automatic` fails a run clearly on an error retrying can't fix, without
-/// sending it again, and `OnWorkflowFailed` fires once.
+/// `Automatic` preserves a pause for an error retrying can't fix.
 #[tokio::test]
-async fn automatic_recovery_fails_clearly_on_an_error_retrying_cant_fix() {
+async fn automatic_recovery_pauses_on_an_error_retrying_cant_fix() {
     let workspace = Workspace::new();
     let server = scripted(|_| status(401)).await;
     let hooks = HookCounts::default();
@@ -553,20 +552,24 @@ async fn automatic_recovery_fails_clearly_on_an_error_retrying_cant_fix() {
     let error = within(workflow.run_agent("coder", "Write it."))
         .await
         .unwrap_err();
-    let WorkflowError::Agent(arko_agents::ArkoAgentsError::TaskExecution(reason)) = &error else {
+    let WorkflowError::AgentPaused {
+        pause: AgentPause::ErrorRecovery { error: reason, .. },
+        ..
+    } = &error
+    else {
         panic!("{error:?}");
     };
-    // The failure is the agent's own error, which says it wasn't retried.
     assert!(
         reason.ends_with("It wasn't retried, since a retry would fail the same way."),
         "{reason}"
     );
     assert_eq!(server.requests(), 1);
-    assert_eq!(hooks.get(HookPoint::OnWorkflowFailed), 1);
-    assert_eq!(hooks.get(HookPoint::PostAgentFailure), 1);
+    assert_eq!(hooks.get(HookPoint::OnWorkflowFailed), 0);
+    assert_eq!(hooks.get(HookPoint::PostAgentFailure), 0);
+    assert_eq!(hooks.get(HookPoint::OnAgentPaused), 1);
     assert_eq!(
         workflow.result().agent_results[0].status,
-        AgentRunStatus::Failed
+        AgentRunStatus::Paused
     );
 }
 
@@ -577,7 +580,7 @@ async fn automatic_recovery_fails_clearly_on_an_error_retrying_cant_fix() {
 #[tokio::test]
 async fn a_failure_at_a_pause_records_its_cause() {
     let workspace = Workspace::new();
-    let server = scripted(|_| status(401)).await;
+    let server = scripted(|_| refusal()).await;
     let causes = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let workflow = builder(&server, &workspace, agent_config("Friendly Coder"))
         .hook(HookPoint::PostAgentFailure, {
@@ -598,26 +601,19 @@ async fn a_failure_at_a_pause_records_its_cause() {
             .is_err()
     );
     let result = &workflow.result().agent_results[0];
-    assert_eq!(
-        result.failure_cause(),
-        Some(&ErrorRecoveryCause::NonRetryable)
-    );
-    // A 401, meaning the credential is lost.
-    assert_eq!(
-        result.failure_kind(),
-        Some(arko_ai::ErrorKind::Authentication)
-    );
+    assert_eq!(result.failure_cause(), Some(&ErrorRecoveryCause::Refusal));
+    assert_eq!(result.failure_kind(), Some(arko_ai::ErrorKind::Refusal));
     assert!(matches!(
         &result.task().unwrap().current_state,
         arko_agents::TaskState::Failed {
-            cause: Some(ErrorRecoveryCause::NonRetryable),
-            error_kind: Some(arko_ai::ErrorKind::Authentication),
+            cause: Some(ErrorRecoveryCause::Refusal),
+            error_kind: Some(arko_ai::ErrorKind::Refusal),
             ..
         }
     ));
     assert_eq!(
         *causes.lock(),
-        [(Some(json!("non_retryable")), Some(json!("authentication")))]
+        [(Some(json!("refusal")), Some(json!("refusal")))]
     );
     // A run that didn't fail has none.
     let workspace = Workspace::new();
@@ -882,7 +878,7 @@ async fn one_agent_pausing_in_a_parallel_run_is_not_a_failure() {
 #[tokio::test]
 async fn workflow_failed_fires_once_per_call() {
     let workspace = Workspace::new();
-    let server = scripted(|_| status(401)).await;
+    let server = scripted(|_| refusal()).await;
     let hooks = HookCounts::default();
     let workflow = hooks
         .register(
@@ -1133,7 +1129,7 @@ async fn a_message_taken_but_not_added_reaches_the_continued_run_once() {
     assert!(context.messages.pending("lead").is_empty());
 }
 
-/// A server answering by prompt, `Fail.` with a 401 (the run fails),
+/// A server answering by prompt, `Fail.` with a content refusal (the run fails),
 /// `Hold.` never (until `release` is notified), anything else completing.
 async fn by_prompt(release: Arc<tokio::sync::Notify>) -> ResponsesServer {
     ResponsesServer::start_async(move |_, body| {
@@ -1141,7 +1137,7 @@ async fn by_prompt(release: Arc<tokio::sync::Notify>) -> ResponsesServer {
         Box::pin(async move {
             let text = user_text(&body);
             if text.contains("Fail.") {
-                Some(status(401))
+                Some(refusal())
             } else if text.contains("Hold.") {
                 release.notified().await;
                 Some(done())
