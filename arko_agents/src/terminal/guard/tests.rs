@@ -2262,14 +2262,20 @@ fn an_unknown_start_is_checked_from_the_root_by_what_follows() {
 
 // ------------------------------------------------------------ file writes
 
-/// A new directory in the temporary directory, removed when dropped.
+/// A new directory in the build's target directory, removed when dropped.
+/// macOS keeps the temporary directory under `/private/var`, which the
+/// guard protects as a system directory, so a home made there would be
+/// refused every write.
 #[cfg(unix)]
 struct Scratch(PathBuf);
 
 #[cfg(unix)]
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("arko-guard-{}", uuid::Uuid::new_v4()));
+        // The test binary is `<target>/<profile>/deps/<name>`.
+        let binary = std::env::current_exe().unwrap();
+        let profile = binary.parent().and_then(Path::parent).unwrap();
+        let path = profile.join(format!("arko-guard-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         Self(path.canonicalize().unwrap())
     }
@@ -2282,12 +2288,12 @@ impl Drop for Scratch {
     }
 }
 
-/// A home directory in a temporary directory, with `.ssh`,
+/// A home directory in a [`Scratch`] directory, with `.ssh`,
 /// `Desktop/app/src`, the link `Desktop/app/keys` to `.ssh`, the link
 /// `Desktop/app/gone` to a missing file, in `Desktop/app/a` the links `d` to
 /// `Desktop/app/b`, `link` to `.ssh` and `etc` to `/etc`, and beside the
-/// home `app-link` to `Desktop/app` and `scratch`, the temporary directory.
-/// The host is started in `start`, below the home.
+/// home `app-link` to `Desktop/app` and `scratch`, which the host lists as
+/// its temporary directory. The host is started in `start`, below the home.
 #[cfg(unix)]
 fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
     use std::os::unix::fs::symlink;
