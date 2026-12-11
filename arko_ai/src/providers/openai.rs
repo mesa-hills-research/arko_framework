@@ -91,9 +91,10 @@ const ROUTING_HINT_HEADER: &str = "x-codex-routing-hint";
 /// sends `service_tier: "priority"` for over ChatGPT sign-in
 /// (`ModelInfo::service_tier_for_request` in
 /// `codex-rs/protocol/src/openai_models.rs`). From
-/// `codex-rs/models-manager/models.json` at openai/codex 6c0cee50, less
+/// `codex-rs/models-manager/models.json` at openai/codex 219674a3, less
 /// Codex's hidden approval-review model (`codex-auto-review`).
 const CHATGPT_FAST_MODE_MODELS: &[&str] = &[
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
     "gpt-6-astra",
@@ -4301,6 +4302,7 @@ mod tests {
         // ChatGPT OAuth, with Fast mode as Codex sends it, on every model its
         // catalog offers it for (GPT-5.5 by its undated ID)...
         for model in [
+            Model::openai_gpt_6_3_astra(),
             Model::openai_gpt_6_2_sol(),
             Model::openai_gpt_6_2_astra(),
             Model::openai_gpt_6_astra(),

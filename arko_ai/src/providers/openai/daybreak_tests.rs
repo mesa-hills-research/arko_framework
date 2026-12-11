@@ -270,7 +270,7 @@ async fn requests_name_the_program_the_catalog_lists() {
         assert!(
             catalog
                 .head
-                .starts_with("GET /models?client_version=0.174.0 "),
+                .starts_with("GET /models?client_version=0.177.1 "),
             "{}",
             catalog.head
         );

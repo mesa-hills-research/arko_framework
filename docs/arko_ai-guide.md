@@ -447,8 +447,8 @@ and warns once when configured.
 
 `GenerationConfig::with_openai_service_tier(Fast)`
 works on a subscription as Codex's Fast mode does. It sends `service_tier: "priority"` in
-the body of every request it is set for, on the models Codex's catalog offers it for (GPT-6.2
-Sol and Astra, GPT-6 Astra, Sol, Luna, 6.1 Sol and 6.1 Terra, GPT-5.6 Sol, Terra and Luna, and
+the body of every request it is set for, on the models Codex's catalog offers it for (GPT-6.3
+Astra, GPT-6.2 Sol and Astra, GPT-6 Astra, Sol, Luna, 6.1 Sol and 6.1 Terra, GPT-5.6 Sol, Terra and Luna, and
 GPT-5.5), and fails with
 `Error::InvalidRequest` on other models. Every OAuth request also carries Codex's `x-codex-routing-hint` header,
 `model=<model>`, with `;tier=priority` in Fast mode. Codex's catalog describes Fast mode
@@ -528,7 +528,7 @@ while let Some(model) = unconfirmed.recv().await {
 Every clone and every account of the client goes by its `daybreak()`. Until it is turned on or
 off, requests name no program and no catalog is fetched. API-key requests name none.
 
-The catalog (`GET {base}/models?client_version=0.174.0`) is fetched when a request needs it and it
+The catalog (`GET {base}/models?client_version=0.177.1`) is fetched when a request needs it and it
 is older than five minutes or a response's `X-Models-Etag` named another version. A fetch may take
 five seconds, and the requests that need it meanwhile wait for that one fetch, with no lock held.
 A failed fetch leaves the programs unknown. When an earlier catalog was read, its programs are

@@ -20,23 +20,26 @@ pub const CHATGPT_OAUTH_MAX_INPUT_TOKENS: usize = 272_000;
 /// for GPT-6.2 Sol and GPT-6.1 Sol.
 pub const CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS: usize = 500_000;
 
-/// The Codex release whose model catalog the ChatGPT login reads, rust-v0.174.0
-/// (openai/codex 2d42293d). Daybreak's catalog request sends it as
+/// The Codex release whose model catalog the ChatGPT login reads, rust-v0.177.1
+/// (openai/codex 68bee04c). Daybreak's catalog request sends it as
 /// `client_version`, and the backend lists only the models a client of this
 /// version handles. `CHATGPT_WINDOWS` comes from the models.json bundled
 /// with the same release, so the two are refreshed together.
-pub(crate) const CODEX_CATALOG_VERSION: &str = "0.174.0";
+pub(crate) const CODEX_CATALOG_VERSION: &str = "0.177.1";
 
 /// Each model's context window on the ChatGPT login, as `(id,
 /// context_window, max_context_window)` from Codex's bundled model catalog
-/// (`codex-rs/models-manager/models.json` at rust-v0.174.0, openai/codex
-/// 2d42293d), for the models in this crate's registry. It is refreshed with
+/// (`codex-rs/models-manager/models.json` at rust-v0.177.1, openai/codex
+/// 68bee04c), for the models in this crate's registry. GPT-6.3 Astra, whose
+/// entry asks for Codex 0.177.0 or later, joined the catalog after that
+/// release (openai/codex 219674a3). It is refreshed with
 /// [`CODEX_CATALOG_VERSION`]. Codex uses `context_window` unless its
 /// `model_context_window` setting asks for more, which it holds to
 /// `max_context_window` (`with_config_overrides` in
 /// `codex-rs/models-manager/src/model_info.rs`). Requests carry no window,
 /// so the window only decides when the client compacts or hands over.
 const CHATGPT_WINDOWS: &[(&str, usize, usize)] = &[
+    ("gpt-6.3-astra", 272_000, 872_000),
     ("gpt-6.2-sol", 500_000, 872_000),
     ("gpt-6.2-astra", 272_000, 872_000),
     ("gpt-6-astra", 272_000, 872_000),
@@ -212,10 +215,12 @@ mod tests {
 
     /// Each OpenAI model's limit over ChatGPT OAuth follows the
     /// `context_window` of its Codex catalog entry
-    /// (`codex-rs/models-manager/models.json` at rust-v0.174.0).
+    /// (`codex-rs/models-manager/models.json` at rust-v0.177.1, and at
+    /// openai/codex 219674a3 for GPT-6.3 Astra).
     #[test]
     fn chatgpt_oauth_limits_follow_codex_catalog_context_windows() {
         for (id, limit) in [
+            ("gpt-6.3-astra", 272_000),
             ("gpt-6.2-sol", 500_000),
             ("gpt-6.1-sol", 500_000),
             ("gpt-6.1-terra", 500_000),
@@ -247,6 +252,7 @@ mod tests {
     #[test]
     fn chatgpt_windows_rise_to_the_codex_catalog_max() {
         for (id, default, max) in [
+            ("gpt-6.3-astra", 272_000, 872_000),
             ("gpt-6.2-sol", 500_000, 872_000),
             ("gpt-6.2-astra", 272_000, 872_000),
             ("gpt-6-astra", 272_000, 872_000),
