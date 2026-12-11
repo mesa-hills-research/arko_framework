@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.1 (2026-12-11)
+
+### Models
+
+- Reasoning replays between GPT-6.3 Astra and the GPT-5.6, GPT-6 and GPT-6.2 models, which share
+  Codex's compaction family.
+
+### Dependencies
+
+- Takes arko_ai 0.5.1.
+
 ## 0.12.0 (2026-12-04)
 
 ### Errors

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.1 (2026-12-11)
+
+### Models
+
+- GPT-6.3 Astra, at GPT-6.2 Astra's prices and limits, with 922K input of a 1.05M context, 128K
+  output, image input and Fast mode at twice the price. It takes low, medium, high, xhigh and max
+  effort, and its requests send the system prompt as a developer message at the start of the
+  input, as GPT-6.2's do. It has no pro reasoning mode, so an API-key request with
+  `openai_reasoning_mode` set to `Pro` fails with `Error::InvalidRequest`.
+  `Model::openai_gpt_6_3_astra` builds it and `Model::is_openai_gpt_6_3_astra` tells it apart.
+
+### ChatGPT OAuth
+
+- GPT-6.3 Astra has a 272,000-token window on the ChatGPT login, which a host can raise to
+  872,000, and takes Fast mode there, as Codex's catalog gives it.
+- Daybreak's catalog request names Codex 0.177.1, where it named 0.174.0, since the catalog
+  lists GPT-6.3 Astra only for Codex 0.177.0 and later. The other models keep their windows.
+
 ## 0.5.0 (2026-12-04)
 
 ### ChatGPT OAuth
