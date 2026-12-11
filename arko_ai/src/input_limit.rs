@@ -24,7 +24,8 @@ pub const CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS: usize = 500_000;
 /// (openai/codex 68bee04c). Daybreak's catalog request sends it as
 /// `client_version`, and the backend lists only the models a client of this
 /// version handles. `CHATGPT_WINDOWS` comes from the models.json bundled
-/// with the same release, so the two are refreshed together.
+/// with the same release, and the two are refreshed together. Its GPT-6.3
+/// Astra row comes from a later commit.
 pub(crate) const CODEX_CATALOG_VERSION: &str = "0.177.1";
 
 /// Each model's context window on the ChatGPT login, as `(id,
