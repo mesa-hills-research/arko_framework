@@ -7,16 +7,18 @@ use super::*;
 /// Codex replays history unchanged when it switches between models of one
 /// compaction family and compacts it otherwise (codex-rs
 /// `maybe_run_previous_model_inline_compact`, its bundled catalog,
-/// models-manager/models.json, gives every GPT-5.6, GPT-6 and GPT-6.2 model
-/// the same `comp_hash`). arko can't compact, so for other pairs the reasoning
-/// items are dropped and the reply's messages and calls replayed without them.
+/// models-manager/models.json, gives every GPT-5.6, GPT-6, GPT-6.2 and GPT-6.3
+/// model the same `comp_hash`). arko can't compact, so for other pairs the
+/// reasoning items are dropped and the reply's messages and calls replayed
+/// without them.
 pub(super) fn openai_reasoning_replays(from: &ai::Model, to: &ai::Model) -> bool {
     let family = |model: &ai::Model| {
         model.provider == ai::Provider::OpenAI
             && (model.is_openai_gpt_5_6()
                 || model.is_openai_gpt_6_astra()
                 || model.is_openai_gpt_6_sol_or_luna()
-                || model.is_openai_gpt_6_2())
+                || model.is_openai_gpt_6_2()
+                || model.is_openai_gpt_6_3_astra())
     };
     from.id == to.id || (family(from) && family(to))
 }
@@ -182,5 +184,30 @@ impl AgentLoop {
         if !openai_reasoning_replays(&fallback.model, &self.task.conversation.model) {
             strip_openai_reasoning(&mut response.message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GPT-6.3 Astra's reasoning replays to and from the models of its Codex
+    /// compaction family (`comp_hash` 3000), and not GPT-5.5's (2911).
+    #[test]
+    fn gpt_6_3_astra_reasoning_replays_within_its_compaction_family() {
+        let astra = ai::Model::openai_gpt_6_3_astra();
+        for other in [
+            ai::Model::openai_gpt_6_2_astra(),
+            ai::Model::openai_gpt_6_2_sol(),
+            ai::Model::openai_gpt_6_astra(),
+            ai::Model::openai_gpt_6_luna(),
+            ai::Model::openai_gpt_5_6_sol(),
+        ] {
+            assert!(openai_reasoning_replays(&astra, &other), "{}", other.id);
+            assert!(openai_reasoning_replays(&other, &astra), "{}", other.id);
+        }
+        let older = ai::Model::openai_gpt_5_5();
+        assert!(!openai_reasoning_replays(&astra, &older));
+        assert!(!openai_reasoning_replays(&older, &astra));
     }
 }

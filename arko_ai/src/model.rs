@@ -126,6 +126,42 @@ pub struct Model {
 /// - Gemini Flex/Priority require the v1beta endpoint, which this client does
 ///   not use, so no Gemini tiers are listed.
 impl Model {
+    /// Standard API pricing and limits, GPT-6.2 Astra's rates. Cache reads are
+    /// 0.05x input, and above 272K input tokens input and cache rates double
+    /// and output is 1.5x. It offers Fast mode (2x) and has no Flex tier, no
+    /// Ultrafast and no Pro reasoning mode. Its audio input is left out, as
+    /// this client sends none.
+    /// <https://developers.openai.com/api/docs/models/gpt-6.3-astra>
+    /// <https://developers.openai.com/api/docs/pricing>
+    pub fn openai_gpt_6_3_astra() -> Self {
+        Self {
+            provider: Provider::OpenAI,
+            id: "gpt-6.3-astra".to_string(),
+            model_type: ModelType::Reasoning,
+            max_input_tokens: 922_000,
+            max_output_tokens: 128_000,
+            supports_image_input: true,
+            supports_cache: true,
+            openrouter: None,
+            pricing: ModelPricing {
+                input_cost_per_million: 8.00,
+                output_cost_per_million: 40.00,
+                cached_input_cost_per_million: Some(0.40),
+                cache_write_cost_per_million: Some(10.00),
+                large_input_threshold: Some(272_000),
+                large_input_cost_per_million: Some(16.00),
+                large_output_cost_per_million: Some(60.00),
+                large_cached_input_cost_per_million: Some(0.80),
+                large_cache_write_cost_per_million: Some(20.00),
+                cache_write_1h_cost_per_million: Some(20.00),
+                large_cache_write_1h_cost_per_million: Some(40.00),
+                reasoning_output_cost_per_million: None,
+                service_tiers: vec![TierPricing::fast(2.0)],
+                ..ModelPricing::default()
+            },
+        }
+    }
+
     /// Standard API pricing and limits. Cache reads are 0.05x input, and above
     /// 272K input tokens input and cache rates double and output is 1.5x.
     /// GPT-6.2 offers Fast mode (2x) and no Flex tier. Ultrafast (3x through
@@ -2142,6 +2178,7 @@ impl Model {
 
     pub(crate) fn list_openai_models() -> Vec<Self> {
         vec![
+            Self::openai_gpt_6_3_astra(),
             Self::openai_gpt_6_2_astra(),
             Self::openai_gpt_6_2_sol(),
             Self::openai_gpt_6_astra(),
@@ -2476,6 +2513,13 @@ impl Model {
         matches!(self.id.as_str(), "gpt-6.2-sol" | "gpt-6.2-astra")
     }
 
+    /// GPT-6.3 Astra. It takes GPT-6.2's efforts, request options and
+    /// instruction placement, and rejects the `pro` reasoning mode.
+    /// <https://developers.openai.com/api/docs/guides/latest-model>
+    pub fn is_openai_gpt_6_3_astra(&self) -> bool {
+        self.id == "gpt-6.3-astra"
+    }
+
     /// GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Luna share GPT-5.6's
     /// reasoning controls. Unlike Astra, they accept `none`.
     pub fn is_openai_gpt_6_sol_or_luna(&self) -> bool {
@@ -2558,7 +2602,8 @@ impl Model {
             && (self.is_openai_gpt_5_6()
                 || self.is_openai_gpt_6_astra()
                 || self.is_openai_gpt_6_sol_or_luna()
-                || self.is_openai_gpt_6_2())
+                || self.is_openai_gpt_6_2()
+                || self.is_openai_gpt_6_3_astra())
     }
 
     pub fn is_openai_gpt_5_5_pro(&self) -> bool {
@@ -3159,6 +3204,53 @@ mod tests {
         }
         assert!(!Model::openai_gpt_6_1_sol().is_openai_gpt_6_2());
         assert!(!Model::openai_gpt_6_astra().is_openai_gpt_6_2());
+    }
+
+    /// GPT-6.3 Astra is $8/$40 (cache reads $0.40, writes $10, 12-hour writes
+    /// $20), and above 272K input tokens $16/$60 (reads $0.80, writes $20,
+    /// 12-hour writes $40). It offers Fast mode at 2x and no Flex.
+    /// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+    /// https://developers.openai.com/api/docs/pricing
+    #[test]
+    fn gpt_6_3_astra_is_registered_with_its_documented_prices_and_limits() {
+        let model = Model::get(Provider::OpenAI, "gpt-6.3-astra").unwrap();
+        assert_eq!(model.model_type, ModelType::Reasoning);
+        assert_eq!(
+            (model.max_input_tokens, model.max_output_tokens),
+            (922_000, 128_000)
+        );
+        assert!(model.supports_image_input && model.supports_cache);
+        let pricing = &model.pricing;
+        let rates = |input, output, read, write, write_12h| {
+            (input, output, Some(read), Some(write), Some(write_12h))
+        };
+        assert_eq!(
+            (
+                pricing.input_cost_per_million,
+                pricing.output_cost_per_million,
+                pricing.cached_input_cost_per_million,
+                pricing.cache_write_cost_per_million,
+                pricing.cache_write_1h_cost_per_million,
+            ),
+            rates(8.00, 40.00, 0.40, 10.00, 20.00)
+        );
+        assert_eq!(pricing.large_input_threshold, Some(272_000));
+        assert_eq!(
+            (
+                pricing.large_input_cost_per_million.unwrap(),
+                pricing.large_output_cost_per_million.unwrap(),
+                pricing.large_cached_input_cost_per_million,
+                pricing.large_cache_write_cost_per_million,
+                pricing.large_cache_write_1h_cost_per_million,
+            ),
+            rates(16.00, 60.00, 0.80, 20.00, 40.00)
+        );
+        assert_eq!(pricing.service_tiers, vec![TierPricing::fast(2.0)]);
+        assert!(!pricing.offers_tier(&ServiceTier::Flex));
+        assert!(model.is_openai_gpt_6_3_astra());
+        assert!(!model.is_openai_gpt_6_2() && !model.is_openai_gpt_6_astra());
+        assert!(model.supports_openai_prompt_cache_options());
+        assert!(!Model::openai_gpt_6_2_astra().is_openai_gpt_6_3_astra());
     }
 
     /// Gemini 4 Carbon and Argon cost $2/$10 (cached $0.10) through

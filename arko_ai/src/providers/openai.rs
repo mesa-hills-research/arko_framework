@@ -2304,7 +2304,10 @@ impl OpenAIClient {
         let is_gpt6_astra = conversation.model.is_openai_gpt_6_astra();
         let is_gpt6_sol_luna = conversation.model.is_openai_gpt_6_sol_or_luna();
         let is_gpt6_2 = conversation.model.is_openai_gpt_6_2();
-        let is_gpt6 = is_gpt6_astra || is_gpt6_sol_luna || is_gpt6_2;
+        let is_gpt6_3_astra = conversation.model.is_openai_gpt_6_3_astra();
+        // GPT-6.3 Astra takes what GPT-6.2 takes, but for the pro mode.
+        let is_gpt6_2_or_later = is_gpt6_2 || is_gpt6_3_astra;
+        let is_gpt6 = is_gpt6_astra || is_gpt6_sol_luna || is_gpt6_2_or_later;
 
         let is_legacy_reasoning =
             conversation.model.id.starts_with("o3-") || conversation.model.id.starts_with("o4-");
@@ -2316,6 +2319,18 @@ impl OpenAIClient {
             return Err(Error::InvalidRequest(
                 "The OpenAI reasoning mode parameter is only supported for GPT-5.6 and GPT-6 models."
                     .to_string(),
+            ));
+        }
+
+        // GPT-6.3 Astra has no pro mode. The ChatGPT backend is sent no mode,
+        // so only an API-key request is refused.
+        // https://developers.openai.com/api/docs/guides/reasoning#reasoning-mode
+        if is_gpt6_3_astra
+            && !is_chatgpt_oauth
+            && config.openai_reasoning_mode == Some(OpenAIReasoningMode::Pro)
+        {
+            return Err(Error::InvalidRequest(
+                "GPT-6.3 Astra doesn't support the pro reasoning mode.".to_string(),
             ));
         }
 
@@ -2349,10 +2364,11 @@ impl OpenAIClient {
             include_summaries,
         }) = &config.reasoning
         {
-            // GPT-6.2 rejects `none`, as GPT-6 Astra does.
+            // GPT-6.2 rejects `none`, as GPT-6 Astra does, and GPT-6.3 Astra
+            // takes low to max.
             // https://developers.openai.com/api/docs/guides/reasoning
-            let (allowed, supported_label): (&[OpenAIEffort], &str) = if is_gpt6_astra || is_gpt6_2
-            {
+            let low_to_max = is_gpt6_astra || is_gpt6_2_or_later;
+            let (allowed, supported_label): (&[OpenAIEffort], &str) = if low_to_max {
                 (
                     &[
                         OpenAIEffort::Low,
@@ -2511,13 +2527,13 @@ impl OpenAIClient {
             request.parallel_tool_calls = tool_config.parallel_tool_calls;
         }
 
-        // GPT-6.2 reads top-level `instructions` after `input` and bills them
-        // uncached on every request, so the system prompt goes first in
-        // `input` as a developer message, where it is part of the cached
+        // GPT-6.2 and later read top-level `instructions` after `input` and
+        // bill them uncached on every request, so the system prompt goes first
+        // in `input` as a developer message, where it is part of the cached
         // prefix. Codex sends its base instructions this way on every model
         // (`codex-rs/core/src/client.rs`).
         // https://developers.openai.com/api/docs/guides/prompt-caching
-        if is_gpt6_2
+        if is_gpt6_2_or_later
             && let Some(system) = request
                 .instructions
                 .take()
@@ -3712,6 +3728,91 @@ mod tests {
         )
         .unwrap();
         assert_eq!(value["instructions"], "Be brief.");
+    }
+
+    /// GPT-6.3 Astra builds GPT-6.2's requests, with the system prompt first
+    /// in `input` and efforts from low to max, and refuses the pro mode with
+    /// an API key, where it would be sent.
+    #[test]
+    fn gpt_6_3_astra_builds_gpt_6_2_requests_without_the_pro_mode() {
+        let client = OpenAIClient::new("test");
+        let mut conversation =
+            Conversation::new(Model::openai_gpt_6_3_astra()).with_system_message("Be brief.");
+        conversation.add_user_message("Hello");
+        let build = |config: &GenerationConfig, oauth: bool| {
+            client
+                .build_request(&conversation, config, oauth)
+                .map(|request| serde_json::to_value(request).unwrap())
+        };
+        for effort in [
+            OpenAIEffort::Low,
+            OpenAIEffort::Medium,
+            OpenAIEffort::High,
+            OpenAIEffort::XHigh,
+            OpenAIEffort::Max,
+        ] {
+            let config = GenerationConfig::default()
+                .with_verbosity(Verbosity::Low)
+                .with_openai_reasoning_mode(OpenAIReasoningMode::Standard)
+                .with_reasoning(ReasoningConfig::openai(effort, true));
+            for oauth in [false, true] {
+                let value = build(&config, oauth).unwrap();
+                assert_eq!(value["model"], "gpt-6.3-astra");
+                assert!(value.get("instructions").is_none(), "{value}");
+                assert_eq!(
+                    value["input"][0],
+                    serde_json::json!({"role": "developer", "type": "message", "content": "Be brief."})
+                );
+                assert_eq!(value["input"][1]["role"], "user");
+                assert_eq!(
+                    value["reasoning"]["effort"],
+                    serde_json::to_value(effort).unwrap()
+                );
+                assert_eq!(value["text"]["verbosity"], "low");
+                if oauth {
+                    assert!(value["reasoning"].get("mode").is_none(), "{value}");
+                    assert_eq!(value["reasoning"]["context"], "all_turns");
+                    assert!(value.get("prompt_cache_options").is_none());
+                } else {
+                    assert_eq!(value["reasoning"]["mode"], "standard");
+                    assert!(value["reasoning"].get("context").is_none());
+                    assert_eq!(value["prompt_cache_options"]["mode"], "implicit");
+                }
+            }
+        }
+        for effort in [OpenAIEffort::None, OpenAIEffort::Minimal] {
+            let config =
+                GenerationConfig::default().with_reasoning(ReasoningConfig::openai(effort, false));
+            assert!(matches!(
+                build(&config, false),
+                Err(Error::InvalidRequest(_))
+            ));
+        }
+        // The pro mode is refused with an API key, and over the ChatGPT login,
+        // which is sent no mode, left out as on every model.
+        let pro = GenerationConfig::default()
+            .with_openai_reasoning_mode(OpenAIReasoningMode::Pro)
+            .with_reasoning(ReasoningConfig::openai(OpenAIEffort::High, false));
+        assert!(matches!(
+            build(&pro, false),
+            Err(Error::InvalidRequest(message)) if message.contains("pro reasoning mode")
+        ));
+        let value = build(&pro, true).unwrap();
+        assert!(value["reasoning"].get("mode").is_none(), "{value}");
+        assert!(
+            build(
+                &GenerationConfig::default().with_openai_reasoning_mode(OpenAIReasoningMode::Pro),
+                false
+            )
+            .is_err()
+        );
+        // Fast mode with an API key, and no Flex.
+        let fast = GenerationConfig::default()
+            .with_openai_service_tier(crate::config::OpenAIServiceTier::Fast);
+        assert_eq!(build(&fast, false).unwrap()["service_tier"], "priority");
+        let flex = GenerationConfig::default()
+            .with_openai_service_tier(crate::config::OpenAIServiceTier::Flex);
+        assert!(build(&flex, false).is_err());
     }
 
     #[test]

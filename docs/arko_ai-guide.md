@@ -396,9 +396,9 @@ and at the ChatGPT backend's `chatgpt.com/backend-api/codex/responses` with Chat
 
 Every OpenAI request sends the conversation's
 `prompt_cache_key`, for every model. `prompt_cache_options` is sent only to GPT-5.6,
-GPT-6 and GPT-6.2 with API keys. GPT-6.2 reads top-level `instructions` after `input` and
-bills them uncached, so its requests send the system prompt as a `developer` message
-first in `input` instead, on both auth paths, as Codex does. Reasoning GPT-5.6 requests also send `reasoning.context:
+GPT-6, GPT-6.2 and GPT-6.3 Astra with API keys. GPT-6.2 and GPT-6.3 Astra read top-level
+`instructions` after `input` and bill them uncached, so their requests send the system
+prompt as a `developer` message first in `input` instead, on both auth paths, as Codex does. Reasoning GPT-5.6 requests also send `reasoning.context:
 "all_turns"`, so reasoning from earlier turns is rendered back to the model. Over ChatGPT
 OAuth, GPT-6 requests send it too, as Codex does. With API keys it is left out for GPT-6,
 since the API documents the value only for GPT-5.6. Without a configured effort, API-key
