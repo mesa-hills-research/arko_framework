@@ -208,7 +208,7 @@ async fn oauth_requests_carry_the_conversation_identity_and_api_key_requests_do_
         );
         assert_eq!(api_body["stream"], false);
         assert_eq!(api_body["prompt_cache_key"], key);
-        // `all_turns` is documented for API keys on GPT-5.6 only.
+        // With an API key, `all_turns` goes to GPT-5.6 only.
         assert!(
             api_body.get("reasoning").is_none(),
             "API key: model default effort, no context"
