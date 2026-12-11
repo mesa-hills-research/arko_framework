@@ -703,7 +703,7 @@ encrypted reasoning to the second. See
 | `-s`, `--system`, `-t`, `--temperature`, `-n`, `--max-tokens` | Unset, not sent | A temperature for a Claude model that takes none prints a warning. |
 | `-r`, `--reasoning` | Off | Reasoning at the model's defaults, OpenAI reasoning models get no reasoning config (their default effort, no summaries, other OpenAI models are an error). Claude models with adaptive thinking get it without an effort. Claude models that need a manual budget get half of `--max-tokens` (or of the output limit), 1,024 to 16,000. Gemini gets its default level with thought summaries. OpenRouter gets `enabled: true`. |
 | `--reasoning-level`, `--reasoning-effort` | Unset | An effort (OpenAI, sent with summaries, Claude adaptive, OpenRouter), a level (Gemini) or a token budget (Claude manual, Gemini, OpenRouter). Given together, they must agree, except a Claude budget with an effort. |
-| `--reasoning-mode` | Unset | `standard` or `pro`, for OpenAI GPT-5.6 and GPT-6 API-key requests, or through OpenRouter. ChatGPT OAuth omits it. An error for other providers. |
+| `--reasoning-mode` | Unset | `standard` or `pro`, for OpenAI GPT-5.6 and GPT-6 API-key requests (only `standard` on GPT-6.3 Astra), or through OpenRouter. ChatGPT OAuth omits it. An error for other providers. |
 | `--long-context` | Off | |
 | `text -p`, `--prompt` | Required | `-i`, `--image PATH`. `--stream`. |
 | `--codex-auth`, `--codex-auth-json PATH` | Off | OpenAI credentials from a Codex `auth.json` (the default location, or PATH), kept in step with the file. The `OPENAI_OAUTH_*` variables are then not read. |

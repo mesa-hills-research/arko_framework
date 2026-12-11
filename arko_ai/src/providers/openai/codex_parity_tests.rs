@@ -967,9 +967,9 @@ async fn a_served_model_other_than_the_requested_one_is_a_reroute() {
     assert!(served(&head("gpt-6-astra", None), "gpt-6-astra-é", None).1);
 }
 
-/// `reasoning.context: "all_turns"` is documented for API-key requests only
-/// on GPT-5.6 ("GPT-5.6 models support this value"), and over ChatGPT OAuth it
-/// is sent for GPT-5.6 and GPT-6, as Codex does (verified live).
+/// `reasoning.context: "all_turns"` goes to GPT-5.6 on both auth paths, its
+/// documented default, and over ChatGPT OAuth also to the GPT-6 models, as
+/// Codex sends it (verified live).
 #[test]
 fn all_turns_reasoning_context_goes_where_documented_or_verified() {
     let context = |model: Model, oauth: bool, config: &GenerationConfig| {

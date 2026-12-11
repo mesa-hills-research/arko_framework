@@ -138,7 +138,8 @@ struct GenerationArgs {
     reasoning_effort: Option<String>,
 
     /// Reasoning mode (standard or pro) for GPT-5.6 and GPT-6, directly or
-    /// through OpenRouter, and GPT-6 Pro is gpt-6-* with --reasoning-mode pro
+    /// through OpenRouter, and GPT-6 Pro is gpt-6-* with --reasoning-mode pro.
+    /// GPT-6.3 Astra takes only standard
     #[arg(long)]
     reasoning_mode: Option<String>,
 

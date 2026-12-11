@@ -2350,12 +2350,12 @@ impl OpenAIClient {
             request.include = Some(vec!["reasoning.encrypted_content".to_string()]);
         }
 
-        // Render replayed reasoning from earlier turns too. The API documents
-        // `all_turns` only for GPT-5.6 ("GPT-5.6 models support this value",
-        // https://developers.openai.com/api/docs/guides/reasoning), its
-        // default. Over ChatGPT OAuth, Codex also sends it for GPT-6 (and the
-        // backend echoes it), and with an API key GPT-6 gets nothing until it is
-        // documented there. Earlier models default to `current_turn`.
+        // Render replayed reasoning from earlier turns too. The reasoning guide
+        // documents `all_turns` for GPT-5.6, its default, and for GPT-6.1 Sol
+        // (https://developers.openai.com/api/docs/guides/reasoning). Over
+        // ChatGPT OAuth, Codex also sends it for GPT-6 (and the backend echoes
+        // it). With an API key only GPT-5.6 gets it, and the GPT-6 models keep
+        // their default. Earlier models default to `current_turn`.
         let reasoning_context = (conversation.model.model_type == ModelType::Reasoning
             && (is_gpt5_6 || (is_gpt6 && is_chatgpt_oauth)))
             .then_some(OpenAIReasoningContext::AllTurns);

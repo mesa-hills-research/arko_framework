@@ -400,8 +400,9 @@ GPT-6, GPT-6.2 and GPT-6.3 Astra with API keys. GPT-6.2 and GPT-6.3 Astra read t
 `instructions` after `input` and bill them uncached, so their requests send the system
 prompt as a `developer` message first in `input` instead, on both auth paths, as Codex does. Reasoning GPT-5.6 requests also send `reasoning.context:
 "all_turns"`, so reasoning from earlier turns is rendered back to the model. Over ChatGPT
-OAuth, GPT-6 requests send it too, as Codex does. With API keys it is left out for GPT-6,
-since the API documents the value only for GPT-5.6. Without a configured effort, API-key
+OAuth, GPT-6 requests send it too, as Codex does. With API keys only GPT-5.6 requests send it,
+and the GPT-6 models, GPT-6.3 Astra among them, keep their own default. OpenAI's reasoning
+guide documents the value for GPT-5.6 and GPT-6.1 Sol. Without a configured effort, API-key
 requests send no `reasoning.effort` (the model's default applies), while ChatGPT OAuth
 requests send `medium`, as Codex always sends an effort.
 
