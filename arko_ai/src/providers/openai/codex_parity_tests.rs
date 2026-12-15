@@ -937,6 +937,7 @@ async fn a_served_model_other_than_the_requested_one_is_a_reroute() {
         served_model: header.map(String::from),
         turn_state: None,
         plan_usage: None,
+        videos: BTreeMap::new(),
     };
     let served = |head: &ResponseHead, model: &str, created: Option<&str>| {
         OpenAIClient::served_model(head, &response(model), created)

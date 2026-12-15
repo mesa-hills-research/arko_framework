@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- GPT-6.3 Astra takes inline audio with an API key or ChatGPT login. With an API key and
+  no function tools, it can read video too. OpenAI keeps the uploaded video for 24 hours.
+  Use `Content::attachment` with a `Media::Recording` to send either kind of file.
+
 ## 0.5.2 (2026-12-14)
 
 ### ChatGPT OAuth

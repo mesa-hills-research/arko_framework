@@ -71,6 +71,9 @@ pub use accounts::{
 
 pub(crate) mod spent_tokens;
 
+mod media;
+#[cfg(test)]
+mod media_tests;
 mod routing_cookies;
 
 type StreamingRefusals = BTreeMap<(String, u64), String>;
@@ -244,6 +247,8 @@ struct ResponseHead {
     turn_state: Option<String>,
     /// The ChatGPT backend's `x-codex-*` plan usage headers.
     plan_usage: Option<crate::usage::PlanUsage>,
+    /// Digests of uploads in this request, indexed by file ID.
+    videos: BTreeMap<String, String>,
 }
 
 impl ResponseHead {
@@ -261,6 +266,7 @@ impl ResponseHead {
             served_model: header("openai-model").or_else(|| header("x-openai-model")),
             turn_state: header(TURN_STATE_HEADER),
             plan_usage: crate::usage::PlanUsage::from_codex_headers(headers),
+            videos: BTreeMap::new(),
         }
     }
 }
@@ -525,6 +531,7 @@ pub struct OpenAIClient {
     /// The ChatGPT backend's routing cookies, sent back on later ChatGPT
     /// OAuth requests. Shared by clones.
     routing_cookies: Arc<routing_cookies::RoutingCookies>,
+    uploads: Arc<media::Uploads>,
 }
 
 /// What a refresh replaces. Checked once the credential lock is held.
@@ -563,6 +570,7 @@ impl OpenAIClient {
             oauth_refresh_retry: OAUTH_REFRESH_RETRY,
             summaries_refused: Arc::default(),
             routing_cookies: Arc::default(),
+            uploads: Arc::default(),
         }
     }
 
@@ -595,6 +603,7 @@ impl OpenAIClient {
             oauth_refresh_retry: OAUTH_REFRESH_RETRY,
             summaries_refused: Arc::default(),
             routing_cookies: Arc::default(),
+            uploads: Arc::default(),
         }
     }
 
@@ -617,6 +626,7 @@ impl OpenAIClient {
             oauth_refresh_retry: OAUTH_REFRESH_RETRY,
             summaries_refused: Arc::default(),
             routing_cookies: Arc::default(),
+            uploads: Arc::default(),
         }
     }
 
@@ -1466,11 +1476,13 @@ impl ProviderClient for OpenAIClient {
         }
         let mut request = self.build_request(conversation, config, auth.is_chatgpt_oauth())?;
 
+        let videos = self.prepare_media(&mut request, &auth).await?;
         let mut trace = self.begin_trace(conversation, &request, false);
         let (response, auth, summaries_dropped) = self
             .send_response_request(&mut request, auth, conversation, &mut trace)
             .await?;
-        let head = ResponseHead::new(&request.model, response.headers());
+        let mut head = ResponseHead::new(&request.model, response.headers());
+        head.videos = videos;
 
         let response_data: OpenAIResponse = match trace.take() {
             None => response.json().await?,
@@ -1540,11 +1552,13 @@ impl ProviderClient for OpenAIClient {
                 .await?;
         }
 
+        let videos = self.prepare_media(&mut request, &auth).await?;
         let mut trace = self.begin_trace(conversation, &request, true);
         let (response, auth, summaries_dropped) = self
             .send_response_request(&mut request, auth, conversation, &mut trace)
             .await?;
-        let head = ResponseHead::new(&request.model, response.headers());
+        let mut head = ResponseHead::new(&request.model, response.headers());
+        head.videos = videos;
         if let (Some(daybreak), OpenAIAuth::ChatGptOAuth(credentials)) =
             (&config.openai_daybreak, &auth)
         {
@@ -1862,6 +1876,7 @@ impl OpenAIClient {
     ) -> GenerationResponse {
         let output = Self::assemble_output(&streamed.items, &response.output);
         let (mut message, mut refusal_texts, mut replay_items) = Self::parse_output(&output);
+        media::keep_video_pairs(&mut replay_items, &head.videos);
         let mut usage = Self::calculate_usage(response);
         // ChatGPT OAuth calls are covered by the subscription, so the estimate
         // stays visible while nothing is billed per call.
@@ -2207,16 +2222,7 @@ impl OpenAIClient {
         is_chatgpt_oauth: bool,
     ) -> Result<OpenAIRequest, Error> {
         super::ensure_supported_inputs(conversation)?;
-        if conversation
-            .messages
-            .iter()
-            .flat_map(|message| &message.content)
-            .any(|part| matches!(part, Content::Audio(_) | Content::Video(_)))
-        {
-            return Err(Error::UnsupportedFeature(
-                "This request can't carry a recording.".into(),
-            ));
-        }
+        media::check_video_route(conversation, config, is_chatgpt_oauth)?;
         let sanitized = super::without_foreign_settings(&conversation.model, config);
         let config: &GenerationConfig = &sanitized;
         if is_chatgpt_oauth {
@@ -2511,8 +2517,7 @@ impl OpenAIClient {
                 tool_config
                     .tools
                     .iter()
-                    .map(|tool| OpenAIToolDef {
-                        type_: "function".to_string(),
+                    .map(|tool| OpenAIToolDef::Function {
                         name: tool.name.clone(),
                         description: tool.description.clone(),
                         parameters: tool.parameters.clone(),
@@ -2634,7 +2639,7 @@ impl OpenAIClient {
                 // A tool-only turn has no message to replay.
                 let has_content = message.content.iter().any(|content| match content {
                     Content::Text(text) => !text.is_empty(),
-                    Content::Image(_) | Content::Video(_) | Content::Audio(_) => true,
+                    Content::Image(_) | Content::Audio(_) | Content::Video(_) => true,
                     Content::ToolResult(_) => false,
                 });
                 if !message.tool_calls.is_empty() && !has_content {
@@ -2772,10 +2777,8 @@ impl OpenAIClient {
         if !inline || result.images.is_empty() {
             return Ok(OpenAIContent::Text(result.output.clone()));
         }
-        let text = |text: &str| OpenAIContentItem {
-            type_: "input_text".to_string(),
-            text: Some(text.to_string()),
-            image_url: None,
+        let text = |text: &str| OpenAIContentItem::InputText {
+            text: text.to_string(),
         };
         let mut items = Vec::new();
         if !result.output.is_empty() {
@@ -2814,51 +2817,33 @@ impl OpenAIClient {
         contents: &[&Content],
         id: Option<&str>,
     ) -> Result<OpenAIInputMessage, Error> {
-        let mut input_message = OpenAIInputMessage {
+        let content = match contents {
+            [] => None,
+            [Content::Text(text)] if role != "assistant" => Some(OpenAIContent::Text(text.clone())),
+            _ => {
+                let mut items = Vec::new();
+                for part in contents {
+                    items.push(match part {
+                        Content::Text(text) if role == "assistant" => {
+                            OpenAIContentItem::OutputText { text: text.clone() }
+                        }
+                        Content::Text(text) => OpenAIContentItem::InputText { text: text.clone() },
+                        Content::Image(image) => self.image_item(image)?,
+                        Content::Video(media) | Content::Audio(media) => {
+                            OpenAIContentItem::Recording(media.clone())
+                        }
+                        Content::ToolResult(_) => continue,
+                    });
+                }
+                Some(OpenAIContent::Array(items))
+            }
+        };
+        Ok(OpenAIInputMessage {
             role: role.to_string(),
             type_: "message".to_string(),
-            content: None,
+            content,
             id: id.map(String::from),
-        };
-
-        if contents.len() == 1 {
-            match contents[0] {
-                Content::Text(text) => {
-                    input_message.content = Some(OpenAIContent::Text(text.clone()));
-                }
-                Content::Image(image) => {
-                    input_message.content =
-                        Some(OpenAIContent::Array(vec![self.image_item(image)?]));
-                }
-                Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => {}
-            }
-        } else {
-            let mut content_items = Vec::new();
-
-            for content in contents {
-                match content {
-                    Content::Text(text) => {
-                        content_items.push(OpenAIContentItem {
-                            type_: "input_text".to_string(),
-                            text: Some(text.clone()),
-                            image_url: None,
-                        });
-                    }
-                    Content::Image(image) => {
-                        content_items.push(OpenAIContentItem {
-                            type_: "input_image".to_string(),
-                            text: None,
-                            image_url: Some(self.convert_image_to_openai(image)?),
-                        });
-                    }
-                    Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => {}
-                }
-            }
-
-            input_message.content = Some(OpenAIContent::Array(content_items));
-        }
-
-        Ok(input_message)
+        })
     }
 
     fn convert_message_to_openai(&self, message: &Message) -> Result<OpenAIInputMessage, Error> {
@@ -2871,85 +2856,24 @@ impl OpenAIClient {
                 ));
             }
         };
-
-        let mut input_message = OpenAIInputMessage {
-            role: role.to_string(),
-            type_: "message".to_string(),
-            content: None,
-            id: message.id.clone(),
-        };
-
-        let content: Vec<&Content> = message
+        let content: Vec<_> = message
             .content
             .iter()
-            .filter(|content| content.as_tool_result().is_none())
+            .filter(|part| part.as_tool_result().is_none())
             .collect();
-
-        if content.is_empty() {
-            return Ok(input_message);
-        }
-
-        if content.len() == 1 {
-            if let Some(text) = content[0].as_text() {
-                if role == "assistant" {
-                    input_message.content = Some(OpenAIContent::Array(vec![OpenAIContentItem {
-                        type_: "output_text".to_string(),
-                        text: Some(text.to_string()),
-                        image_url: None,
-                    }]));
-                } else {
-                    input_message.content = Some(OpenAIContent::Text(text.to_string()));
-                }
-            } else if let Some(image) = content[0].as_image() {
-                input_message.content = Some(OpenAIContent::Array(vec![self.image_item(image)?]));
-            }
-        } else {
-            let mut items = Vec::new();
-
-            for content in content {
-                match content {
-                    Content::Text(text) => {
-                        items.push(OpenAIContentItem {
-                            type_: if role == "assistant" {
-                                "output_text".to_string()
-                            } else {
-                                "input_text".to_string()
-                            },
-                            text: Some(text.clone()),
-                            image_url: None,
-                        });
-                    }
-                    Content::Image(image) => {
-                        items.push(OpenAIContentItem {
-                            type_: "input_image".to_string(),
-                            text: None,
-                            image_url: Some(self.convert_image_to_openai(image)?),
-                        });
-                    }
-                    Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => {}
-                }
-            }
-
-            input_message.content = Some(OpenAIContent::Array(items));
-        }
-
-        Ok(input_message)
+        self.convert_filtered_to_openai_message(role, &content, message.id.as_deref())
     }
 
     fn image_item(&self, image: &Image) -> Result<OpenAIContentItem, Error> {
-        Ok(OpenAIContentItem {
-            type_: "input_image".to_string(),
-            text: None,
-            image_url: Some(self.convert_image_to_openai(image)?),
+        Ok(OpenAIContentItem::InputImage {
+            image_url: match image {
+                Image::Recording(_) => {
+                    return Err(Error::InvalidRequest("A recording isn't an image".into()));
+                }
+                Image::Url(url) => url.clone(),
+                Image::Base64 { data, mime_type } => format!("data:{mime_type};base64,{data}"),
+            },
         })
-    }
-
-    fn convert_image_to_openai(&self, image: &Image) -> Result<String, Error> {
-        match image {
-            Image::Recording(_) => Err(Error::InvalidRequest("A recording isn't an image".into())),
-            Image::Url(url) => Ok(url.clone()),
-            Image::Base64 { data, mime_type } => Ok(format!("data:{};base64,{}", mime_type, data)),
-        }
     }
 
     /// Returns the assistant message, any refusal texts, and the output items
@@ -3028,6 +2952,16 @@ impl OpenAIClient {
     fn replay_item(item: &Value) -> Option<Value> {
         let replayable = match item.get("type").and_then(Value::as_str)? {
             "message" => true,
+            "video_read_call"
+            | "video_read_call_output"
+            | "video_metadata_call"
+            | "video_metadata_call_output" => {
+                return matches!(
+                    item.get("status").and_then(Value::as_str),
+                    None | Some("completed")
+                )
+                .then(|| item.clone());
+            }
             "reasoning" => item
                 .get("encrypted_content")
                 .and_then(Value::as_str)
@@ -3126,14 +3060,18 @@ struct OpenAIInputFunctionCallOutput {
 }
 
 #[derive(Debug, Serialize)]
-struct OpenAIToolDef {
-    #[serde(rename = "type")]
-    type_: String,
-    name: String,
-    description: String,
-    parameters: serde_json::Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    strict: Option<bool>,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum OpenAIToolDef {
+    Function {
+        name: String,
+        description: String,
+        parameters: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+    },
+    VideoRead {
+        execution: &'static str,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -3266,13 +3204,21 @@ enum OpenAIContent {
 }
 
 #[derive(Debug, Serialize)]
-struct OpenAIContentItem {
-    #[serde(rename = "type")]
-    type_: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    image_url: Option<String>,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum OpenAIContentItem {
+    InputText {
+        text: String,
+    },
+    OutputText {
+        text: String,
+    },
+    InputImage {
+        image_url: String,
+    },
+    #[serde(skip)]
+    Recording(crate::Media),
+    #[serde(untagged)]
+    Prepared(Value),
 }
 
 #[derive(Debug, Deserialize)]
