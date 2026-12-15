@@ -385,19 +385,12 @@ async fn hear_tones(bytes: &[u8], mime: &str) {
     let client = login.openai_client().expect("ChatGPT credentials");
     assert!(client.is_chatgpt_oauth().await);
     let mut conversation = Conversation::new(Model::openai_gpt_6_3_astra());
-    conversation.add_user_message_with_contents(vec![
-        recording(bytes, mime),
-        Content::Text(
-            "What do you hear? How many sounds, and how does the pitch change? One short sentence."
-                .into(),
-        ),
-    ]);
-    println!(
-        "Request: {mime}, {} bytes. How many sounds, and how does the pitch change?",
-        bytes.len()
-    );
+    let prompt = "How long is this recording in seconds? How many sounds do you hear and how does the pitch change? One short sentence.";
+    conversation
+        .add_user_message_with_contents(vec![recording(bytes, mime), Content::Text(prompt.into())]);
+    println!("Request: {mime}, {} bytes. {prompt}", bytes.len());
     let reply = client
-        .generate_text(&conversation, &config().with_max_tokens(256))
+        .generate_text(&conversation, &config())
         .await
         .unwrap();
     println!("Response: {}", reply.text());
