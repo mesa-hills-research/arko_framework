@@ -1162,20 +1162,16 @@ impl AgentLoop {
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn read_file_recording_reaches_its_gemini_function_result() {
+async fn read_file_request(model: ai::Model, filename: &str, bytes: &[u8]) -> Value {
     use crate::agent_config::{AgentConfig, AgentLLMConfig};
     use crate::tool::{TaskContext, Tool, builtins::ReadFileTool};
-    use ai::providers::{ProviderClient, google::GoogleClient};
-    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ai::providers::{ProviderClient, google::GoogleClient, openai::OpenAIClient};
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
     std::fs::create_dir(&dir).unwrap();
-    let bytes = b"....ftypisom....";
-    std::fs::write(dir.join("clip.mp4"), bytes).unwrap();
-    let model = ai::Model::google_gemini_4_neon();
+    std::fs::write(dir.join(filename), bytes).unwrap();
     let config = AgentConfig::builder(
         "reader".into(),
         "Reader".into(),
@@ -1192,7 +1188,7 @@ async fn read_file_recording_reaches_its_gemini_function_result() {
     let mut context = TaskContext::new(task.id, "Reader", "Read.", &dir);
     context.model = Some(&model);
     let call: ai::ToolCall = serde_json::from_value(
-        json!({"id":"c1", "name":"read_file", "arguments":{"path":"clip.mp4"}}),
+        json!({"id":"c1", "name":"read_file", "arguments":{"path":filename}}),
     )
     .unwrap();
     let mut output = ReadFileTool
@@ -1208,8 +1204,11 @@ async fn read_file_recording_reaches_its_gemini_function_result() {
     std::fs::remove_dir_all(dir).unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = GoogleClient::new("example")
-        .with_base_url(format!("http://{}", listener.local_addr().unwrap()));
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client: Box<dyn ProviderClient> = match model.provider {
+        ai::Provider::OpenAI => Box::new(OpenAIClient::new("example").with_base_url(&url)),
+        _ => Box::new(GoogleClient::new("example").with_base_url(&url)),
+    };
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut request = BufReader::new(socket);
@@ -1226,20 +1225,52 @@ async fn read_file_recording_reaches_its_gemini_function_result() {
         }
         let mut body = vec![0; len.unwrap()];
         request.read_exact(&mut body).await.unwrap();
-        request
-            .get_mut()
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
-            )
-            .await
-            .unwrap();
+        let response = json!({"id":"reply", "object":"response", "created_at":0, "status":"completed", "model":"gpt-6.3-astra", "output":[], "usage":{"input_tokens":1,"output_tokens":1}}).to_string();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+            response.len()
+        );
+        request.get_mut().write_all(reply.as_bytes()).await.unwrap();
         serde_json::from_slice::<Value>(&body).unwrap()
     });
+    let tools = ai::ToolConfig::new(vec![ReadFileTool.definition().to_arko_ai_tool_definition()]);
+    let config = ai::GenerationConfig::default().with_tool_config(tools);
     client
-        .generate_text(&task.conversation, &Default::default())
+        .generate_text(&task.conversation, &config)
         .await
         .unwrap();
-    let body = server.await.unwrap();
+    server.await.unwrap()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn read_file_recording_follows_the_function_output_as_user_audio() {
+    let body = read_file_request(
+        ai::Model::openai_gpt_6_3_astra(),
+        "clip.mp3",
+        b"ID3\x04\0\0",
+    )
+    .await;
+    let steps = body["input"].as_array().unwrap();
+    assert_eq!(steps[0]["type"], "function_call_output");
+    assert_eq!(steps[0]["call_id"], "c1");
+    assert_eq!(steps[1]["role"], "user");
+    let parts = steps[1]["content"].as_array().unwrap();
+    assert_eq!(
+        parts[1]["text"],
+        "Audio from tool read_file, call c1: clip.mp3"
+    );
+    assert_eq!(parts[2]["type"], "input_audio");
+    assert_eq!(parts[2]["audio_url"], "data:audio/mpeg;base64,SUQzBAAA");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn read_file_recording_reaches_its_gemini_function_result() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    let bytes = b"....ftypisom....";
+    let body = read_file_request(ai::Model::google_gemini_4_neon(), "clip.mp4", bytes).await;
     let steps = body["input"].as_array().unwrap();
     assert_eq!(steps.len(), 1, "{body}");
     assert_eq!(steps[0]["type"], "function_result");
