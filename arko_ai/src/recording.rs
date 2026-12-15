@@ -165,6 +165,19 @@ impl Recording {
         Ok(file)
     }
 
+    /// Writes the verified recording to another store without loading it
+    /// into memory. Blocks until the copy is complete.
+    pub fn copy_to(&self, output: &mut impl Write) -> io::Result<()> {
+        let mut file = self.verified()?.take(self.len() as u64 + 1);
+        if io::copy(&mut file, output)? != self.len() as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Recording changed while copying",
+            ));
+        }
+        Ok(())
+    }
+
     /// Opens a fresh handle after verifying the recording's size and digest.
     pub async fn open(&self) -> Result<tokio::fs::File, Error> {
         let recording = self.clone();
@@ -209,7 +222,7 @@ impl Recording {
         // the entire recording has reached disk.
         let copy = || {
             let (temp, mut output) = temporary(dir)?;
-            io::copy(&mut self.verified()?, &mut output)?;
+            self.copy_to(&mut output)?;
             output.sync_all()?;
             drop(output);
             fs::rename(&temp.path, &path)

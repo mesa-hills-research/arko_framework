@@ -54,7 +54,7 @@ impl Kind {
         if starts(b"RIFF") && at(8, b"AVI ") {
             return video("video/x-msvideo");
         }
-        if starts(b"fLaC") {
+        if starts(b"fLaC\x00") || starts(b"fLaC\x80") {
             return audio("audio/flac");
         }
         if starts(b"FORM") && (at(8, b"AIFF") || at(8, b"AIFC")) {
@@ -105,7 +105,8 @@ impl Kind {
         if starts(b"OggS\0") {
             return audio("audio/ogg");
         }
-        ext("pcm").then_some((Self::Audio, "audio/pcm"))
+        (ext("pcm") && (head.contains(&0) || std::str::from_utf8(head).is_err()))
+            .then_some((Self::Audio, "audio/pcm"))
     }
 }
 
@@ -334,8 +335,16 @@ mod tests {
 
     #[test]
     fn recording_headers_identify_audio_and_video() {
+        for bytes in [
+            &b"fLaC is an audio format"[..],
+            b"hello",
+            b"....ftypheic",
+            b"....ftypavif",
+        ] {
+            assert_eq!(Kind::sniff(bytes, "notes.pcm"), None);
+        }
         for (head, name, kind, mime) in [
-            (&b"fLaC"[..], "a.flac", Kind::Audio, "audio/flac"),
+            (&b"fLaC\0"[..], "a.flac", Kind::Audio, "audio/flac"),
             (b"RIFF....WAVE", "a.txt", Kind::Audio, "audio/wav"),
             (b"RIFF....AVI ", "v.txt", Kind::Video, "video/x-msvideo"),
             (b"....ftypisom", "v.txt", Kind::Video, "video/mp4"),

@@ -1264,7 +1264,12 @@ fn item_head(posted: &PostedNote) -> String {
 /// can't be given, which the item says.
 fn item_with(posted: &PostedNote, lost: usize) -> String {
     let mut text = item_head(posted);
-    if let Some(line) = images_line(posted.images.len(), lost) {
+    let count = posted
+        .images
+        .iter()
+        .filter(|image| !matches!(image, NoteImage::Recording(_)))
+        .count();
+    if let Some(line) = images_line(count, lost.min(count)) {
         if !posted.note.text.is_empty() {
             text.push_str("\n  ");
         }
