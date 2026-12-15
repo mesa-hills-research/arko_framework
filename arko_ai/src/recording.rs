@@ -22,6 +22,8 @@ struct Reference {
 struct Snapshot {
     path: PathBuf,
     temporary: bool,
+    // The shared file lock lasts until the last copy of a staged clip drops.
+    lease: Option<File>,
 }
 
 impl Drop for Snapshot {
@@ -52,7 +54,7 @@ impl Eq for Recording {}
 fn temporary(dir: &Path) -> io::Result<(Snapshot, File)> {
     let path = dir.join(format!("arko-{}.tmp", uuid::Uuid::new_v4()));
     let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
+    options.create_new(true).read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -63,9 +65,88 @@ fn temporary(dir: &Path) -> io::Result<(Snapshot, File)> {
         Snapshot {
             path,
             temporary: true,
+            lease: None,
         },
         file,
     ))
+}
+
+/// Only sweep Arko's private folder. The shared temporary directory can
+/// hold unrelated files, even ones with the same names.
+fn stage_in(parent: &Path) -> io::Result<(Snapshot, File)> {
+    #[cfg(unix)]
+    let (dir, uid, builder) = {
+        use std::os::unix::fs::DirBuilderExt;
+        // SAFETY: geteuid has no arguments or preconditions.
+        let uid = unsafe { nix::libc::geteuid() };
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        (parent.join(format!("arko-recordings-{uid}")), uid, builder)
+    };
+    #[cfg(not(unix))]
+    let (dir, builder) = (parent.join("arko-recordings"), fs::DirBuilder::new());
+    if let Err(error) = builder.create(&dir)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let metadata = dir.symlink_metadata()?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other("The recording folder isn't a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+            return Err(io::Error::other("The recording folder isn't private"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::other("The recording folder is a reparse point"));
+        }
+    }
+    remove_abandoned(&dir);
+    let (snapshot, file) = temporary(&dir)?;
+    file.try_lock()?;
+    Ok((snapshot, file))
+}
+
+fn remove_abandoned(dir: &Path) {
+    const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+    let Ok(files) = fs::read_dir(dir) else { return };
+    for entry in files.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("arko-"))
+            .and_then(|s| s.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        if !uuid::Uuid::parse_str(id)
+            .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == id)
+        {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file()
+            || !meta
+                .modified()
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age >= DAY)
+        {
+            continue;
+        }
+        if let Ok(file) = OpenOptions::new().write(true).open(entry.path())
+            && file.try_lock().is_ok()
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 // Linux often mounts /tmp in RAM. Prefer a disk-backed file and put it
@@ -76,10 +157,10 @@ fn staging_file() -> io::Result<(Snapshot, File)> {
         return temporary(&dir);
     }
     #[cfg(target_os = "linux")]
-    if let Ok(pair) = temporary(Path::new("/var/tmp")) {
+    if let Ok(pair) = stage_in(Path::new("/var/tmp")) {
         return Ok(pair);
     }
-    temporary(&std::env::temp_dir())
+    stage_in(&std::env::temp_dir())
 }
 
 fn store_dir() -> Option<PathBuf> {
@@ -92,7 +173,7 @@ impl Recording {
     /// Copies at most `limit` bytes to a private file and computes the digest.
     /// Returns an error if the input exceeds the limit. Blocks.
     pub fn from_reader(mut input: impl Read, mime_type: &str, limit: usize) -> io::Result<Self> {
-        let (source, mut file) = staging_file()?;
+        let (mut source, mut file) = staging_file()?;
         let mut hash = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         let mut bytes = 0;
@@ -112,6 +193,13 @@ impl Recording {
             file.write_all(&buffer[..n])?;
         }
         file.sync_all()?;
+        if store_dir().is_none() {
+            // Allow independent readers, including on Windows, while the
+            // cleaner still needs an exclusive lock to remove this file.
+            file.unlock()?;
+            file.try_lock_shared()?;
+            source.lease = Some(file);
+        }
         Ok(Self {
             reference: Reference {
                 sha256: format!("{:x}", hash.finalize()),
@@ -287,10 +375,77 @@ impl<'de> Deserialize<'de> for Recording {
             Arc::new(Snapshot {
                 path: dir.join(format!("{}.media", reference.sha256)),
                 temporary: false,
+                lease: None,
             })
         });
         Ok(Self { reference, source })
     }
+}
+
+#[test]
+fn staging_only_reclaims_old_unlocked_recording_files() {
+    use std::time::{Duration, SystemTime};
+    let root = tempfile::tempdir().unwrap();
+    let old = SystemTime::now() - Duration::from_secs(48 * 3600);
+    let (orphan, file) = stage_in(root.path()).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    let dir = orphan.path.parent().unwrap();
+    let (active, file) = temporary(dir).unwrap();
+    file.set_modified(old).unwrap();
+    file.try_lock_shared().unwrap();
+    let (recent, _file) = temporary(dir).unwrap();
+    let other = dir.join("arko-unrelated.tmp");
+    File::create(&other).unwrap().set_modified(old).unwrap();
+    let (outside, outside_file) = temporary(root.path()).unwrap();
+    outside_file.set_modified(old).unwrap();
+    drop(outside_file);
+    #[cfg(unix)]
+    let link = {
+        let path = dir.join(format!("arko-{}.tmp", uuid::Uuid::new_v4()));
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        path
+    };
+    let _next = stage_in(root.path()).unwrap();
+    assert!(!orphan.path.exists());
+    assert!(active.path.is_file());
+    assert!(recent.path.is_file());
+    assert!(other.is_file());
+    assert!(outside.path.is_file());
+    #[cfg(unix)]
+    assert!(link.is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_refuses_a_link_or_a_shared_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let (clip, file) = stage_in(root.path()).unwrap();
+    let dir = clip.path.parent().unwrap().to_owned();
+    drop((clip, file));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(stage_in(root.path()).is_err());
+    fs::remove_dir(&dir).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    symlink(other.path(), &dir).unwrap();
+    assert!(stage_in(root.path()).is_err());
+}
+
+#[test]
+fn a_staged_clip_stays_locked_until_the_last_copy_drops() {
+    let original = Recording::from_bytes(b"clip", "audio/wav").unwrap();
+    let copy = original.clone();
+    let path = original.path().unwrap().to_owned();
+    drop(original);
+    let file = OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    drop(file);
+    let mut data = Vec::new();
+    copy.copy_to(&mut data).unwrap();
+    assert_eq!(data, b"clip");
+    drop(copy);
+    assert!(!path.exists());
 }
 
 #[test]
