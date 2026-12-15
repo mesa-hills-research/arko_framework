@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-15)
 
 ### Audio and video
 
@@ -18,6 +18,11 @@ Use `Content::attachment` with a `Media::Recording` to send audio or video.
   Arko limits requests with recordings to 100 MB including base64 data. If necessary,
   Arko replaces the oldest clips with text naming each one in the request and the log.
   The conversation keeps the originals.
+
+### Breaking changes
+
+- Matches on `Content` must handle `Audio` and `Video`. `Image` is an alias for `Media` and now
+  has a `Recording` variant.
 
 ## 0.5.2 (2026-12-14)
 

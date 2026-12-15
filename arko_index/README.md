@@ -41,7 +41,7 @@ describes the questions and the method.
 
 ```toml
 [dependencies]
-arko_index = "0.4.0"
+arko_index = "0.5.0"
 ```
 
 The library uses [Mesquite](https://github.com/mesa-hills-research/mesquite) for parsing

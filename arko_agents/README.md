@@ -26,8 +26,8 @@ the task.
 
 ```toml
 [dependencies]
-arko_agents = "0.12"
-arko_ai = "0.5"
+arko_agents = "0.13"
+arko_ai = "0.6"
 tokio = { version = "1", features = ["full"] }
 ```
 

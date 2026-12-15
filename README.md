@@ -25,8 +25,8 @@ Add the crates you need:
 
 ```toml
 [dependencies]
-arko_ai = "0.5"
-arko_agents = "0.12"
+arko_ai = "0.6"
+arko_agents = "0.13"
 ```
 
 To build the workspace you need Rust 1.89 or later and a C compiler. If your project only

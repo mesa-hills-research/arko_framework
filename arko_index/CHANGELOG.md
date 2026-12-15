@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 (2026-12-15)
+
+- The Voyage embedding examples now use arko_ai 0.6. The library still accepts any
+  implementation of `dense::Embedder`.
+
 ## 0.4.0 (2026-12-03)
 
 - `StopSignal::linked` follows another stop, which it asks at each check, so a program's own stop

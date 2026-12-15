@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.0 (2026-12-15)
+
+- `read_file` returns audio and video to models that accept them with tools. If it leaves out a
+  recording, the result says why.
+- `TaskContext::model` tells tools which model will receive their results.
+- The public API now uses arko_ai 0.6.
+
 ## 0.12.1 (2026-12-11)
 
 ### Models
