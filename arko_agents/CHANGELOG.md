@@ -4,6 +4,8 @@
 
 - `read_file` returns audio and video to models that accept them with tools. If it leaves out a
   recording, the result says why.
+- Claude Code, Antigravity and fallback models get a notice in place of each recording
+  they can't take. The conversation keeps the originals.
 - `TaskContext::model` tells tools which model will receive their results.
 - The public API now uses arko_ai 0.6.
 

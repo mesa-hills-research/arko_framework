@@ -4,6 +4,10 @@
 
 - Saved tasks and notes keep audio and video files alongside images. If a recording is
   missing when a session resumes, a notice takes its place.
+
+### Breaking changes
+
+- Matches on `NoteImage` must handle `NoteImage::Recording`.
 - The public API now uses arko_ai 0.6 and arko_agents 0.13.
 
 ## 0.13.0 (2026-12-04)
