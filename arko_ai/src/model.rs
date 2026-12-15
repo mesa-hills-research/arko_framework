@@ -2537,14 +2537,46 @@ impl Model {
         )
     }
 
-    /// Whether this model takes audio in the Responses API.
+    /// Returns whether this model takes audio. OpenRouter needs a catalog entry.
     pub fn supports_audio_input(&self) -> bool {
-        self.provider == Provider::OpenAI && self.is_openai_gpt_6_3_astra()
+        self.supports_recording_input(crate::media::Kind::Audio)
     }
 
-    /// Whether this model can read a video with OpenAI's video_read tool.
+    /// Returns whether this model takes video. OpenRouter needs a catalog entry.
     pub fn supports_video_input(&self) -> bool {
-        self.provider == Provider::OpenAI && self.is_openai_gpt_6_3_astra()
+        self.supports_recording_input(crate::media::Kind::Video)
+    }
+
+    pub(crate) fn supports_recording_input(&self, kind: crate::media::Kind) -> bool {
+        match self.provider {
+            Provider::OpenAI => self.is_openai_gpt_6_3_astra(),
+            Provider::OpenRouter => self.openrouter_info().is_some_and(|info| {
+                info.input_modalities
+                    .iter()
+                    .any(|input| input == kind.name())
+            }),
+            // Each of these models lists audio and video under Inputs.
+            // https://ai.google.dev/gemini-api/docs/models
+            Provider::Google => {
+                self.is_gemini_4()
+                    || self.is_gemini_3_8_flash()
+                    || self.is_gemini_3_7_flash()
+                    || self.is_gemini_3_6_flash()
+                    || self.is_gemini_3_5_flash()
+                    || self.is_gemini_3_5_flash_lite()
+                    || self.is_gemini_3_1_flash_lite()
+                    || self.is_gemini_3_pro()
+                    || self.is_gemini_3_flash()
+                    || self.is_gemini_2_5()
+                    || matches!(
+                        self.id.as_str(),
+                        "gemini-2.0-flash"
+                            | "gemini-3.1-pro-preview"
+                            | "gemini-3.1-pro-preview-customtools"
+                    )
+            }
+            Provider::Anthropic | Provider::ClaudeCode | Provider::Antigravity => false,
+        }
     }
 
     /// Whether images can go inside a tool result for this model
@@ -2979,6 +3011,27 @@ fn gemini_major_version(id: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_support_depends_on_both_model_and_provider() {
+        for model in Model::all()
+            .into_iter()
+            .chain(Model::list(Provider::Antigravity))
+            .chain(Model::list(Provider::ClaudeCode))
+        {
+            let accepts = model.provider == Provider::Google
+                || (model.provider == Provider::OpenAI && model.id == "gpt-6.3-astra");
+            assert_eq!(model.supports_audio_input(), accepts, "{}", model.id);
+            assert_eq!(model.supports_video_input(), accepts, "{}", model.id);
+        }
+        let mut unknown = Model::google_gemini_4_neon();
+        unknown.id = "gemini-unknown".into();
+        assert!(!unknown.supports_audio_input());
+        assert!(!unknown.supports_video_input());
+        let uncatalogued = Model::openrouter("google/gemini-4-neon");
+        assert!(!uncatalogued.supports_audio_input());
+        assert!(!uncatalogued.supports_video_input());
+    }
 
     #[test]
     fn antigravity_models_keep_the_base_metadata() {

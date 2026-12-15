@@ -1,9 +1,9 @@
-//! Audio and video attachments for the Responses API.
-//! <https://developers.openai.com/api/docs/guides/audio-understanding>
-//! <https://developers.openai.com/api/docs/guides/tools-video-understanding>
+//! Audio and video attachments. Check a recording with [`Model::check_recording`]
+//! before reading or encoding it.
 
-use crate::{Content, Conversation, Error, Media, Model, Role};
+use crate::{Content, Conversation, Error, Media, Model, Provider, Role};
 
+const GEMINI_FILE_BYTES: usize = 2_000_000_000;
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_AUDIO_URL_BYTES: usize = 50 * 1024 * 1024;
@@ -49,8 +49,28 @@ impl Kind {
         if starts(b"RIFF") && at(8, b"AVI ") {
             return video("video/x-msvideo");
         }
+        if starts(b"fLaC") {
+            return audio("audio/flac");
+        }
+        if starts(b"FORM") && (at(8, b"AIFF") || at(8, b"AIFC")) {
+            return audio("audio/aiff");
+        }
+        if matches!(head, [0xff, 0xf0 | 0xf1 | 0xf8 | 0xf9, ..]) {
+            return audio("audio/aac");
+        }
+        if starts(b"\0\0\x01\xba") || starts(b"\0\0\x01\xb3") {
+            return video("video/mpeg");
+        }
+        if starts(b"FLV\x01") {
+            return video("video/x-flv");
+        }
+        if starts(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c") && ext("wmv")
+        {
+            return video("video/wmv");
+        }
         if at(4, b"ftyp") {
             return match head.get(8..12).unwrap_or_default() {
+                [b'3', b'g', b'p', _] => video("video/3gpp"),
                 b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1"
                 | b"heif" | b"avif" | b"avis" => None,
                 b"qt  " => video("video/quicktime"),
@@ -84,6 +104,9 @@ impl Kind {
     }
 }
 
+/// Returns the OpenAI file extension.
+/// <https://developers.openai.com/api/docs/guides/audio-understanding>
+/// <https://developers.openai.com/api/docs/guides/tools-video-understanding>
 pub(crate) fn extension(mime: &str) -> Option<&'static str> {
     Some(match mime {
         "audio/wav" => "wav",
@@ -98,6 +121,50 @@ pub(crate) fn extension(mime: &str) -> Option<&'static str> {
         "video/x-msvideo" => "avi",
         _ => return None,
     })
+}
+
+/// Returns the MIME type used in a Gemini Interactions audio or video block.
+/// <https://ai.google.dev/static/api/interactions-v1.openapi.json>
+pub(crate) fn gemini_mime(mime: &str) -> Option<&str> {
+    Some(match mime {
+        "audio/mp4" => "audio/m4a",
+        "video/quicktime" => "video/mov",
+        "video/x-msvideo" => "video/avi",
+        "video/mp4" | "video/mpeg" | "video/mpg" | "video/mov" | "video/avi" | "video/x-flv"
+        | "video/webm" | "video/wmv" | "video/3gpp" | "video/jpeg2000" | "audio/wav"
+        | "audio/mp3" | "audio/aiff" | "audio/aac" | "audio/ogg" | "audio/flac" | "audio/mpeg"
+        | "audio/m4a" | "audio/l16" | "audio/opus" | "audio/alaw" | "audio/mulaw"
+        | "audio/webm" => mime,
+        _ => return None,
+    })
+}
+
+/// Returns the audio format or video MIME type for OpenRouter Chat Completions.
+/// <https://openrouter.ai/docs/guides/overview/multimodal/audio>
+/// <https://openrouter.ai/docs/guides/overview/multimodal/videos>
+pub(crate) fn openrouter_format(mime: &str) -> Option<&str> {
+    Some(match mime {
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        "audio/pcm" => "pcm16",
+        "audio/wav" | "audio/mp3" | "audio/flac" | "audio/m4a" | "audio/ogg" | "audio/aiff"
+        | "audio/aac" | "audio/pcm16" | "audio/pcm24" | "audio/webm" | "audio/opus" => &mime[6..],
+        "video/mp4" | "video/mpeg" | "video/mov" | "video/webm" => mime,
+        "video/quicktime" => "video/mov",
+        _ => return None,
+    })
+}
+
+/// Encodes inline data after the optional data URL prefix.
+pub(crate) async fn encode(file: &crate::Recording, mut prefix: String) -> Result<String, Error> {
+    use base64::{Engine as _, prelude::BASE64_STANDARD};
+    let bytes = file.read().await?;
+    tokio::task::spawn_blocking(move || {
+        BASE64_STANDARD.encode_string(bytes, &mut prefix);
+        prefix
+    })
+    .await
+    .map_err(|error| Error::InvalidRequest(format!("Couldn't encode the recording. {error}")))
 }
 
 impl Media {
@@ -115,24 +182,48 @@ impl Media {
 impl Model {
     /// Checks support and the original file's size before encoding it.
     pub fn check_recording(&self, kind: Kind, mime: &str, bytes: usize) -> Result<(), String> {
-        let supported = match kind {
-            Kind::Audio => self.supports_audio_input(),
-            Kind::Video => self.supports_video_input(),
-        };
         let name = kind.name();
-        if !supported {
-            return Err(format!("model '{}' doesn't take {name}", self.id));
-        }
-        if !mime.starts_with(name) || extension(mime).is_none() {
-            return Err(format!("{mime} isn't a supported {name} format"));
-        }
-        if bytes == 0 || bytes > kind.max_bytes() {
+        if !self.supports_recording_input(kind) {
+            let via = match self.provider {
+                Provider::Antigravity => " through Antigravity",
+                Provider::ClaudeCode => " through Claude Code",
+                Provider::OpenRouter if self.openrouter_info().is_none() => {
+                    " through OpenRouter without catalog information"
+                }
+                _ => "",
+            };
             return Err(format!(
-                "{name} must be nonempty and at most {} MiB",
-                kind.max_bytes() >> 20
+                "model '{}' doesn't take {name}{via}. The Gemini 4 Neon API does.",
+                self.id
             ));
         }
-        if mime == "audio/pcm"
+        let supported = match self.provider {
+            Provider::Google => gemini_mime(mime).is_some(),
+            Provider::OpenRouter => openrouter_format(mime).is_some(),
+            _ => extension(mime).is_some(),
+        };
+        if !mime.starts_with(name) || !supported {
+            return Err(format!(
+                "model '{}' doesn't take {name} in {mime} format",
+                self.id
+            ));
+        }
+        let limit = match (&self.provider, kind) {
+            (Provider::Google, _) => GEMINI_FILE_BYTES,
+            (Provider::OpenAI, Kind::Audio) => {
+                let prefix = "data:;base64,".len() + mime.len();
+                (MAX_AUDIO_URL_BYTES - prefix) / 4 * 3
+            }
+            _ => kind.max_bytes(),
+        };
+        if bytes == 0 || bytes > limit {
+            return Err(format!(
+                "{name} is {bytes} bytes. The limit for '{}' is 1 to {limit} bytes",
+                self.id
+            ));
+        }
+        if self.provider == Provider::OpenAI
+            && mime == "audio/pcm"
             && (!bytes.is_multiple_of(2) || bytes > 20 * 60 * PCM_SAMPLE_RATE * 2)
         {
             return Err(
@@ -158,17 +249,25 @@ fn check(model: &Model, kind: Kind, media: &Media) -> Result<(), String> {
 }
 
 pub(crate) fn validate(conversation: &Conversation) -> Result<(), Error> {
-    let model = &conversation.model;
+    validate_for(&conversation.model, conversation)
+}
+
+/// Checks the resolved model, including any catalog information from the client.
+pub(crate) fn validate_for(model: &Model, conversation: &Conversation) -> Result<(), Error> {
     for message in &conversation.messages {
         for content in &message.content {
             let (kind, media) = match content {
                 Content::Audio(media) => (Kind::Audio, media),
                 Content::Video(media) => (Kind::Video, media),
                 Content::ToolResult(result) => {
-                    for part in &result.images {
-                        if let Some(kind) = part.image.recording_kind() {
-                            check(model, kind, &part.image).map_err(Error::UnsupportedFeature)?;
-                        }
+                    if result
+                        .images
+                        .iter()
+                        .any(|part| part.image.recording_kind().is_some())
+                    {
+                        return Err(Error::InvalidRequest(
+                            "Send audio and video as user content after the tool results, not in ToolResult.images.".into(),
+                        ));
                     }
                     continue;
                 }
@@ -193,7 +292,86 @@ pub(crate) fn validate(conversation: &Conversation) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Provider;
+
+    #[test]
+    fn recording_headers_identify_audio_and_video() {
+        for (head, name, kind, mime) in [
+            (&b"fLaC"[..], "a.flac", Kind::Audio, "audio/flac"),
+            (b"FORM....AIFF", "a.aif", Kind::Audio, "audio/aiff"),
+            (b"FORM....AIFC", "a.aifc", Kind::Audio, "audio/aiff"),
+            (b"\xff\xf1\x50\x80", "a.aac", Kind::Audio, "audio/aac"),
+            (b"\0\0\x01\xba", "b.mpg", Kind::Video, "video/mpeg"),
+            (b"\0\0\x01\xb3", "b.mpeg", Kind::Video, "video/mpeg"),
+            (b"FLV\x01", "b.flv", Kind::Video, "video/x-flv"),
+            (b"....ftyp3gp4", "b.3gp", Kind::Video, "video/3gpp"),
+            (
+                b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
+                "b.WMV",
+                Kind::Video,
+                "video/wmv",
+            ),
+        ] {
+            assert_eq!(Kind::sniff(head, name), Some((kind, mime)), "{name}");
+        }
+    }
+
+    #[test]
+    fn recording_refusals_identify_the_cli_and_kind() {
+        for (model, cli) in [
+            (
+                Model::antigravity(Model::google_gemini_4_neon()),
+                "Antigravity",
+            ),
+            (
+                Model::claude_code(Model::anthropic_claude_opus_5_5()),
+                "Claude Code",
+            ),
+        ] {
+            for (kind, mime) in [(Kind::Video, "video/mp4"), (Kind::Audio, "audio/wav")] {
+                let refusal = model.check_recording(kind, mime, 1).unwrap_err();
+                for expected in [cli, &model.id, kind.name(), "Gemini 4 Neon"] {
+                    assert!(refusal.contains(expected), "{refusal}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recording_formats_and_limits_follow_the_provider() {
+        let gemini = Model::google_gemini_4_carbon();
+        let astra = Model::openai_gpt_6_3_astra();
+        for (kind, mime) in [(Kind::Video, "video/mp4"), (Kind::Audio, "audio/flac")] {
+            gemini.check_recording(kind, mime, 2_000_000_000).unwrap();
+            for bytes in [0, 2_000_000_001] {
+                let refusal = gemini.check_recording(kind, mime, bytes).unwrap_err();
+                assert!(refusal.contains(&bytes.to_string()), "{refusal}");
+            }
+        }
+        assert!(astra.check_recording(Kind::Audio, "audio/flac", 8).is_err());
+        for (kind, mime) in [
+            (Kind::Audio, "audio/pcm"),
+            (Kind::Video, "video/x-matroska"),
+        ] {
+            astra.check_recording(kind, mime, 8).unwrap();
+            let refusal = gemini.check_recording(kind, mime, 8).unwrap_err();
+            assert!(refusal.contains(mime), "{refusal}");
+        }
+        assert!(astra.check_recording(Kind::Audio, "audio/pcm", 3).is_err());
+        assert!(gemini.check_recording(Kind::Audio, "video/mp4", 1).is_err());
+    }
+
+    #[test]
+    fn recordings_cannot_be_tool_result_images() {
+        let mut conversation = Conversation::new(Model::google_gemini_4_neon());
+        let media = Media::Recording(crate::Recording::from_bytes(b"clip", "video/mp4").unwrap());
+        let result = crate::ToolResult::new(None, "read", "ok")
+            .with_images(vec![crate::ToolResultImage::new("clip", media)]);
+        conversation.add_user_message_with_contents(vec![Content::ToolResult(result)]);
+        assert!(matches!(
+            validate(&conversation),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
 
     #[test]
     fn only_capable_models_take_recordings() {
@@ -222,12 +400,12 @@ mod tests {
                     assert!(error.contains(kind.name()), "{error}");
                 }
             }
-            astra.check_recording(kind, mime, kind.max_bytes()).unwrap();
-            assert!(
-                astra
-                    .check_recording(kind, mime, kind.max_bytes() + 1)
-                    .is_err()
-            );
+            let limit = match kind {
+                Kind::Video => MAX_VIDEO_BYTES,
+                Kind::Audio => (MAX_AUDIO_URL_BYTES - "data:audio/mpeg;base64,".len()) / 4 * 3,
+            };
+            astra.check_recording(kind, mime, limit).unwrap();
+            assert!(astra.check_recording(kind, mime, limit + 1).is_err());
         }
     }
 }
