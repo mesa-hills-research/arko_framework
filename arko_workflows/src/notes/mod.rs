@@ -294,6 +294,12 @@ pub(crate) fn without_notes(prompt: &str) -> &str {
         .map_or(prompt, |start| &prompt[..start])
 }
 
+#[derive(Clone, Copy, Default)]
+struct LostMedia {
+    images: usize,
+    recordings: usize,
+}
+
 /// The notes of a workflow run.
 pub(crate) struct NoteBoard {
     state: Mutex<NotesSnapshot>,
@@ -396,6 +402,9 @@ impl NoteBoard {
     /// Note image `image`.
     pub(crate) fn image(&self, image: &NoteImage) -> Result<arko_ai::Image, String> {
         let (name, mime_type) = match image {
+            NoteImage::Recording(file) if !file.is_available() => {
+                return Err("The recording file is missing.".into());
+            }
             NoteImage::Recording(file) => return Ok(arko_ai::Image::Recording(file.clone())),
             NoteImage::Url(url) => return Ok(arko_ai::Image::Url(url.clone())),
             NoteImage::Stored { name, mime_type } => (name, mime_type),
@@ -420,7 +429,7 @@ impl NoteBoard {
         &self,
         notes: &[(u64, Vec<NoteImage>)],
         model: Option<&arko_ai::Model>,
-    ) -> (Vec<arko_agents::ContextImage>, HashMap<u64, usize>) {
+    ) -> (Vec<arko_agents::ContextImage>, HashMap<u64, LostMedia>) {
         let mut images = Vec::new();
         let mut lost = HashMap::new();
         for (seq, note_images) in notes {
@@ -457,10 +466,13 @@ impl NoteBoard {
                 match sendable {
                     Ok(image) => images.push(arko_agents::ContextImage::new(label, image)),
                     Err(error) => {
-                        *lost.entry(*seq).or_insert(0) += 1;
-                        log::warn!(
-                            "An image of note {seq} can't be given, so it is left out: {error}"
-                        );
+                        let missing = lost.entry(*seq).or_insert_with(LostMedia::default);
+                        if matches!(image, NoteImage::Recording(_)) {
+                            missing.recordings += 1;
+                        } else {
+                            missing.images += 1;
+                        }
+                        log::warn!("Couldn't send an attachment of note {seq}. {error}");
                     }
                 }
             }
@@ -1260,27 +1272,39 @@ fn item_head(posted: &PostedNote) -> String {
 }
 
 /// One note as a list item. Every line of its text is indented, so no line
-/// of a note can pass for a heading of the prompt. `lost` of its images
-/// can't be given, which the item says.
-fn item_with(posted: &PostedNote, lost: usize) -> String {
+/// of a note can pass for a heading of the prompt. Name any missing media.
+fn item_with(posted: &PostedNote, lost: LostMedia) -> String {
     let mut text = item_head(posted);
     let count = posted
         .images
         .iter()
         .filter(|image| !matches!(image, NoteImage::Recording(_)))
         .count();
-    if let Some(line) = images_line(count, lost.min(count)) {
+    if let Some(line) = images_line(count, lost.images) {
         if !posted.note.text.is_empty() {
             text.push_str("\n  ");
         }
         text.push_str(&line);
+    }
+    if lost.recordings > 0 {
+        if count > 0 || !posted.note.text.is_empty() {
+            text.push_str("\n  ");
+        }
+        if lost.recordings == 1 {
+            text.push_str("(One recording is unavailable.)");
+        } else {
+            text.push_str(&format!(
+                "({} recordings are unavailable.)",
+                lost.recordings
+            ));
+        }
     }
     text
 }
 
 /// One note as a list item, with all its images given.
 fn item(posted: &PostedNote) -> String {
-    item_with(posted, 0)
+    item_with(posted, LostMedia::default())
 }
 
 /// How many of `notes`, from the first, fit in a prompt or an update, at
@@ -1301,10 +1325,10 @@ fn fitting(notes: &[&PostedNote]) -> usize {
     shown
 }
 
-fn items(notes: &[&PostedNote], lost: &HashMap<u64, usize>) -> String {
+fn items(notes: &[&PostedNote], lost: &HashMap<u64, LostMedia>) -> String {
     notes
         .iter()
-        .map(|posted| item_with(posted, lost.get(&posted.seq).copied().unwrap_or(0)))
+        .map(|posted| item_with(posted, lost.get(&posted.seq).copied().unwrap_or_default()))
         .collect()
 }
 
@@ -1334,7 +1358,7 @@ fn section(notes: &[&PostedNote]) -> String {
 fn update(
     notes: &[&PostedNote],
     more: usize,
-    lost: &HashMap<u64, usize>,
+    lost: &HashMap<u64, LostMedia>,
     hint: Option<&str>,
     rule: bool,
 ) -> String {

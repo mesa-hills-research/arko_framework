@@ -372,7 +372,13 @@ fn an_item_says_which_images_can_be_shown() {
         note.images = (0..count)
             .map(|index| NoteImage::Url(format!("https://example.com/{index}.png")))
             .collect();
-        let item = item_with(&note, lost);
+        let item = item_with(
+            &note,
+            LostMedia {
+                images: lost,
+                recordings: 0,
+            },
+        );
         assert!(item.starts_with(&item_head(&note)), "{item}");
         item.rsplit("\n  ").next().unwrap().to_string()
     };
@@ -407,7 +413,13 @@ fn a_conversation_holds_a_note_whose_image_was_lost() {
         .messages
         .push(arko_ai::Message::new_user(&format!(
             "# Workflow context update\n\nA new note on your task.{}",
-            item_with(&note, 1)
+            item_with(
+                &note,
+                LostMedia {
+                    images: 1,
+                    recordings: 0
+                }
+            )
         )));
     assert!(holds(&task, &note));
     let mut longer = note.clone();
@@ -434,7 +446,7 @@ fn a_long_note_saved_as_bare_text_is_held_by_its_text() {
     let note = posted(4, &"A line of a long note.\n".repeat(540));
     let update = format!(
         "# Workflow context update\n\nA new note on your task.{}",
-        item_with(&note, 0)
+        item_with(&note, LostMedia::default())
     );
     assert!(update.len() > 12_000);
     let task = arko_agents::Task::new(
@@ -1478,6 +1490,35 @@ fn a_handover_shows_the_standing_notes_the_task_recorded() {
     assert!(section.find("In an update.").unwrap() < section.find("In the prompt.").unwrap());
     assert!(!section.contains("Partly given."), "{section}");
     assert!(!section.contains("Not given yet."), "{section}");
+}
+
+#[test]
+fn a_missing_note_recording_leaves_text_and_the_remaining_images() {
+    let workspace = Workspace::new();
+    let files = crate::persistence::images::ImageFiles::in_run_dir(&workspace.0);
+    let clip = arko_ai::Recording::from_bytes(b"abc", "audio/mpeg").unwrap();
+    let mut note = posted(1, "Compare these.");
+    note.note.kind = NoteKind::Once;
+    note.images = vec![
+        NoteImage::Recording(clip.clone()),
+        NoteImage::Url("https://example.org/a.png".into()),
+    ];
+    let json = files.with(|| serde_json::to_value(&note).unwrap());
+    std::fs::remove_file(files.dir().join(format!("{}.media", clip.sha256()))).unwrap();
+    let restored: PostedNote = files.with(|| serde_json::from_value(json.clone()).unwrap());
+    let board = NoteBoard::new(None, BTreeSet::new(), None, None);
+    for model in [None, Some(&arko_ai::Model::openai_gpt_6_3_astra())] {
+        let (images, lost) =
+            board.context_images(&[(restored.seq, restored.images.clone())], model);
+        assert_eq!(images.len(), 1);
+        let text = items(&[&restored], &lost);
+        assert!(text.contains("With an image"), "{text}");
+        assert!(text.contains("recording is unavailable"), "{text}");
+    }
+    assert_eq!(
+        files.with(|| serde_json::to_value(&restored).unwrap()),
+        json
+    );
 }
 
 /// A checkpoint written while notes held their images still restores them.

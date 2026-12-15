@@ -367,6 +367,25 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn a_recording_read_without_a_store_can_be_saved_again() {
+        let dir = run_dir();
+        let files = ImageFiles::in_run_dir(&dir);
+        let clip = arko_ai::Recording::from_bytes(b"audio", "audio/mpeg").unwrap();
+        let json = serde_json::to_value(&clip).unwrap();
+        let detached: arko_ai::Recording = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            files.with(|| serde_json::to_value(&detached).unwrap()),
+            json
+        );
+        assert_eq!(files.with(|| serde_json::to_value(&clip).unwrap()), json);
+        let restored: arko_ai::Recording = files.with(|| serde_json::from_value(json).unwrap());
+        let mut copied = Vec::new();
+        restored.copy_to(&mut copied).unwrap();
+        assert_eq!(copied, b"audio");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn recordings_are_saved_once_and_verified_after_resume() {
         let dir = run_dir();

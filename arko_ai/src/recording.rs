@@ -151,6 +151,11 @@ impl Recording {
         &self.reference.sha256
     }
 
+    /// Whether the recording has a local file. Opening it also checks the digest.
+    pub fn is_available(&self) -> bool {
+        self.path().is_ok_and(Path::is_file)
+    }
+
     pub(crate) fn path(&self) -> io::Result<&Path> {
         self.source
             .as_ref()
@@ -227,8 +232,16 @@ impl Recording {
         if path.is_file() {
             return Ok(());
         }
+        // A digest read without a store, or one whose file disappeared,
+        // can still round-trip. A later store may have the original file.
+        let Some(snapshot) = &self.source else {
+            return Ok(());
+        };
+        let source = &snapshot.path;
+        if !source.try_exists()? {
+            return Ok(());
+        }
         fs::create_dir_all(dir)?;
-        let source = self.path()?;
         if fs::hard_link(source, &path).is_ok() || path.is_file() {
             return Ok(());
         }
