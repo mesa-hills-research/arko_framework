@@ -2,6 +2,8 @@ use crate::model::Provider;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod video_reads;
+
 /// Defines the effort level for OpenAI reasoning models.
 ///
 /// GPT-5.6 supports `None`, `Low`, `Medium`, `High`, `XHigh`, and `Max`.
@@ -500,7 +502,10 @@ pub enum ReasoningArtifact {
     /// `call_id`), so every replayed call has an output. When the items hold
     /// no `message`, the message's own text (for example the explanation an
     /// agent keeps for a refused turn) is replayed after them.
-    OpenAIOutputItems { items: Vec<Value> },
+    OpenAIOutputItems {
+        #[serde(serialize_with = "video_reads::serialize")]
+        items: Vec<Value>,
+    },
     AnthropicReasoning {
         fragments: Vec<AnthropicReasoningFragment>,
     },
@@ -522,6 +527,7 @@ pub enum ReasoningArtifact {
 enum ReasoningArtifactRepr {
     OpenAIEncryptedReasoning(OpenAIReasoningRepr),
     OpenAIOutputItems {
+        #[serde(deserialize_with = "video_reads::deserialize")]
         items: Vec<Value>,
     },
     AnthropicReasoning {

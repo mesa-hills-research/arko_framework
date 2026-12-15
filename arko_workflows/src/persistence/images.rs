@@ -333,6 +333,40 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn hosted_video_reads_save_each_frame_and_audio_clip_once() {
+        use arko_ai::{Message, reasoning::ReasoningArtifact};
+        use serde_json::json;
+
+        let dir = run_dir();
+        let files = ImageFiles::in_run_dir(&dir);
+        let frame = "data:image/jpeg;base64,cGl4ZWxz";
+        let audio = "data:audio/pcm;rate=24000;base64,YXVkaW8=";
+        let items = vec![
+            json!({"type":"video_read_call", "call_id":"v"}),
+            json!({"type":"video_read_call_output", "call_id":"v", "output": {
+                "frames":[{"image_url":frame, "timestamp_seconds":0}, {"image_url":frame, "timestamp_seconds":1}],
+                "audio":{"audio_url":audio, "sample_rate":24000}
+            }}),
+        ];
+        let message = Message::new_assistant_with_reasoning(
+            "Done.",
+            ReasoningArtifact::OpenAIOutputItems { items },
+        );
+        let save = || files.with(|| serde_json::to_string(&message).unwrap());
+        let json = save();
+        assert!(
+            !json.contains("cGl4ZWxz") && !json.contains("YXVkaW8="),
+            "{json}"
+        );
+        assert_eq!(save(), json);
+        assert_eq!(std::fs::read_dir(files.dir()).unwrap().count(), 2);
+        let fresh = Arc::new(ImageFiles::new(files.dir().to_owned(), CACHE_BYTES));
+        let resumed: Message = fresh.with(|| serde_json::from_str(&json).unwrap());
+        assert_eq!(resumed, message);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn recordings_are_saved_once_and_verified_after_resume() {
         let dir = run_dir();
