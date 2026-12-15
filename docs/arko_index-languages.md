@@ -1,21 +1,23 @@
 # arko_index languages
 
-arko_index parses every file language that [Mesquite](arko_index-reference.md#parsing)
-has a grammar for and chunks it along that grammar's structure. This page lists which
-files go to which grammar, how the rules tables work, what each language's rules are,
-how Markdown's front matter is handled, and how the rules are checked.
+arko_index uses [Mesquite](arko_index-reference.md#parsing) to parse files and split
+them into chunks along structural boundaries. The rules below cover language
+detection, chunk boundaries, Markdown front matter, and tests for each language.
 
-Fifty-five grammars parse files. Mesquite's other three have no file type of their own:
-`markdown_inline` (Markdown's inline syntax, which chunk boundaries never need),
-`php_only` (PHP without the surrounding HTML, while `.php` files are parsed with `php`)
-and `jsdoc` (the tags inside JavaScript and TypeScript doc comments, which attach whole
-to the definition after them).
+Of Mesquite's 58 grammars, 55 parse files. The other three have no file type of their
+own:
+
+- `markdown_inline` parses inline Markdown syntax. Chunk boundaries don't depend on
+  it.
+- `php_only` parses PHP without HTML. The `php` grammar handles `.php` files.
+- `jsdoc` parses tags in JavaScript and TypeScript doc comments. Each comment attaches
+  intact to the following definition.
 
 ## Which grammar parses a file
 
-The extension is lowercased first, except that only a lowercase `.tsx` gets the TSX grammar
-and only a lowercase `.h` the C++ grammar (`.TSX` parses as TypeScript, `.H` as C).
-Well-known file names match exactly, case included.
+Extensions are matched in lowercase with two exceptions. Only lowercase `.tsx` selects
+TSX and only lowercase `.h` selects the C++ grammar. `.TSX` selects TypeScript and
+`.H` selects C. Well-known file names must match exactly, including case.
 
 | Language (`language` field) | Extensions | File names |
 |---|---|---|
@@ -73,33 +75,33 @@ Well-known file names match exactly, case included.
 | yaml | `yaml`, `yml` | |
 | zig | `zig`, `zon` | |
 
-Everything else is `text`, split by the bounded fallback.
+All other files use `text` and the bounded fallback.
 
 ### Ambiguous extensions
 
-Ambiguous extensions are settled this way:
-
-- `.h` stays C, parsed with the C++ grammar, as before the other grammars came.
+- `.h` keeps its original classification as C with the C++ grammar.
 - `.m` is Objective-C (MATLAB also uses it).
 - `.v` is Verilog (Coq also uses it).
 - `.fs` is F# (some GLSL fragment shaders use it).
 - `.mdx` is Markdown. Its JSX blocks parse as HTML blocks, and its leading
   `import`/`export` lines are file metadata (see [Markdown](#markdown-and-mdx)).
-- `.erb` and `.ejs` are embedded templates, `.cu` and `.cuh` CUDA, `.svelte` Svelte,
-  `.php` PHP with HTML.
-- `.pl` and `.t` are Perl only when the file starts like Perl, with a `perl` shebang, or one
-  of the first 50 lines (within 4 KB) starting with `use strict`, `use warnings`,
-  `use v5`, `use 5.`, `use Test::`, `package Name;`, `package Name {`, `sub name` or
-  `my $`/`@`/`%`/`(`.
-  Otherwise they are text, since Prolog uses `.pl` and other test frameworks `.t`. `.pm` is
-  always Perl. A search filter by language decides from the path alone and counts
-  every `.pl` and `.t` file as Perl.
-- `.mli` reports the language `ocaml`, like `.tsx` reports `typescript`.
+- `.erb` and `.ejs` are embedded templates. `.cu` and `.cuh` use CUDA, `.svelte` uses
+  Svelte, and `.php` uses PHP with HTML.
+- `.mli` reports `ocaml`, just as `.tsx` reports `typescript`.
 
-The nine languages arko_index parsed first keep their extensions and come first, so
-their detection is unchanged. Their grammars also take the newer extensions above
-(`mjs`, `cjs`, `mts`, `cts`, `pyi`, `pyw`, `cxx`, `hh`, `hxx`, `ipp`, `tpp`), files that
-were text before.
+`.pm` always selects Perl. Prolog also uses `.pl` and other test frameworks use `.t`,
+so those two extensions default to text unless either Perl check passes:
+
+- The file starts with a `perl` shebang.
+- One of the first 50 lines within 4 KB starts with `use strict`, `use warnings`,
+  `use v5`, `use 5.`, `use Test::`, `package Name;`, `package Name {`, `sub name`, or
+  `my $`/`@`/`%`/`(`.
+
+Search filters use only the path and count all `.pl` and `.t` files as Perl.
+
+The original nine languages still take precedence for their existing extensions. Their
+grammars now also handle `mjs`, `cjs`, `mts`, `cts`, `pyi`, `pyw`, `cxx`, `hh`, `hxx`,
+`ipp`, and `tpp`. These extensions previously selected text.
 
 ## How the rules work
 
@@ -108,9 +110,9 @@ of rules (`arko_index/src/rules/tables.rs`) that names node kinds:
 
 | Field | What it does |
 |---|---|
-| definitions | Preferred boundaries. A definition that fits stays one chunk, and its name joins the symbol path. It shares a chunk only as a function family, as merged clauses, or in a run of eight or more tiny definitions (same kind, at most 256 bytes each, grouped up to 768 bytes). Eight grammars' tables (C#, Dart, Elm, PHP, Ruby, Scala, Solidity and Swift) start from the kinds their `tags.scm` marks `@definition.*` (`rules/tags.rs`), some of which the table skips. |
-| bindings | A kind that is a definition when the node at a path is a callable, as in `const f = () => {}`, R's `f <- function(x)`, Zig's `const Point = struct {}`, SQL's `CREATE TABLE` statements. |
-| keyed | A kind that is a definition, a container or an attachment when the text at a path is one of a list, as with Elixir's `call` whose target is `def` or `defmodule`, its `@doc` attributes. |
+| definitions | Preferred chunk boundaries. A definition that fits stays intact and contributes its name to the symbol path. It shares a chunk only with its function family, merged clauses, or a run of at least eight tiny definitions. Each tiny definition must have the same kind and occupy at most 256 bytes. Groups can occupy up to 768 bytes. |
+| bindings | Treat the node as a definition if the node at the specified path matches a callable kind. Examples include `const f = () => {}`, R's `f <- function(x)`, Zig's `const Point = struct {}`, and SQL `CREATE TABLE` statements. |
+| keyed | Classify the node as a definition, container, or attachment if the text at a path matches a listed value. Elixir uses this rule for `call` nodes targeting `def` or `defmodule` and for `@doc` attributes. |
 | containers | Kinds that always expose their members, even when small (modules, class bodies). |
 | compact | Containers kept whole below 700 bytes (a small class). |
 | attach | Kinds that join the next unit (comments, doc comments, attributes, decorators, signatures, Markdown headings). Every kind whose name contains `comment` attaches. |
@@ -119,30 +121,39 @@ of rules (`arko_index/src/rules/tables.rs`) that names node kinds:
 | names, labels | The symbol name and the scope label (`fn f`, `class C`, `@media (min-width: 800px)`, `<section id="x">`). A label is a keyword and the name, a prefix joined to the name (`directive @auth`), the name alone, the text up to the body, the first line, or the text at a path. |
 | families | Callables that can pair as a `function_family`. |
 | atomic | Kinds kept whole when they fit, even if they contain definitions (HTML `<script>` and `<style>`). |
-| split small | On for most code, for HCL, Protocol Buffers and GraphQL, and for diffs, where a node that fits splits into its definitions. Off for prose, markup, the other data formats, CSS, SQL, Make and CMake, where what fits stays whole, and only what exceeds the bound splits. |
-| merge clauses | Adjacent definitions of the same kind and name, in the same scope, merge while they fit (Haskell equations, Elixir and Erlang function clauses). |
+| split small | Split a node into definitions even if it fits. Enabled for most code, HCL, Protocol Buffers, GraphQL, and diffs. Prose, markup, other data formats, CSS, SQL, Make, and CMake split only nodes over the size limit. |
+| merge clauses | Merge adjacent definitions while they fit if they have the same kind, name, and scope. Examples include Haskell equations and Elixir and Erlang function clauses. |
 
-Every table also has these behaviours, which the classic table leaves off. A whitespace
-unit attaches forward, a short header (at most 256 bytes) before a split definition's
-first member joins that member, and packing joins only units that stayed whole, so the
-end of a large JSON value never shares a chunk with the next key.
+Eight tables start with the kinds marked `@definition.*` in `tags.scm` and omit some
+of those kinds (see `rules/tags.rs`). They cover C#, Dart, Elm, PHP, Ruby, Scala,
+Solidity, and Swift.
 
-The tests check every kind and field a table names, apart from the shared lists of the
-classic tables, against its grammar (`rules::tests::every_kind_exists_in_its_grammar`), so a typo, or a grammar upgrade
-that renames a kind, fails instead of silently matching nothing.
+All tables except the classic table apply three more rules:
+
+- Whitespace attaches to the following unit.
+- If a definition splits, a header of at most 256 bytes before its first member joins
+  that member.
+- Only intact units can share a chunk. For example, the end of a large JSON value
+  never shares a chunk with the next key.
+
+`rules::tests::every_kind_exists_in_its_grammar` checks each table's kinds and fields
+against its grammar except for the shared lists in the classic tables. A typo or a
+renamed kind in a grammar update fails the test instead of silently matching nothing.
 
 ### The original nine languages
 
-Rust, Python, TypeScript, TSX, JavaScript, Go, Java, C and C++ share one table,
-`CLASSIC`, whose lists are the engine's original kind lists, and keep their original
-scope labels (`syntax::classic_label`). Their output is the same as before the other
-grammars came, and the test `original_languages_match_the_golden_output` compares it
-with a golden file from then, and
-[`language_check.py --baseline`](#checking-whole-corpora) compares whole corpora.
-CUDA and GLSL extend C and C++ and use the same table and labels.
+Rust, Python, TypeScript, TSX, JavaScript, Go, Java, C, and C++ share the `CLASSIC`
+table. They retain the original lists of node kinds and scope labels
+(`syntax::classic_label`). CUDA and GLSL extend C and C++ and use the same table and
+labels.
 
-A scope is the chain of definitions that enclose the chunk, the chunk's own definition
-included. Their labels are these:
+The original nine languages produce the same output as before the other grammars were
+added. `original_languages_match_the_golden_output` compares it with a golden file
+from that version. [`language_check.py --baseline`](#checking-whole-corpora) compares
+whole corpora.
+
+A scope lists the definitions enclosing the chunk, including its own definition. Each
+language uses the following labels:
 
 - Rust labels `mod`, `impl Trait for Type`, `trait`, `struct`, `enum`, `fn`, `macro_rules!`
 - Python labels `class`, `def`, `async def`, through decorators
@@ -154,8 +165,8 @@ included. Their labels are these:
 
 ## Code
 
-The rule source is `tags.scm` when the table starts from the grammar's tags (then
-curated), hand-written otherwise.
+In the table, `tags.scm` indicates a curated subset of the grammar's tags. Other rules
+are hand-written.
 
 | Language | Definitions (preferred boundaries) | Scope labels | Rule source |
 |---|---|---|---|
@@ -184,76 +195,84 @@ curated), hand-written otherwise.
 | Solidity | contracts, interfaces, libraries, functions, fallback and receive functions, modifiers, constructors, structs, enums | `contract Vault › function deposit` | tags.scm |
 | Swift | classes, structs, enums, extensions, protocols, functions, initializers, deinitializers, subscripts, type aliases | `final class OrderTotals › func total` | tags.scm |
 | Verilog | modules, interfaces, packages, classes, functions, tasks | `module counter` | hand-written |
-| Zig | functions, tests, and `const` bindings of structs, unions, enums and opaques | `const Point › fn distance` | hand-written |
+| Zig | functions, tests, and `const` bindings of structs, unions, enums, and opaques | `const Point › fn distance` | hand-written |
 
 ## Prose and markup
 
 ### Markdown and MDX
 
-- A section (an ATX heading and what follows it, nested by level) is a
-  definition. A section that fits is one chunk. A larger one splits into its heading
-  with the content after it, and its subsections, recursively. Paragraphs, lists,
-  tables and code blocks between headings pack together, and a code fence that fits
-  stays whole.
-- In MDX, JSX blocks parse as HTML blocks, and `import`/`export` lines later in the
-  file are ordinary content.
-- The root of every chunk's scope is the document's title, which is the front
-  matter's `title`, or without one the first level-1 heading (`# H1` or a `===`
-  underline). The heading chain at the chunk's start follows, for example
-  `SQLite storage › ## Storage API › ### Transactions`, from ATX and setext headings.
-  Fenced code blocks and the front matter hold no headings. A chunk that starts before
-  the first heading but contains one takes that heading's chain. The heading that gives
-  the root, and a level-1 heading that repeats the title, are left out of the chain. With
-  `Options::front_matter_description` (the CLI's `--front-matter-description`, off by
-  default) the root is `title — description`, for comparing the two in retrieval. Line
-  ranges appear only where a result is shown (`Chunk::header`), so an edit that moves a
-  chunk's lines leaves its embedded text and cached embedding unchanged.
+Each section is a definition. It starts with an ATX heading and includes the content
+that follows. Heading levels determine nesting. A section that fits stays in one
+chunk. For larger sections, the chunker groups the heading with the following content
+and recursively splits subsections. It packs paragraphs, lists, tables, and code blocks
+between headings together and keeps fenced blocks intact when they fit.
+
+In MDX, JSX blocks parse as HTML blocks. After the initial metadata region, `import`
+and `export` lines count as ordinary content.
+
+Each chunk's scope starts with the document title. The chunker uses `title` from the
+front matter or the first level-1 heading (`# H1` or a `===` underline) if `title` is
+absent. To compare retrieval with and without the description, enable
+`Options::front_matter_description` (`--front-matter-description`, off by default).
+The scope then starts with `title — description`.
+
+The title is followed by the ATX and setext headings in effect at the start of the
+chunk. For example, `SQLite storage › ## Storage API › ### Transactions`. A chunk
+starting before the first heading uses that heading's chain if the chunk contains it.
+The chain omits the heading used for the title and any level-1 heading that repeats
+it. Headings inside fences or front matter don't count.
+
+Only displayed results include line ranges (`Chunk::header`). Moving a chunk to
+different lines leaves its embedded text and cached embedding unchanged.
 
 #### The metadata region
 
-Front matter is file metadata. A YAML
-(`---` … `---` or `...`) or TOML (`+++` … `+++`) block at the top of a `.md`,
-`.markdown` or `.mdx` file, and in MDX the `import`/`export` paragraphs right after it
-(or at the top), form the file's metadata region. A byte order mark at the start
-belongs to it. Bookkeeping fields (sidebar order, ids, content types) appear in no
-chunk and no scope.
+Markdown front matter is file metadata. In `.md`, `.markdown`, and `.mdx` files the
+metadata region can start with a YAML (`---` … `---` or `...`) or TOML (`+++` … `+++`)
+block. In MDX the region also includes `import` and `export` paragraphs at the top or
+immediately after that block. A leading byte order mark belongs to the region.
+Bookkeeping fields like sidebar order, IDs, and content types appear in neither chunks
+nor scopes.
 
-Every byte of a file is in exactly one chunk or in its metadata region, which starts
-at byte 0. The region is recorded as a `FileMetadata`:
+Each byte belongs to exactly one chunk or to the metadata region starting at byte 0. A
+`FileMetadata` record describes the region:
 
 ```json
 {"file":"docs/storage.md","metadata_range":{"start_byte":0,"end_byte":112,"start_line":1,"end_line":6},"front_matter":"---\ntitle: SQLite storage\n...\n---\n","title":"SQLite storage","description":"How chunks are stored."}
 ```
 
-`front_matter` is the raw block, delimiters included (empty when the region holds only
-MDX lines). `title` and `description` are absent when the front matter has none. The
-library returns it with `chunk_str_with_metadata` and `chunk_file_with_metadata` (and
-to `chunk_dir_map`'s `map`). The `chunk` command writes it as a line before the file's
-chunks (chunk format 3), which a reader tells apart by its `file` key. `outline`
-prints it as a line with the path and lines, `metadata` and the title. Watcher deltas
-and indexes hold chunks only.
+`front_matter` contains the raw block including delimiters. It's empty if the region
+contains only MDX lines. `title` and `description` appear only when present in the
+front matter.
 
-### HTML, XML, Svelte, Astro and embedded templates
+`chunk_str_with_metadata` and `chunk_file_with_metadata` return this record.
+`chunk_dir_map` passes it to `map`. In chunk format 3, `chunk` writes the record on a
+line before the file's chunks. Look for the `file` key to identify it. `outline`
+prints the path, line range, `metadata`, and title on one line. Watcher deltas and
+indexes store chunks only.
 
-Elements are the units. An element that fits stays whole, a larger one splits into its
-child elements and text, which pack together, and a closing tag stays with the content
-before it. HTML `<script>` and `<style>` blocks (and Svelte's and Astro's) stay whole
-when they fit. Scopes are the chain of start tags, for example
+### HTML, XML, Svelte, Astro, and embedded templates
+
+An element that fits stays intact. Larger elements split into child elements and text.
+The chunker groups these together and keeps closing tags with the preceding content.
+Scopes list the enclosing start tags, for example
 `<html lang="en"> › <body> › <section id="summary">`. XML comments attach to the next
-element. An Astro component's `---` frontmatter script is a unit like a `<script>`
-block, and the pieces of one larger than the bound have the scope `---`. Embedded
-templates (ERB, EJS) split between their text and directives when a file exceeds the
-bound. A file that fits is one chunk.
+element.
+
+In HTML, Svelte, and Astro, `<script>` and `<style>` blocks stay intact when they fit.
+Astro treats a `---` frontmatter script like a `<script>` block. If it splits, each
+part has the scope `---`. An embedded template (ERB or EJS) occupies one chunk when it
+fits. Larger files split between text and directives.
 
 ### CSS
 
-Rule sets and at-rules (`@media`, `@supports`, `@keyframes`, `@font-face`) are
-definitions, labelled by their selectors or their at-rule line:
-`@media (min-width: 800px) › .grid`. A small stylesheet is one chunk.
+CSS definitions include rule sets and at-rules (`@media`, `@supports`, `@keyframes`,
+`@font-face`). The selector or at-rule line supplies the label, as in
+`@media (min-width: 800px) › .grid`. A small stylesheet occupies one chunk.
 
 ## Data and configuration
 
-A JSON, YAML or TOML file that fits is one chunk. A larger one splits along its
+A JSON, YAML, or TOML file that fits is one chunk. A larger one splits along its
 structure, and the scope is the key path:
 
 - JSON splits into pairs, recursing into oversized values (`devDependencies › vitest`).
@@ -262,71 +281,76 @@ structure, and the scope is the key path:
   top-level keys before them pack together.
 - In HCL, blocks are definitions labelled by their header
   (`resource "aws_lb" "web"`), and a file splits into them like code.
-- Protocol Buffers split into messages, enums, services, RPCs and `extend` blocks
+- Protocol Buffers split into messages, enums, services, RPCs, and `extend` blocks
   (`service Orders › rpc Get`).
-- In GraphQL, `schema`, types (`type`, `interface`, `enum`, `input`, `union`,
-  `scalar`), their `extend` forms, directives, fragments and named operations are
-  definitions (`type Order`, `directive @auth`, `query GetOrder`), and a file splits
-  into them like code. The `{ ... }` query shorthand packs with what is around it.
+- GraphQL files split at definitions like code. Definitions include `schema`, types
+  (`type`, `interface`, `enum`, `input`, `union`, `scalar`), their `extend` forms,
+  directives, fragments, and named operations. Example labels include `type Order`,
+  `directive @auth`, and `query GetOrder`. The `{ ... }` query shorthand stays with
+  surrounding content.
 
 ## Scripts and builds
 
 - SQL splits into statements. `CREATE TABLE`, `VIEW`, `MATERIALIZED VIEW`, `FUNCTION`, `TYPE`,
-  `TRIGGER`, `SCHEMA`, `SEQUENCE` and `DATABASE` statements are definitions labelled by
+  `TRIGGER`, `SCHEMA`, `SEQUENCE`, and `DATABASE` statements are definitions labelled by
   their first line, and the others pack together. Block comments attach.
 - Make splits into rules (labelled by their targets) and `define` blocks. Variables and
   conditionals pack.
 - CMake splits into `function()` and `macro()` definitions, and command blocks (`if`,
-  `foreach`, `while`, `block`) with their `elseif`, `else` and `end…` commands kept
+  `foreach`, `while`, `block`) with their `elseif`, `else`, and `end…` commands kept
   together.
 - In Bash and PowerShell, functions (and PowerShell classes) are definitions, and the
   top-level commands between them pack into groups.
 
 ## Diffs
 
-A diff splits into its file sections, each a `diff` line and what follows it, labelled
-by that line (`diff --git a/src/orders.rs b/src/orders.rs`). A section larger than the
-bound splits into its hunks, labelled by their `@@` line
-(`diff --git a/src/orders.rs b/src/orders.rs › @@ -18,9 +19,14 @@ impl Orders`), and the
-section's header lines join its first hunk. A hunk larger than the bound splits between
-its lines. A unified diff without `diff` lines (plain `diff -u` output) has no file
-sections in the grammar, and its lines pack up to the bound.
+The chunker splits diffs into file sections starting at each `diff` line. That line
+labels the section (`diff --git a/src/orders.rs b/src/orders.rs`). A section over the
+limit splits into hunks labelled by their `@@` lines
+(`diff --git a/src/orders.rs b/src/orders.rs › @@ -18,9 +19,14 @@ impl Orders`). The
+section header joins the first hunk. Larger hunks split between lines if they exceed
+the limit.
+
+A unified diff without `diff` lines (plain `diff -u` output) has no file sections in
+the grammar. The chunker groups its lines up to the size limit.
 
 ## Fields for the next chunker steps
 
-Each table also holds data for the next chunker steps, such as token-based bounds, breadcrumbs
-inside split definitions, grouping of small members and splitting at seams. They
-change no output today.
+The following fields reserve space for token limits, breadcrumbs within split
+definitions, grouping small members, and splitting at seams. They don't affect current
+output.
 
 | Field | What it holds | Filled for |
 |---|---|---|
-| `content` | `Code`, `Prose` (Markdown, HTML, embedded templates) or `Data` (JSON, YAML, TOML, XML, DTD, HCL), for one size bound per kind of content. | every grammar |
-| `breadcrumbs` | Kinds that continue the scope inside a split definition (match arms, conditionals, loops, closures, inner functions), each with the field where its label ends, for example Rust `match_arm` up to `value` gives `ToolCall { .. } =>`. | the classic nine, CUDA, GLSL, Objective-C, Bash, C#, Kotlin, Swift, Scala, Ruby, PHP, Dart, Lua, Zig, Solidity, PowerShell, Julia, Perl, Elixir, Erlang, OCaml, R |
-| `members`, `fields`, `group_in` | Members that can group when small, the field and property declarations that stay with them, and the containers where grouping applies. | `members` for the same, except Elixir. `fields` and `group_in` for most of them (`fields` is empty for Bash, Dart, Julia, OCaml, Perl and R, `group_in` for Erlang, Perl, R and Zig), and `group_in` has Markdown sections as a container |
+| `content` | Classifies files for size limits by content type. The types are `Code`, `Prose` (Markdown, HTML, and embedded templates), and `Data` (JSON, YAML, TOML, XML, DTD, and HCL). | every grammar |
+| `breadcrumbs` | Kinds that extend the scope inside split definitions (match arms, conditionals, loops, closures, inner functions). Each lists the field where its label ends. For example, a Rust `match_arm` up to `value` gives `ToolCall { .. } =>`. | the classic nine, CUDA, GLSL, Objective-C, Bash, C#, Kotlin, Swift, Scala, Ruby, PHP, Dart, Lua, Zig, Solidity, PowerShell, Julia, Perl, Elixir, Erlang, OCaml, R |
+| `members`, `fields`, `group_in` | Small members to group, field and property declarations to keep with them, and containers that allow grouping. | `members` covers the same languages except Elixir. Most also have `fields` and `group_in`. `fields` is empty for Bash, Dart, Julia, OCaml, Perl, and R. `group_in` is empty for Erlang, Perl, R, and Zig. In Markdown it includes sections as a container. |
 | `seams` | Preferred split points inside a large definition (statements, match arms, Markdown blocks). | the same, plus Markdown |
 
 ## Checking
 
-The tests in `arko_index/tests/languages.rs` run on a sample of every grammar
-(`arko_index/tests/data/languages/`) and on samples of the nine original languages:
+`arko_index/tests/languages.rs` uses samples for every grammar
+(`arko_index/tests/data/languages/`) and samples of the original nine languages. At
+ten size limits from 4 to 100,000 bytes, it checks exact coverage after the metadata
+region, chunk sizes, UTF-8 boundaries, line numbers, and one language per file. It
+recomputes IDs from the path and trimmed content.
 
-- the invariants at ten bounds from 4 to 100,000 bytes, which are exact coverage after the
-  metadata region, the byte bound, UTF-8 boundaries, lines, IDs recomputed from path
-  and trimmed content, one language per file
-- determinism
-- IDs that survive an edit in another chunk
-- nine adversarial inputs (among them a 70,000-byte line, deep bracket nesting, 1,000
-  unclosed tags, runs of quotes and backticks), each chunked in under a minute with every
-  grammar
-- every prefix, cut at each character boundary, of the first 300 bytes of each sample
-  and of an annotated Kotlin sample (17,491 files in one walk), checking the invariants, no parser
-  warning, and no 30 seconds without a file finishing
-- invariants on randomly mutated samples (deletions, duplications, inserted syntax,
-  swapped lines, truncation) for every grammar
-- the scope each sample's rules give, and the structure small bounds give prose,
-  markup and data
-- Markdown's metadata region, title root and description option
-- the original languages against a golden file
+The tests also check:
+
+- Deterministic output and stable IDs after edits in other chunks.
+- Nine adversarial inputs for every grammar. Each must finish in under a minute.
+  Inputs include a 70,000-byte line, deep bracket nesting, 1,000 unclosed tags, and
+  runs of quotes and backticks.
+- Every prefix ending at a character boundary in the first 300 bytes of each sample
+  and an annotated Kotlin sample (17,491 files in one walk). All invariants must hold
+  without parser warnings. A gap of 30 seconds without a file finishing fails the
+  test.
+- The same invariants on randomly mutated samples for every grammar. Mutations include
+  deletions, duplications, inserted syntax, swapped lines, and truncation.
+- Expected scopes for each sample and the structure of prose, markup, and data at small
+  limits.
+- Markdown metadata, title at the root of the scope, and the description option.
+- Output for the original languages against a golden file.
 
 `arko_index/tools/gen_language_rules.py GRAMMAR_META` regenerates `rules/tags.rs` from
 the grammars' `tags.scm` and `node-types.json` (one folder per grammar key, with
@@ -334,13 +358,15 @@ the grammars' `tags.scm` and `node-types.json` (one folder per grammar key, with
 
 ### Checking whole corpora
 
-`arko_index/scripts/language_check.py` chunks whole corpora with the release CLI and
-checks every file without the crate's code, for coverage after the metadata region, the
-bound, UTF-8 boundaries, lines, IDs and token estimates. With `--twice` it checks
-determinism. With `--baseline` it runs a build from before the new languages too and
-requires the same output for every file that build parsed as one of the original
-nine languages. It prints a table per language (files, chunks, sizes, the share of
-chunks with a scope, unparsed files, files with a metadata region, failures).
+`arko_index/scripts/language_check.py` chunks whole corpora with the release CLI. It
+checks coverage after the metadata region, size limits, UTF-8 boundaries, line
+numbers, IDs, and token estimates independently of the crate. The report lists files,
+chunks, sizes, the share of chunks with a scope, unparsed files, files with metadata,
+and failures by language.
+
+Use `--twice` to check determinism. With `--baseline`, the script also runs a build
+from before the new languages were added. Output must match for every file the older
+build parsed as one of the original nine languages.
 
 ```sh
 cargo build --release -p arko_index --example arko_index_cli
@@ -351,4 +377,4 @@ python3 arko_index/scripts/language_check.py \
   ~/corpora/linux ~/corpora/django '~/src/repo:--exclude=runs/'
 ```
 
-A corpus may carry walk flags after a colon, separated by commas.
+To set walk flags for a corpus, append a colon and a comma-separated list of flags.

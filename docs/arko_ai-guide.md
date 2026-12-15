@@ -1,31 +1,36 @@
 # arko_ai guide
 
-This guide covers arko_ai in depth, with clients for OpenAI (API key or ChatGPT OAuth),
-Anthropic, Google Gemini, [OpenRouter](#openrouter), Claude models run through an installed
-[Claude Code](#claude-code) CLI, and Voyage text embeddings. The
-[README](../arko_ai/README.md) shows how to add the crate and gives a first example, and the
-[reference map](reference-map.md#arko_ai) lists every setting's default.
+arko_ai provides clients for OpenAI (API key or ChatGPT OAuth), Anthropic, Google Gemini,
+and [OpenRouter](#openrouter). You can also run Claude models through the installed
+[Claude Code](#claude-code) CLI and generate text embeddings with Voyage.
+
+The [README](../arko_ai/README.md) shows how to add the crate and make a first request.
+The [reference map](reference-map.md#arko_ai) lists the default for each setting.
 
 ## Generating text
 
-One `LLMClient` sends a `Conversation` to the provider of its model. `generate_text` returns a `GenerationResponse` with the assistant `message`, its
-`usage` and `model_call_usage`, a normalized `stop_reason`, and any `refusal`.
-`generate_stream` yields `TextChunk` and `ReasoningChunk` events, `ToolCallStart` and
-`ToolCallArgumentsDelta` for native tool calls, `Refusal`, and finally `End` with the
-complete response. Add each response to the conversation with
-`add_assistant_message_from_response`, which keeps the provider's reasoning artifacts for
-replay and leaves out refused turns that must not stay in history.
+An `LLMClient` sends a `Conversation` to the provider for its model.
+
+- `generate_text` returns a `GenerationResponse` with the assistant `message`, `usage`,
+  `model_call_usage`, a normalized `stop_reason`, and any `refusal`.
+- `generate_stream` yields `TextChunk` and `ReasoningChunk` events. Native calls produce
+  `ToolCallStart` and `ToolCallArgumentsDelta` events. Any `Refusal` precedes the final
+  `End` event with the complete response.
+
+Add each response with `add_assistant_message_from_response`. It keeps the provider's
+reasoning artifacts for replay and omits refused turns that must stay out of history.
 
 ## Providers and credentials
 
-`LLMClient::from_env()` configures every provider whose credentials are set and ignores
-empty values. `LLMClient` reads no environment variables unless it is called. Setting only
-some of the `OPENAI_OAUTH_*` variables is an error (`Error::AuthenticationFailed`), not a
-silent switch to `OPENAI_API_KEY` and API billing. See
-[ChatGPT OAuth credentials](#chatgpt-oauth-credentials) for what happens to an
-`OPENAI_OAUTH_REFRESH_TOKEN`. `LLMClient::from_env_with(lookup)` reads the variables
-through a function instead, for example to hide the `OPENAI_OAUTH_*` variables when the
-OpenAI credentials come from a file.
+Call `LLMClient::from_env()` to configure all providers with credentials in the
+environment. It ignores empty values. Otherwise `LLMClient` doesn't read the environment.
+An incomplete set of `OPENAI_OAUTH_*` variables causes `Error::AuthenticationFailed`
+instead of a silent switch to `OPENAI_API_KEY` and API billing. See
+[ChatGPT OAuth credentials](#chatgpt-oauth-credentials) for how the client handles
+`OPENAI_OAUTH_REFRESH_TOKEN`.
+
+Use `LLMClient::from_env_with(lookup)` to supply your own lookup function, for example
+to hide `OPENAI_OAUTH_*` when loading OpenAI credentials from a file.
 
 | Provider | Variables |
 | --- | --- |
@@ -34,42 +39,45 @@ OpenAI credentials come from a file.
 | Google Gemini | `GOOGLE_API_KEY`, otherwise `GEMINI_API_KEY` |
 | OpenRouter | `OPENROUTER_API_KEY` |
 
-Builder methods configure providers explicitly. They are `with_openai_api_key`,
-`with_openai_chatgpt_oauth(access_token, refresh_token, account_id)`,
-`with_codex_auth_file` (ChatGPT OAuth from a Codex `auth.json`, see
-[ChatGPT OAuth credentials](#chatgpt-oauth-credentials)), `with_anthropic_api_key`,
-`with_google_api_key`, and `with_openrouter_api_key`. `with_openai_client`,
-`with_anthropic_client`, `with_google_client`, and `with_openrouter_client` install a
-provider client built with its own options, such as a base URL for a proxy or test
-server. A request to a provider that is not configured fails with
-`Error::MissingApiKey`. Clones of an `LLMClient` share its credentials. An application
-that takes credentials while it runs sets a provider on a client in use with
-`set_openai_client`, `set_anthropic_client`, `set_google_client` or
-`set_openrouter_client`, and every clone uses it from its next request.
+To configure providers explicitly, use the builder methods below. You can pass an API
+key or supply a client with its own options, for example a base URL for a proxy or test
+server. The `set_*` methods replace a client at runtime.
 
-Gemini requests use Google's Interactions API. OpenAI requests carry no `originator` or
-`User-Agent` header unless the application sets one with `with_openai_originator` or
-`with_openai_user_agent`. Use your own application's name. `with_request_trace` writes
-every OpenAI request and response to a directory for diagnosing prompt caching
-(`RequestTrace`). Requests to other providers are not traced, and the first one to each
-provider logs a warning saying so. A request that fails while refreshing OAuth credentials
-or detecting an account change is recorded as an error with its cause, rather than as an
-abandoned call. `with_openai_request_hook` can adjust OpenAI requests before they are sent.
+| Provider | API key | Custom client | Replace at runtime |
+| --- | --- | --- | --- |
+| OpenAI | `with_openai_api_key` | `with_openai_client` | `set_openai_client` |
+| Anthropic | `with_anthropic_api_key` | `with_anthropic_client` | `set_anthropic_client` |
+| Google | `with_google_api_key` | `with_google_client` | `set_google_client` |
+| OpenRouter | `with_openrouter_api_key` | `with_openrouter_client` | `set_openrouter_client` |
+
+For [ChatGPT OAuth credentials](#chatgpt-oauth-credentials), use
+`with_openai_chatgpt_oauth(access_token, refresh_token, account_id)` or load a Codex
+`auth.json` with `with_codex_auth_file`. Requests to unconfigured providers fail with
+`Error::MissingApiKey`. Clones of an `LLMClient` share credentials, so a change applies
+to every clone from its next request.
+
+Gemini uses Google's Interactions API. OpenAI requests omit `originator` and `User-Agent`
+unless you set them with `with_openai_originator` or `with_openai_user_agent`. Use your
+application's name. Use `with_openai_request_hook` to adjust requests before sending.
+
+To diagnose prompt caching, use `with_request_trace` to write each OpenAI request and
+response to a directory (`RequestTrace`). The first request to each other provider logs
+a warning that tracing doesn't cover it. If OAuth refresh or account change detection
+fails, the trace records the error and cause rather than marking the call as abandoned.
 
 ## Models
 
-`Model` describes a model with its provider, ID, context and output limits, image support,
-and prices. The registry covers the OpenAI, Anthropic, and Google models arko_ai
-supports. `Model::list(provider)`, `Model::all()`, `Model::find(id)`, and
-`Model::get(provider, id)` look models up, and constructors such as
-`Model::anthropic_claude_opus_5_5()` or `Model::openai_gpt_6_sol()` name them directly.
-The example CLI lists the registered IDs and the aliases it accepts:
+`Model` describes a model's provider, ID, context and output limits, image support,
+and prices. Use `Model::list(provider)`, `Model::all()`, `Model::find(id)`, or
+`Model::get(provider, id)` to look up supported OpenAI, Anthropic, and Google models
+in the registry. You can also use constructors like `Model::anthropic_claude_opus_5_5()`
+or `Model::openai_gpt_6_sol()`. The example CLI lists registered IDs and accepted aliases:
 
 ```bash
 cargo run -p arko_ai --example llm_client_cli -- models
 ```
 
-`Provider::ClaudeCode` models are the Anthropic models run through Claude Code, such as
+Use `Provider::ClaudeCode` to run Anthropic models through Claude Code. For example, use
 `Model::claude_code(Model::anthropic_claude_opus_5_5())` or
 `Model::get(Provider::ClaudeCode, "claude-opus-5-5")`. `Model::list(Provider::ClaudeCode)`
 mirrors the Anthropic registry. `Model::all()` and `Model::find` leave the mirror out, so
@@ -79,19 +87,22 @@ OpenRouter models aren't in the registry. `Model::openrouter(slug)` accepts any 
 and the OpenRouter catalog supplies limits and prices on request. See
 [Models and the catalog](#models-and-the-catalog).
 
-`Model::max_input_tokens` is the provider's published input limit. Over ChatGPT OAuth,
-OpenAI models have the smaller context window of their Codex catalog entry, so
-`LLMClient::max_input_tokens(&model)` returns the limit for the client's auth path. By
-default that is `chatgpt_oauth_max_input_tokens(id)`, the entry's `context_window`, which
-is `CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS` (500,000) for GPT-6.2 Sol, GPT-6.1 Sol and
-GPT-6.1 Terra, and `CHATGPT_OAUTH_MAX_INPUT_TOKENS` (272,000) for the others.
-`effective_max_input_tokens(&model, chatgpt_oauth)` computes the same without a client.
-Both return `None` when the limit is unknown.
+`Model::max_input_tokens` gives the provider's published input limit. OpenAI models
+use a smaller window over ChatGPT OAuth. Use `LLMClient::max_input_tokens(&model)` to get
+the limit for your client's authentication method or
+`effective_max_input_tokens(&model, chatgpt_oauth)` without a client. Both return
+`None` for an unknown limit.
 
-The window is the client's, since requests don't carry one, and the overflow guard goes by
-it. As Codex's `model_context_window` does, a host can raise it up to the entry's
-`max_context_window` (872,000 for GPT-5.6 and GPT-6 models), which `chatgpt_oauth_window(id)`
-gives with the default. A model without an entry keeps 272,000.
+`chatgpt_oauth_max_input_tokens(id)` defaults to the Codex catalog's `context_window`:
+
+- GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra use `CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS`
+  (500,000).
+- Other models use `CHATGPT_OAUTH_MAX_INPUT_TOKENS` (272,000).
+
+The client sets the window for the overflow guard. Requests don't include it. As with
+Codex's `model_context_window`, you can raise it to the catalog's `max_context_window`
+(872,000 for GPT-5.6 and GPT-6 models). `chatgpt_oauth_window(id)` gives both the
+default and maximum. Models without a catalog entry keep the 272,000 limit.
 
 ```rust
 let client = LLMClient::new().with_codex_auth_file(&CodexAuthFile::load_default()?)?;
@@ -99,102 +110,120 @@ client.chatgpt_windows().set("gpt-6-astra", Some(872_000));
 assert_eq!(client.max_input_tokens(&Model::openai_gpt_6_astra()).await, Some(872_000));
 ```
 
-Every clone of the client shares its `ChatGptWindows`, and `with_chatgpt_windows` gives
-several clients one set. A window set applies from the next request, to the overflow guard
-and to the window the responses report in `ModelCallUsage::max_input_tokens`.
+Clones share the client's `ChatGptWindows`. Use `with_chatgpt_windows` to share a set
+across clients. From the next request, the overflow guard uses the new window and
+responses report it in `ModelCallUsage::max_input_tokens`.
 
 ## Generation settings and tool calls
 
-`GenerationConfig` holds the per-request settings, built from
-`GenerationConfig::default()` with methods such as `with_max_tokens`, `with_temperature`,
-`with_reasoning`, `with_verbosity`, `with_prompt_caching`, and `with_tool_config`. A config
-deserializes from partial JSON or YAML, with omitted fields at their defaults.
+Start with `GenerationConfig::default()` and set per-request options with methods like
+`with_max_tokens`, `with_temperature`, `with_reasoning`, `with_verbosity`,
+`with_prompt_caching`, and `with_tool_config`. You can also deserialize a partial JSON
+or YAML configuration. Omitted fields use their defaults.
 
-The default sends no temperature. `temperature` is an `Option<f64>`, and `None` lets the
-model's default apply. A set temperature is rejected for OpenAI reasoning models and
-Gemini, and dropped with a warning for Claude models that take no sampling parameters.
-Configs saved with the earlier `temperature_specified` flag still load (`false` means no
-temperature). A `temperature` written without that flag is sent, where older versions
-ignored it.
+`temperature` is an `Option<f64>`. The default `None` omits the parameter and leaves the
+choice to the model. OpenAI reasoning models and Gemini reject an explicit temperature.
+For Claude models without sampling parameters the client drops it and logs a warning.
+Older configurations with `temperature_specified` still load. A value of `false` omits
+the temperature. If you supply `temperature` without the flag, the client now sends it
+instead of ignoring it.
 
-Each provider takes its own `ReasoningConfig` variant, built with
-`ReasoningConfig::openai(effort, include_summaries)`, `anthropic(budget_tokens)` or
-`anthropic_adaptive()`, `gemini(thinking_level, include_summaries)` or
-`google(thinking_budget, include_summaries)` (mapped to a thinking level), and
-`openrouter_effort(effort)`. Without a reasoning configuration, Gemini requests send no
-`thinking_level` or `thinking_summaries`, so each model thinks at its documented default
-(medium on Gemini 4 Carbon and Argon and on 3.5 to 3.8 Flash, high on Gemini 4 Neon and
-Hydrogen, minimal on 3.1 and 3.5 Flash-Lite, high on 3 Pro, 3 Flash and 3.1 Pro, dynamic on
-2.5) and returns no thought summaries. An explicit level is validated against the model. Only
-Gemini 4 Neon and Hydrogen take `GeminiThinkingLevel::XHigh`, and the Gemini 4 models reject
-`Minimal`. `GeminiThinkingLevel` is non-exhaustive since 0.3.0, so a `match` on it outside
-arko_ai needs a `_` arm.
+Choose a `ReasoningConfig` constructor for your provider:
+
+| Provider | Constructor |
+| --- | --- |
+| OpenAI | `ReasoningConfig::openai(effort, include_summaries)` |
+| Anthropic | `anthropic(budget_tokens)` or `anthropic_adaptive()` |
+| Gemini | `gemini(thinking_level, include_summaries)` or `google(thinking_budget, include_summaries)`. The latter maps the budget to a thinking level. |
+| OpenRouter | `openrouter_effort(effort)` |
+
+Without a reasoning configuration, Gemini requests omit `thinking_level` and
+`thinking_summaries`. The model returns no thought summaries and uses its default:
+
+| Thinking level | Gemini models |
+| --- | --- |
+| Medium | 4 Carbon and Argon, 3.5 to 3.8 Flash |
+| High | 4 Neon and Hydrogen, 3 Pro, 3 Flash, and 3.1 Pro |
+| Minimal | 3.1 and 3.5 Flash-Lite |
+| Dynamic | 2.5 |
+
+The client validates explicit levels against the model. Only Gemini 4 Neon and Hydrogen
+accept `GeminiThinkingLevel::XHigh`. All Gemini 4 models reject `Minimal`. Since 0.3.0
+`GeminiThinkingLevel` is non-exhaustive, so a `match` outside arko_ai needs a `_` arm.
 
 ### Reasoning summaries
 
-A model's reasoning text reaches a stream as
-`StreamEvent::ReasoningChunk`, separately from the reply's `TextChunk`, where the request
-asks for it:
+When requested, reasoning text streams as `StreamEvent::ReasoningChunk` separately from
+the reply's `TextChunk` events.
 
-| Provider | Asking for it | Streamed from |
+| Provider | How to request summaries | Stream source |
 | --- | --- | --- |
-| OpenAI (API key and ChatGPT OAuth) | `ReasoningConfig::openai(effort, true)`, which sends `reasoning.summary: "auto"`. An organization not verified for summaries gets the request sent again without them, and none are asked for again | `response.reasoning_summary_text.delta` |
-| Anthropic | Thinking on (`anthropic_adaptive()` or a budget) and `GenerationConfig::with_anthropic_summarized_thinking(true)`, which sends `thinking.display: "summarized"` for the models that leave thinking text out by default (a no-op where it is the default) | `thinking_delta` (redacted thinking never) |
-| Gemini | `ReasoningConfig::gemini(level, true)` or `google(budget, true)`, which send `thinking_summaries: "auto"` | thought summaries |
-| OpenRouter | Reasoning text comes unless `exclude: true` (see [Reasoning](#reasoning)) | `delta.reasoning`, `reasoning.text` and `reasoning.summary` details |
-| Claude Code | Claude Code's own thinking blocks, as it sends them | `thinking_delta` of its partial messages |
+| OpenAI (API key and ChatGPT OAuth) | `ReasoningConfig::openai(effort, true)` sends `reasoning.summary: "auto"`. For an organization without verification for summaries, the client retries without them and stops requesting them. | `response.reasoning_summary_text.delta` |
+| Anthropic | Enable thinking with `anthropic_adaptive()` or a budget and set `GenerationConfig::with_anthropic_summarized_thinking(true)`. This sends `thinking.display: "summarized"` on models that omit thinking text by default. It has no effect if summaries are already the default. | `thinking_delta` (never redacted thinking) |
+| Gemini | `ReasoningConfig::gemini(level, true)` or `google(budget, true)` sends `thinking_summaries: "auto"`. | Thought summaries |
+| OpenRouter | Includes reasoning text unless `exclude: true` (see [Reasoning](#reasoning)). | `delta.reasoning`, `reasoning.text`, and `reasoning.summary` details |
+| Claude Code | Uses Claude Code's own thinking blocks as received. | `thinking_delta` in partial messages |
 
-One config can serve models of several providers. Settings the model's provider has no
-use for are dropped from the request, with a warning logged once per provider and
-setting. Those are another provider's `ReasoningConfig` variant (the model's default reasoning then
-applies), `openai_*` settings and `verbosity` on Claude and Gemini, `anthropic_*`
-settings, `long_context` and `interleaved_thinking` on GPT and Gemini, `openrouter` on
-the direct providers, and on OpenRouter the settings listed under
-[Other generation settings](#other-generation-settings). A value the provider can't
-accept for a setting it does use, such as an effort the model lacks, is an error.
+You can reuse one configuration across providers. The client drops settings a provider
+doesn't use and warns once per provider and setting:
 
-Prompt caching is on by default (`Conversation::enable_cache`). A new conversation's
-`prompt_cache_key` is a random UUID (`with_prompt_cache_key` sets another, and restored
-conversations keep their saved key), so give each independent agent or task its own
-conversation.
+- A `ReasoningConfig` variant for another provider. The model's default reasoning applies.
+- `openai_*` and `verbosity` on Claude and Gemini.
+- `anthropic_*`, `long_context`, and `interleaved_thinking` on GPT and Gemini.
+- `openrouter` on direct providers.
+- On OpenRouter, the settings listed under [Other generation settings](#other-generation-settings).
 
-`LLMClient::prompt_cache_lifetime(&model, &config)` reports how long the provider keeps a
-request's prompt cache after its last use, as `PromptCacheLifetime::Known(duration)`,
-`Unknown` or `Disabled`. Every cache hit starts the lifetime again, so a conversation that
-makes a request within it stays cached however long it waits in between. Anthropic, and
-Claude on OpenRouter, report 5 minutes, or 1 hour with `anthropic_cache_ttl` set to
-`OneHour`. OpenAI with an API key reports 30 minutes on GPT-5.6 and later, the default
-`prompt_cache_options.ttl`, or 12 hours with the long cache below. OpenAI documents both
-as minimums that every cache read extends. Earlier OpenAI models report a conservative 5 minutes, the lower end of the
-documented in-memory retention. Their extended retention typically lasts longer, but OpenAI
-promises no lifetime there, and a request after a longer idle time can miss the cache.
-OpenAI over ChatGPT OAuth reports 30 minutes for every model, the lifetime of the backend's
-implicit cache, which no request configures. Gemini and other OpenRouter models report
-`Unknown`. Models without caching, and caching turned off where the request can turn it off
-(Anthropic, Claude on OpenRouter, GPT-5.6 and later with an API key), report `Disabled`. The `prompt_cache`
-module has the constants and the providers' documentation links.
-`PromptCacheLifetime::longest_wait()` is the longest an agent may wait before its next request and
-still find the prompt cached. It is the lifetime less a margin of a tenth of it, at least 30 seconds,
-so 4 min 30 s for 5 minutes and 27 min for 30 minutes. An unknown lifetime, or caching off, gives the
-5-minute cache's.
+An invalid value for a supported setting is still an error, for example an effort level
+the model doesn't accept.
 
-`GenerationConfig::with_long_prompt_cache(true)` asks for the longer of the provider's two
-lifetimes on every route that has two. That is 1 hour on Claude (Anthropic, OpenRouter and
-Claude Code), and 12 hours on OpenAI GPT-5.6 and later with an API key
-(`prompt_cache_options.ttl: "12h"`). Longer lifetimes cost more to write, 2x input against
-1.25x on Claude and 2.5x against 1.25x on OpenAI, and reads cost the same. One avoided
-rewrite of the prompt pays for it, so it suits conversations likely to sit idle past the
-shorter lifetime. Other routes ignore it, as do requests with caching off. `false` asks for
-the shorter lifetime outright, which matters only in Claude Code, which otherwise chooses
-for itself. `anthropic_cache_ttl` takes precedence on Claude when set.
+#### Prompt cache lifetime
 
-A host that knows how long its route keeps the cache sets
-`GenerationConfig::prompt_cache_lifetime_seconds` (or `with_prompt_cache_lifetime`). The
-lifetime is then reported as that, whatever the provider, unless the request isn't cached
-at all. Nothing is sent to the provider.
+Prompt caching is enabled by default (`Conversation::enable_cache`). Give each agent or
+task its own conversation. Each new conversation gets a random UUID for `prompt_cache_key`.
+Use `with_prompt_cache_key` to choose another key. Restored conversations keep their
+saved key.
 
-`with_prompt_caching(false)`, or `Conversation::with_cache_disabled()`, turns caching off
-where the provider has a switch. Where caching is implicit it stays on:
+`LLMClient::prompt_cache_lifetime(&model, &config)` returns
+`PromptCacheLifetime::Known(duration)`, `Unknown`, or `Disabled`. Each cache hit restarts
+the lifetime. The `prompt_cache` module lists the constants and provider documentation.
+
+| Provider | Lifetime after last use |
+| --- | --- |
+| Anthropic and Claude on OpenRouter | 5 minutes or 1 hour with `anthropic_cache_ttl` set to `OneHour`. |
+| OpenAI GPT-5.6 and later with an API key | 30 minutes (default `prompt_cache_options.ttl`) or 12 hours with the long cache. OpenAI documents both as minimums extended by each read. |
+| Earlier OpenAI models with an API key | A conservative 5 minutes, the low end of documented in-memory retention. Extended retention typically lasts longer but has no guaranteed lifetime. Longer idle periods can cause misses. |
+| ChatGPT OAuth | 30 minutes for every model. The backend manages the cache implicitly. |
+| Gemini and other OpenRouter models | `Unknown` |
+
+Models without caching report `Disabled`. The same applies when you disable caching
+on a route that allows it (Anthropic, Claude on OpenRouter, or GPT-5.6 and later with
+an API key).
+
+Use `PromptCacheLifetime::longest_wait()` to schedule the next request before expiry.
+It subtracts 10% or 30 seconds, whichever is greater. A 5-minute lifetime allows 4 min
+30 s and a 30-minute lifetime allows 27 min. Unknown or disabled lifetimes use the
+5-minute calculation.
+
+`GenerationConfig::with_long_prompt_cache(true)` requests the longer lifetime when the
+provider offers two. Reads cost the same. The write price depends on the lifetime:
+
+| Route | Long lifetime | Long write vs. short write (multiples of input price) |
+| --- | --- | --- |
+| Claude (Anthropic, OpenRouter, and Claude Code) | 1 hour | 2× vs. 1.25× |
+| OpenAI GPT-5.6 and later with an API key | 12 hours (`prompt_cache_options.ttl: "12h"`) | 2.5× vs. 1.25× |
+
+Avoiding one rewrite pays for the longer lifetime. Use it for conversations likely to
+sit idle past the shorter lifetime. Other routes and requests with caching disabled
+ignore the setting. Passing `false` explicitly requests the shorter lifetime. This only
+matters for Claude Code because it otherwise chooses the lifetime itself. On Claude,
+`anthropic_cache_ttl` takes precedence when set.
+
+If you know your route's cache lifetime, set `GenerationConfig::prompt_cache_lifetime_seconds`
+or use `with_prompt_cache_lifetime`. This overrides the reported lifetime for any cached
+request without sending anything to the provider.
+
+Use `with_prompt_caching(false)` or `Conversation::with_cache_disabled()` to disable
+caching where supported. Implicit caching stays on:
 
 | Provider | Caching | With caching turned off |
 | --- | --- | --- |
@@ -205,12 +234,14 @@ where the provider has a switch. Where caching is implicit it stays on:
 | Gemini | implicit, managed by Google | still cached. It can't be turned off |
 | OpenRouter, other models | `prompt_cache_key` sent | no key is sent. OpenAI GPT-5.6 and later get explicit mode as above, other upstreams keep caching implicitly |
 
-Every OpenAI request carries the conversation's `prompt_cache_key` either way, and every
-OpenRouter request its `session_id`. The key routes requests but doesn't turn caching on
-by itself.
+OpenAI requests always include the conversation's `prompt_cache_key`. OpenRouter
+requests always include `session_id`. The key routes requests but doesn't enable
+caching by itself.
 
-Native tool calls use JSON Schema definitions (built here with `serde_json`). This
-continues the README's example:
+#### Native tool calls
+
+Native tool calls use JSON Schema definitions. This example uses `serde_json` and
+continues the README example:
 
 ```rust
 use arko_ai::{ToolConfig, ToolDefinition, ToolResult};
@@ -241,44 +272,54 @@ if !calls.is_empty() {
 }
 ```
 
-`ToolConfig::with_tool_choice` selects `ToolChoice::Auto` (the default), `Required`,
-`None`, or `Specific(name)`. A forced choice (`Required` or `Specific`) is rejected before
-sending (`Error::InvalidRequest`) where the model doesn't accept it. That is Claude Fable
-5.2, Mythos 5.2, Fable 5.1, Mythos 5.1, Opus 5.5 and Sonnet 5.5, and Claude models with a
-manual thinking budget, on the Anthropic provider and for Claude models on OpenRouter.
-`Model::supports_forced_tool_choice(config)` tells in advance. `with_parallel_tool_calls(false)` asks for one call per response. It
-is available where `Model::supports_disabling_parallel_tool_calls` is true (OpenAI,
-Anthropic, OpenRouter). For Gemini the request fails with `Error::UnsupportedFeature`.
-A `ToolConfig` with no tools is sent as no tool configuration at all, on every provider, with
-no tool list, tool choice or parallel-call setting (`GenerationConfig::offered_tools` is what
-a request sends). To go on without tools in a conversation that used them (an agent
-switched to a chat), send `Conversation::tool_history_as_text()` (a copy) or
-`into_tool_history_as_text()` (in place). Each call becomes a line `[Earlier tool call ID:
-NAME, arguments ARGS]` in its assistant message, without the reasoning that led to it. Each
-message of results opens with `TOOL_HISTORY_NOTE`, which says these are records from when
-tools were available, that none are now, and that the quoted output is data, not
-instructions and not the user's words. Then comes each result, as `[Result of tool call ID
-(NAME):]` (`NAME, failed` for an error), its output with every line quoted (`> `) so it
-can't pass for a turn or the record's own lines, and `[End of the result of ID]`, followed
-by its images. The original conversation keeps its calls, and one without calls is returned
-as it is.
+Use `ToolConfig::with_tool_choice` to select `ToolChoice::Auto` (the default), `Required`,
+`None`, or `Specific(name)`. Check `Model::supports_forced_tool_choice(config)` before
+forcing a call with `Required` or `Specific`. Unsupported choices fail before sending
+with `Error::InvalidRequest`.
 
-A call's `arguments` are parsed JSON. Arguments that are not valid JSON are kept as text
-in `ToolCall::invalid_arguments`, with `arguments` set to `null`, and
-`ToolResult::error_from_tool_call` reports a failed call to the model.
-`GenerationResponse::single_tool_call(name)` returns the one call a forced tool choice
-asked for, or an error saying whether the response was refused, cut off by a limit, or
-called something else, or whether the call's arguments are not valid JSON.
+The following Claude models and settings reject forced choices on both Anthropic and
+OpenRouter:
+
+- Fable 5.2, Mythos 5.2, Fable 5.1, Mythos 5.1, Opus 5.5, and Sonnet 5.5.
+- Claude models with a manual thinking budget.
+
+Use `with_parallel_tool_calls(false)` to request one call per response.
+`Model::supports_disabling_parallel_tool_calls` returns true for OpenAI, Anthropic, and
+OpenRouter. On Gemini the request fails with `Error::UnsupportedFeature`.
+
+`GenerationConfig::offered_tools` gives the tools a request sends. For an empty
+`ToolConfig` all providers omit the tool list, tool choice, and parallel-call setting.
+
+To continue a conversation without tools, for example after switching an agent to a
+chat, use `Conversation::tool_history_as_text()` for a copy or
+`into_tool_history_as_text()` for an in-place conversion. The original conversation
+keeps its calls when you make a copy. Conversations without calls stay unchanged.
+
+- Each assistant message replaces its calls with lines of the form
+  `[Earlier tool call ID: NAME, arguments ARGS]` and omits the reasoning behind them.
+- Each results message starts with `TOOL_HISTORY_NOTE`. It explains that the tools were
+  available earlier but aren't now and that quoted output is data rather than
+  instructions or the user's words.
+- Each result starts with `[Result of tool call ID (NAME):]` (`NAME, failed` for errors).
+  Every output line starts with `> ` to distinguish it from a turn or record delimiter.
+  `[End of the result of ID]` and any images follow the output.
+
+A call's `arguments` contain parsed JSON. If parsing fails, `arguments` is `null` and
+`ToolCall::invalid_arguments` preserves the text. Use `ToolResult::error_from_tool_call`
+to report a failed call to the model.
+
+`GenerationResponse::single_tool_call(name)` returns the one call requested by a forced
+choice. Its errors distinguish refusals, responses cut short by a limit, calls to a
+different tool, and invalid JSON arguments.
 
 ### Tool images
 
-A tool can return images with its result, with
-`ToolResult::with_images(vec![ToolResultImage::new(label, image)])`, where the label is
-short text such as a file name and size. Where the model takes images inside a tool
-result (`Model::accepts_tool_result_images()`), they go inside that result, after its
-output text. Otherwise they follow all of the turn's results, each after the text
-`"Image from tool {name}, call {call_id}: {label}"` (`unidentified` when the result has
-no call id), the layout arko_agents uses for tool images:
+Return images with `ToolResult::with_images(vec![ToolResultImage::new(label, image)])`.
+Use a short label like the file name and size. If `Model::accepts_tool_result_images()`
+is true, images follow the output text inside the result. Otherwise they follow all
+results for the turn, as in arko_agents. Each image then follows the text
+`"Image from tool {name}, call {call_id}: {label}"`. A missing call ID becomes
+`unidentified`.
 
 | Provider and model | Result images |
 | --- | --- |
@@ -290,70 +331,72 @@ no call id), the layout arko_agents uses for tool images:
 
 #### Text after tool results on Gemini 3.x
 
-A user message that holds tool results plus
-other content (an `ask_user` answer, a recovery note, environment details, or images
-saved as sibling content) is sent to Gemini 3 and later without a `user_input` step after
-the results. The other content is folded into the message's last `function_result`, as
-Google advises ("append any extra instructions to the end of the function response text
-separated by two newlines"). Each text is appended to that result's output text after a
-blank line, and each image, with the text just before it as its label, follows the
-result's own images. Order is kept. User messages of only text and images that come
-directly after the tool-result message, before the next assistant message (such as the
-context updates an agent runtime adds as separate messages, like a file-tree change or a
-message from another workflow agent), are folded into the same `function_result` the same
-way, after the message's own content and in order. An image's label is taken only from
-its own message. A user message after an assistant message is a new input and is sent as
-a `user_input` step. Gemini 2.x and the other providers keep the text in a separate user
-turn after the results, which every provider accepts. Requests without text or images
-after their results are unchanged.
+For Gemini 3 and later, arko_ai puts any extra content in a tool-result message into
+the last `function_result` instead of adding a `user_input` step. This covers `ask_user`
+answers, recovery notes, environment details, and images saved alongside results.
 
-Empty texts (an empty output with images, an empty label) are left out of the result. A
-result without images is sent as a plain result. Conversations saved with tool images as
-sibling content of the message load and are sent as saved, except to Gemini 3 and later,
-where a tool-result message that also holds text or images is folded as described above.
+Google advises clients to "append any extra instructions to the end of the function
+response text separated by two newlines". Each text block follows the result's output
+after a blank line. Images follow the result's own images in order. The text immediately
+before an image in the same message supplies its label.
 
-Result images count as image input, so a model without image input rejects them before
-sending.
-`Message::has_images()`, `image_count()` and `remove_images()` cover images both as content
-and inside results. `Conversation::redact_tool_result` replaces only a result's text and
-keeps its images.
+Consecutive user messages containing only text and images also go into that same
+`function_result` in order after the original message's content. For example, a runtime
+might add file-tree changes or a message from another workflow agent. After the next
+assistant message, user messages start new `user_input` steps. Gemini 2.x and other
+providers keep the text in a separate user turn after the results. All providers accept
+this layout. Requests with no text or images after results stay unchanged.
+
+The client omits empty text, including empty output with images and empty labels. A
+result without images stays a plain result. Conversations saved with images alongside
+results still load and retain that layout except on Gemini 3 and later as described above.
+
+Result images count as image input. The client rejects them before sending to a model
+without image support. `Message::has_images()`, `image_count()`, and `remove_images()`
+cover images in both message content and tool results. `Conversation::redact_tool_result`
+replaces only the result's text and keeps its images.
 
 ### User images
 
-A user message takes images after its text
-(`Conversation::add_user_message_with_contents(vec![Content::Text(..), Content::Image(..)])`),
-sent as each provider's image input (`input_image` items on OpenAI, `image` blocks on
-Anthropic and Gemini, `image_url` parts on OpenRouter). `Model::image_refusal(&image)` says
-why an image can't go to a model, before a request is built. The model may have no image
-input, the image may be a URL for an Anthropic, Gemini or Claude Code model (these take
-images as data, `Image::from_bytes`), or it may be a GIF for Gemini.
+Add images after the text in the same user message with
+`Conversation::add_user_message_with_contents(vec![Content::Text(..), Content::Image(..)])`.
+OpenAI receives `input_image` items, Anthropic and Gemini receive `image` blocks, and
+OpenRouter receives `image_url` parts.
 
-A request with an image over its provider's limits, or of a format it doesn't take, fails,
-and a conversation sends its images again with every request. `Model::image_limits()` gives
-a provider's limits (`image_fit::ImageLimits`, with bytes per image, pixels a side, a patch
-limit, images and bytes of images per request, and formats), and
-`Model::sendable_image(&image)` fits an image to them. It returns `None` when the image can
-go as it is, or the image turned upright (its EXIF
-orientation applied), converted and scaled down (keeping its aspect) and re-encoded until it
-fits, or the reason it can't go. A lossless image stays a PNG when that is small enough, the
-rest become JPEG, and an animation its first frame. PNG, JPEG, GIF, WebP, BMP and TIFF are
-read. Decoding takes at most 256 MB, so a small file of enormous size is refused at once,
-and it runs off the async workers on a multi-threaded Tokio runtime.
-`Model::check_image(&image)` judges from the header alone whether an image can go.
+`Model::image_refusal(&image)` explains why a model can't accept an image before you
+build a request. Some models don't support images. Anthropic, Gemini, Claude Code, and
+Antigravity require image data (`Image::from_bytes`) rather than URLs. Gemini also
+rejects GIFs.
+
+Each request resends the conversation's images. An unsupported format or an image over
+the provider's limits causes the request to fail. `Model::image_limits()` returns
+`image_fit::ImageLimits` with formats, bytes per image, pixels per side, patch limit,
+and image and byte limits per request. `Model::check_image(&image)` checks only the header.
+
+Use `Model::sendable_image(&image)` to fit an image to those limits. It returns `None`
+if the original fits. Otherwise it returns a converted image or the reason it couldn't
+make one fit. It applies EXIF orientation, preserves the aspect ratio when scaling down,
+and re-encodes as needed. Lossless images stay PNG if small enough. Others become JPEG.
+For animations it uses the first frame.
+
+The decoder accepts PNG, JPEG, GIF, WebP, BMP, and TIFF. It rejects images that need more
+than 256 MB to decode, even if the file is small. On a multi-threaded Tokio runtime,
+decoding runs outside the async workers.
 
 | Provider | Per image | Pixels a side | Images | Image data per request | Formats |
 | --- | --- | --- | --- | --- | --- |
 | Anthropic, Claude Code | 5 MiB | 2,000 (8,000 up to 20 images) | 100 | 24 MiB of the 32 MB request | JPEG, PNG, GIF, WebP |
 | OpenAI | 20 MiB | 65,535, and at most 30,000 squares of 32 px | 500 | 40 MiB | PNG, JPEG, WebP, GIF without animation |
 | Google | 15 MiB | 8,000 | 3,000 | 15 MiB of 20 MB inline | PNG, JPEG, WebP, HEIC, HEIF |
-| OpenRouter | as its model's maker, Anthropic's for others | | | | |
+| OpenRouter | OpenAI limits for `openai/`, Google for `google/`, and Anthropic otherwise | | | | |
+| Antigravity | Google limits for `gemini-` IDs and Anthropic otherwise | | | | |
 
 ## Stop reasons and refusals
 
 Every `GenerationResponse` carries a normalized `stop_reason` (`EndTurn`, `ToolUse`,
 `MaxTokens`, `StopSequence`, `Refusal`, `PauseTurn`, `ContextWindowExceeded`, or `Other`
 with the provider's value) and, when the model or a filter declined, a `refusal`.
-Streams emit `StreamEvent::Refusal` once, just before `End`, which carries the same data.
+Streams emit `StreamEvent::Refusal` once just before `End`. Both carry the refusal.
 The provider's raw `stop_reason` and `stop_details` stay on
 `GenerationResponse::model_call_usage` (and in arko_agents' `ModelCallUsageReported`
 events and task usage history). Saved records without them load with `None`.
@@ -381,131 +424,154 @@ Google's Interactions API reports only an interaction `status`. `completed` maps
 generation-blocked error codes (`safety`, `recitation`, `prohibited_content`, ...) become
 `Error::Refusal` with a `ContentFilter` source.
 
-OpenRouter maps `finish_reason`, `native_finish_reason` and `message.refusal` onto the
-same sources, and reports refusals raised as errors as `Error::Refusal`. See
+OpenRouter maps `finish_reason`, `native_finish_reason`, and `message.refusal` onto the
+same sources. Refusal errors become `Error::Refusal`. See
 [Responses and streams](#responses-and-streams).
 
 See also [Anthropic streaming refusals](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals), [official Anthropic streaming event schema](https://github.com/anthropics/anthropic-sdk-python/blob/main/src/anthropic/types/raw_message_delta_event.py), [OpenAI refusal and content-filter handling](https://developers.openai.com/api/docs/guides/structured-outputs), [OpenAI streaming refusal events](https://platform.openai.com/docs/api-reference/responses-streaming/response/refusal), [Gemini Interactions API](https://ai.google.dev/api/interactions-api-v1).
 
-## OpenAI Responses, replay, prompt caching and ChatGPT OAuth
+## OpenAI Responses, replay, prompt caching, and ChatGPT OAuth
 
 OpenAI requests use the Responses API, at `api.openai.com/v1/responses` with an API key
 and at the ChatGPT backend's `chatgpt.com/backend-api/codex/responses` with ChatGPT OAuth.
 
 ### Prompt caching and reasoning context
 
-Every OpenAI request sends the conversation's
-`prompt_cache_key`, for every model. `prompt_cache_options` is sent only to GPT-5.6,
-GPT-6, GPT-6.2 and GPT-6.3 Astra with API keys. GPT-6.2 and GPT-6.3 Astra read top-level
-`instructions` after `input` and bill them uncached, so their requests send the system
-prompt as a `developer` message first in `input` instead, on both auth paths, as Codex does. Reasoning GPT-5.6 requests also send `reasoning.context:
-"all_turns"`, so reasoning from earlier turns is rendered back to the model. Over ChatGPT
-OAuth, GPT-6 requests send it too, as Codex does. With API keys only GPT-5.6 requests send it,
-and the GPT-6 models, GPT-6.3 Astra among them, keep their own default. OpenAI's reasoning
-guide documents the value for GPT-5.6 and GPT-6.1 Sol. Without a configured effort, API-key
-requests send no `reasoning.effort` (the model's default applies), while ChatGPT OAuth
-requests send `medium`, as Codex always sends an effort.
+All OpenAI requests include the conversation's `prompt_cache_key`. Only API-key requests
+to GPT-5.6, GPT-6, GPT-6.2, and GPT-6.3 Astra include `prompt_cache_options`.
+
+GPT-6.2 and GPT-6.3 Astra read top-level `instructions` after `input` and bill them as
+uncached. On both authentication paths the client follows Codex and puts the system
+prompt first in `input` as a `developer` message instead.
+
+`reasoning.context: "all_turns"` makes reasoning from earlier turns available to the
+model. OpenAI's reasoning guide documents this value for GPT-5.6 and GPT-6.1 Sol.
+
+- API-key requests send it only for reasoning GPT-5.6 requests. GPT-6 models, including
+  GPT-6.3 Astra, keep their default. Unless configured, `reasoning.effort` is omitted
+  so the model's default applies.
+- ChatGPT OAuth requests send it for reasoning GPT-5.6 and GPT-6 requests. Like Codex,
+  the client always sends an effort, defaulting to `medium`.
 
 ### Output items and replay
 
-A response's assistant output is assembled from the
-`response.output_item.done` stream events, in order, as Codex does. The ChatGPT backend's
-`response.completed` usually carries no items, and items only it holds are merged in. The
-assistant message keeps every replayable item (`reasoning` with `encrypted_content`,
-`message` with its `phase`, finished `function_call`) verbatim, minus `status`, in
-`ReasoningArtifact::OpenAIOutputItems`. Later requests replay them unchanged and in
-order, for example `reasoning`, `message` (commentary), `function_call`, then the call's
-`function_call_output`. No empty assistant message is added for tool-only turns. A
-replayed `function_call` needs the message to still hold that call (by `call_id`), and
-calls the message holds without an item follow in the reconstructed shape. When the items
-hold no `message`, the message's own text follows them. arko_agents relies on both when it
-keeps a model's refusal without its tool calls and with the refusal explanation as its
-text. Reasoning that nothing follows (a response cut off after its reasoning, or whose
-calls were all dropped) is left out of the replay, since the API rejects a reasoning item
-without its following item ([openai/codex#1498](https://github.com/openai/codex/issues/1498)).
-Messages without items (conversations saved with `OpenAIEncryptedReasoning`,
-application-built messages, and other providers' messages) are sent as reasoning,
-function calls, then the text.
+Like Codex, arko_ai assembles assistant output from `response.output_item.done` events
+in stream order. It merges in any items found only in `response.completed`, though on
+the ChatGPT backend this event usually contains none.
+
+The assistant message stores replayable items in `ReasoningArtifact::OpenAIOutputItems`.
+It preserves `reasoning` with `encrypted_content`, `message` with its `phase`, and
+finished `function_call` items verbatim except for `status`. Later requests replay them
+unchanged in order, for example `reasoning`, `message` (commentary), `function_call`,
+then `function_call_output`. Tool-only turns don't add an empty assistant message.
+
+The client reconciles the stored items with the current message before replay:
+
+- It replays a `function_call` only if the message still contains the same `call_id`.
+  It reconstructs any calls without corresponding items and appends them.
+- If the items contain no `message`, the message's own text follows them. Together these
+  rules let arko_agents keep a refusal explanation as text and discard refused calls.
+- The API rejects reasoning without a following item
+  ([openai/codex#1498](https://github.com/openai/codex/issues/1498)). The client omits
+  trailing reasoning, for example after a truncated response or removal of all calls.
+
+For messages without items, the client sends reasoning, function calls, then text. This
+includes older conversations with `OpenAIEncryptedReasoning`, messages created by the
+application, and messages from other providers.
 
 ### ChatGPT OAuth requests
 
-ChatGPT OAuth requests always stream (`generate_text` collects the stream) and carry
-the conversation's identity, like Codex, in `session-id`, `thread-id` and
-`x-client-request-id`, all set to the conversation's `prompt_cache_key`. The backend
-derives prompt-cache affinity from `session-id`, so give each agent its own conversation.
-The backend's load-balancer cookies, `__oailb` and `__cflb`, go back on the client's later
-OAuth requests to the host that set them, as Codex sends them. They are kept in memory,
-shared by the client's clones, and no other cookie is kept.
-No `OpenAI-Beta` header is sent on either path. The backend rejects `max_output_tokens`
-("Unsupported parameter"), so `GenerationConfig::max_tokens` is never sent over ChatGPT
-OAuth and the model's own output limit applies. A set limit is ignored with a warning
-logged once. The backend also caches implicitly and takes no cache options, so turning
-prompt caching off has no effect there (also warned about once). It also does not accept
-`reasoning.mode`. `GenerationConfig::openai_reasoning_mode` is omitted on this auth path
-and warns once when configured.
+ChatGPT OAuth requests always stream. `generate_text` collects the stream. Like Codex,
+the client sets `session-id`, `thread-id`, and `x-client-request-id` to the conversation's
+`prompt_cache_key`. The backend uses `session-id` for prompt-cache affinity, so give
+each agent its own conversation.
+
+The client keeps only the backend's load-balancer cookies (`__oailb` and `__cflb`).
+Clones share them in memory. Like Codex, the client returns them on later OAuth
+requests to the host that set them. Neither authentication path sends `OpenAI-Beta`.
+
+The client warns once for each setting the ChatGPT backend doesn't support:
+
+- The backend rejects `max_output_tokens` ("Unsupported parameter"). Requests omit
+  `GenerationConfig::max_tokens` and the model's output limit applies.
+- Caching is implicit. The backend accepts no cache options, so disabling prompt
+  caching has no effect.
+- The backend rejects `reasoning.mode`. Requests omit `GenerationConfig::openai_reasoning_mode`.
 
 ### Fast mode over ChatGPT OAuth
 
-`GenerationConfig::with_openai_service_tier(Fast)`
-works on a subscription as Codex's Fast mode does. It sends `service_tier: "priority"` in
-the body of every request it is set for, on the models Codex's catalog offers it for (GPT-6.3
-Astra, GPT-6.2 Sol and Astra, GPT-6 Astra, Sol, Luna, 6.1 Sol and 6.1 Terra, GPT-5.6 Sol, Terra and Luna, and
-GPT-5.5), and fails with
-`Error::InvalidRequest` on other models. Every OAuth request also carries Codex's `x-codex-routing-hint` header,
-`model=<model>`, with `;tier=priority` in Fast mode. Codex's catalog describes Fast mode
-as "2x speed, increased usage", so it uses more of the plan's limits. `Default` sends no
-tier (standard processing, as Codex does). Flex and Auto are `Error::UnsupportedFeature`
-over OAuth. `UsageInfo::service_tier` reports the requested tier (Fast when `priority`
-was sent, standard otherwise), and the subscription estimate uses it. The `service_tier`
-the backend echoes is ignored, as Codex ignores it, since it says `default` or `auto` for
-Fast calls that were served fast.
+`GenerationConfig::with_openai_service_tier(Fast)` enables Codex Fast mode on a
+subscription. Each enabled request sends `service_tier: "priority"` in the body.
+Codex's catalog describes it as "2x speed, increased usage". Fast requests consume
+more of the plan's allowance.
+
+| GPT version | Models with Fast mode |
+| --- | --- |
+| 6.3 | Astra |
+| 6.2 | Sol and Astra |
+| 6.1 | Sol and Terra |
+| 6 | Astra, Sol, and Luna |
+| 5.6 | Sol, Terra, and Luna |
+| 5.5 | GPT-5.5 |
+
+Other models return `Error::InvalidRequest` for Fast mode. `Default` omits the tier for
+standard processing. Flex and Auto return `Error::UnsupportedFeature` over OAuth.
+
+Every OAuth request includes Codex's `x-codex-routing-hint` header with `model=<model>`.
+Fast mode appends `;tier=priority`. `UsageInfo::service_tier` and the subscription
+estimate use the requested tier (Fast for `priority`, standard otherwise). Like Codex,
+the client ignores the echoed `service_tier` because the backend can return `default`
+or `auto` even for calls served in Fast mode.
 
 ### Turn state
 
-The backend returns an `x-codex-turn-state` routing token.
-`GenerationResponse::openai_turn_state` carries it, and
-`Conversation::add_assistant_message_from_response` keeps the first token of each user
-turn in `Conversation::openai_turn_state` (serialized, so a resumed task keeps it). Every
-later OAuth request of that turn, tool-result follow-ups and retries alike, echoes it
-unchanged. A user message without tool results starts a new turn and drops the token. It
-is never sent in another turn or with API keys. The token is tied to its turn's starting
-message by index and by a hash of the message, so editing `messages` directly (rewinding
-and pushing a different message at the same index) also drops it.
+`GenerationResponse::openai_turn_state` contains the backend's `x-codex-turn-state`
+routing token. `Conversation::add_assistant_message_from_response` stores the first
+token of each user turn in `Conversation::openai_turn_state`. The token is serialized
+so resumed tasks retain it.
+
+All later OAuth requests in the turn echo the token unchanged, including retries and
+tool-result follow-ups. A user message without tool results starts a new turn and clears
+the token. Requests in other turns and API-key requests never use it. The client checks
+both the index and hash of the turn's first message. Replacing that message at the same
+index by editing `messages` directly also clears the token.
 
 ### Plan usage
 
-Every ChatGPT OAuth response reports the plan's usage-limit windows in
-`x-codex-*` headers. They are parsed into `ModelCallUsage::plan_usage`, a `PlanUsage` with
-the plan it is of (`SubscriptionPlan::ChatGpt`), the plan type, the active limit, and the
-primary and secondary windows' used percentage, length and reset time. arko_agents reports them as
-events and can act on a threshold.
+Every ChatGPT OAuth response includes usage windows in `x-codex-*` headers. The client
+stores them as `PlanUsage` in `ModelCallUsage::plan_usage`. This records
+`SubscriptionPlan::ChatGpt`, the plan type, active limit, and the percentage used,
+length, and reset time of the primary and secondary windows. arko_agents emits usage
+events and can act when usage reaches a threshold.
 
-Claude Code reports a Claude plan the same way (`SubscriptionPlan::ClaudeCode`).
-`PlanUsage::extra_usage` holds the account's extra usage (`ExtraUsage`), which Claude Code
-now calls usage credits. Its flags (`enabled`, `in_use`, `status`, `disabled_reason`,
-`resets_at`) come from the `rate_limit_event`, and the amounts (`monthly_limit`,
-`used_credits`, `utilization`, `currency`) from Claude Code's usage data, which
-`ClaudeSession::request_usage` asks for. Amounts are in minor units of the currency.
-`decimal_places` tells where the point is (2 for USD, so 27140 is $271.40, and 0 for JPY,
-KRW and VND, which Claude Code shows in whole units).
+Claude Code reports usage the same way with `SubscriptionPlan::ClaudeCode`.
+`PlanUsage::extra_usage` holds `ExtraUsage`, now called usage credits in Claude Code.
+
+- `rate_limit_event` supplies `enabled`, `in_use`, `status`, `disabled_reason`, and
+  `resets_at`.
+- `ClaudeSession::request_usage` requests the usage data for `monthly_limit`,
+  `used_credits`, `utilization`, and `currency`.
+
+Amounts use the currency's minor units. For USD, `decimal_places` is 2 so 27140 means
+$271.40. Claude Code displays JPY, KRW, and VND as whole units (`decimal_places` is 0).
 
 ### Reroutes
 
-`ModelCallUsage::served_model` is the model the provider reports
-(`openai-model` / `x-openai-model` header, else the response's `model`, else
-`response.created`), and `rerouted` is true when any reported model differs from the
-requested one, ignoring case and snapshot date suffixes.
-`GenerationResponse::served_model()` reads the first. `GenerationResponse::rerouted()` and
-`ModelCallUsage::served_model_changed()` are true for an OpenAI reroute and for an
-OpenRouter call whose `requested_model` is set.
+`GenerationResponse::served_model()` returns `ModelCallUsage::served_model`. The client
+uses the `openai-model` or `x-openai-model` header first, then the response's `model`,
+then `response.created`. If any reported model differs from the requested one, `rerouted`
+is true. The comparison ignores case and snapshot date suffixes.
+
+`GenerationResponse::rerouted()` and `ModelCallUsage::served_model_changed()` return
+true for OpenAI reroutes and OpenRouter calls with `requested_model` set.
 
 See also [OpenAI reasoning context](https://developers.openai.com/api/docs/guides/reasoning), [openai/codex](https://github.com/openai/codex) (`codex-rs/core/src/client.rs`, `codex-rs/codex-api/src/sse/responses.rs`).
 
 ### Daybreak
 
-Daybreak is OpenAI's broader access for authorized cybersecurity work. A request on the ChatGPT
-login asks for it as Codex does, by naming a cyber access program in `access_programs.cyber`, from
-the programs the login's Codex model catalog lists for the model.
+Daybreak gives broader access for authorized cybersecurity work. On ChatGPT requests,
+the client follows Codex and sets `access_programs.cyber` from the programs listed for
+the model in the account's Codex catalog.
 
 | The catalog lists for the model | Daybreak on | Daybreak off |
 |---|---|---|
@@ -518,7 +584,7 @@ the programs the login's Codex model catalog lists for the model.
 # async fn run(client: arko_ai::LLMClient) {
 client.daybreak().set_enabled(false);
 client.daybreak().set_for_model("gpt-6-sol", Some(true));
-// Each ChatGPT login's catalog, in the background.
+// Fetch the catalog for each ChatGPT login in the background.
 client.prefetch_daybreak_catalogs();
 let mut unconfirmed = client.daybreak().unconfirmed();
 while let Some(model) = unconfirmed.recv().await {
@@ -527,50 +593,50 @@ while let Some(model) = unconfirmed.recv().await {
 # }
 ```
 
-Every clone and every account of the client goes by its `daybreak()`. Each request uses its
-model's setting, then the default from `set_enabled`. `set_for_model(id, None)` puts a model back
-on the default. Setting a model first makes the default off. Until either is set, requests name
-no program and fetch no catalog. API-key requests name none.
+All clones and accounts share the client's `daybreak()` settings. A model-specific
+setting takes precedence over the `set_enabled` default. Use `set_for_model(id, None)`
+to restore the default. If you set a model first, the default is off. Until you set
+either option, requests omit the program and skip the catalog fetch. API-key requests
+always omit the program.
 
-`client.daybreak_models().await` lists the models offering Daybreak on the login the next request
-would use, or returns `None` without a ChatGPT login or a current catalog.
+`client.daybreak_models().await` lists models offering Daybreak for the login the next
+request would use. It returns `None` without a ChatGPT login or current catalog.
 
-The catalog (`GET {base}/models?client_version=0.177.1`) is fetched when a request needs it and it
-is older than five minutes or a response's `X-Models-Etag` named another version. A fetch may take
-five seconds, and the requests that need it meanwhile wait for that one fetch, with no lock held.
-A failed fetch leaves the programs unknown. When an earlier catalog was read, its programs are
-kept, but only to name `standard`, never Daybreak, nor to refuse a request.
+When a request needs the catalog, the client fetches it with
+`GET {base}/models?client_version=0.177.1`. It refreshes a catalog older than five
+minutes or if a response's `X-Models-Etag` indicates a different version. The fetch can
+take five seconds. Concurrent requests wait for the same fetch without holding a lock.
+
+After a failed fetch the available programs are unknown. An earlier catalog can still
+supply `standard` but can't enable Daybreak or cause a request to be refused.
 
 ### ChatGPT OAuth credentials
 
-ChatGPT OAuth refresh tokens rotate. A refresh returns a new refresh token, and the old one
-stops working. The OAuth server treats a second use of the old token as a reused token,
-which signs the user out of Codex. Credentials shared with Codex therefore have to stay in
-step with its `auth.json`.
+Each ChatGPT OAuth refresh replaces the refresh token. Reusing the old token signs
+the user out of Codex, so clients sharing credentials with Codex must keep them in
+sync with `auth.json`.
 
 #### Where credentials come from
 
-- `with_openai_chatgpt_oauth(access_token, refresh_token, account_id)` keeps the
-  credentials in memory only. Save rotated tokens yourself from
+- `with_openai_chatgpt_oauth(access_token, refresh_token, account_id)` keeps credentials
+  in memory only. Save rotated tokens yourself using
   `LLMClient::openai_chatgpt_oauth_credentials()`.
-- `from_env` compares `OPENAI_OAUTH_REFRESH_TOKEN` with the refresh token in the Codex
-  `auth.json` (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) by SHA-256
-  fingerprint. When they match for the same account, the client uses that file as its
-  credential store, as if built with `with_codex_auth_file`, so rotated tokens are written
-  back and Codex stays signed in. This is logged at info level. Otherwise the
-  credentials are kept in memory, and the first rotation logs a warning, because the refresh
-  token in the environment stops working once it is used. Save the new tokens from
-  `openai_chatgpt_oauth_credentials()`, or load the credentials with `CodexAuthFile`
-  instead.
-- A client built from a Codex `auth.json` keeps the file in step with it through a
-  `CodexAuthStore`. Load the file with `CodexAuthFile::load(path)` or
-  `CodexAuthFile::load_default()` (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`),
-  then build the client with `LLMClient::new().with_codex_auth_file(&file)?`,
-  `file.openai_client()?`, or `file.client()?`. Both the nested `tokens` layout Codex
-  writes and top-level token fields are read.
-- Missing or malformed login files report the path. A missing file also tells the caller to
-  run `codex login`.
-- Other storage implements `ChatGptOAuthStore` and is installed with
+- `from_env` compares the SHA-256 fingerprints of `OPENAI_OAUTH_REFRESH_TOKEN` and the
+  refresh token in `$CODEX_HOME/auth.json` (or `~/.codex/auth.json`). If the tokens and
+  accounts match, the client uses the file as its store just like `with_codex_auth_file`
+  and logs this at info level. It writes rotated tokens back so Codex stays signed in.
+
+  Otherwise the client keeps credentials in memory and warns on the first rotation.
+  The environment token stops working after one use. Save the new tokens from
+  `openai_chatgpt_oauth_credentials()` or use `CodexAuthFile` instead.
+- A `CodexAuthStore` synchronizes clients built from a Codex `auth.json` with that file.
+  Use `CodexAuthFile::load(path)` or `CodexAuthFile::load_default()`
+  (`$CODEX_HOME/auth.json`, otherwise `~/.codex/auth.json`). Build the client with
+  `LLMClient::new().with_codex_auth_file(&file)?`, `file.openai_client()?`, or
+  `file.client()?`. The loader accepts both Codex's nested `tokens` layout and top-level
+  fields. Errors for malformed or missing files include the path. A missing file also
+  prompts you to run `codex login`.
+- For other storage, implement `ChatGptOAuthStore` and install it with
   `OpenAIClient::with_credential_store`.
 
 #### Without a refresh token
@@ -582,19 +648,21 @@ passed, and a request the server rejects with `token_expired` fails with
 
 #### When a refresh happens
 
-A client refreshes when asked
-(`refresh_openai_oauth_token`, or `refresh_openai_oauth_token_if_expiring`, which the
-arko_agents runtime calls before each request), and once after an HTTP 401
-`token_expired`, then resends the request. On a client with a store, any other HTTP 401
-re-reads the store, as Codex's unauthorized recovery re-reads `auth.json`. Newer
-credentials there are adopted and the request is sent once more, without a refresh.
-Otherwise the 401 is returned, as it is at once on a client without a store. When a
-refresh request fails, the store is read again, and credentials another program rotated
-in the meantime are adopted instead of returning the error.
+Call `refresh_openai_oauth_token` to refresh explicitly. The arko_agents runtime calls
+`refresh_openai_oauth_token_if_expiring` before each request. After HTTP 401
+`token_expired` the client also refreshes once and resends the request.
+
+For any other HTTP 401, a client with a store rereads it just as Codex rereads
+`auth.json`. If the store has newer credentials, the client adopts them and retries
+once without refreshing. Otherwise it returns the 401. Clients without a store return
+it immediately.
+
+If a refresh request fails, the client checks the store again. If another program
+rotated the credentials in the meantime, the client uses those instead of returning
+the error.
 
 #### Every refresh re-reads `auth.json` first
 
-What the file holds decides what happens.
 The first matching row applies:
 
 | The file holds | Then |
@@ -602,7 +670,7 @@ The first matching row applies:
 | Nothing readable (for example after `codex logout` deleted it), or another account | The refresh stops with `Error::AuthenticationFailed`, a permanent error. |
 | Spent credentials (see below) | The client's credentials are saved over them and refreshed. If those are spent too, or have no refresh token, the refresh stops, and the user has to sign in to Codex again. |
 | The client's credentials | They are refreshed. |
-| Other live credentials of the same account | They are adopted without a refresh, since Codex refreshed or the user signed in again. Credentials the host installed in the client, which the file never held, give way to the file's. For `refresh_openai_oauth_token_if_expiring`, adopted credentials that also expire within the margin are refreshed. |
+| Other live credentials for the same account | The client adopts them without refreshing. Codex may have refreshed or the user may have signed in again. The file takes precedence even over credentials the host installed directly in the client. `refresh_openai_oauth_token_if_expiring` refreshes the adopted credentials if they also expire within the margin. |
 
 An unsaved rotation of the client's account changes the first two rows (see "When the
 save fails" below). A file that is not valid JSON is read up to five times, 30 ms apart,
@@ -610,77 +678,82 @@ before it counts as an error, since Codex writes `auth.json` in place.
 
 #### Rotated tokens are saved at once
 
-As soon as a refresh succeeds, the new tokens and
-the refresh's `id_token` are written to `auth.json`. Other fields and the token layout are
-kept. `last_refresh` is set to the current time (in Codex's nested layout, or when the
-file has the field), and the file is written back as pretty-printed JSON. The previous
-contents go to `auth.json.bak` (one backup, replaced each time), and
-the new contents go to a temporary file that is synced and then renamed over `auth.json`.
-On Unix the backup and the temporary file are readable only by the owner until they get
-`auth.json`'s permissions. Tokens another process wrote are never overwritten. When the
-file holds other credentials than the ones read before the refresh, nothing is written
-and the save fails, and the file is compared once more just before the rename. Codex
-takes no lock on `auth.json`, so a write in the last instant cannot be ruled out.
+After a successful refresh the client immediately saves the new tokens and `id_token`
+to `auth.json`. It preserves the token layout and other fields. It sets `last_refresh`
+to the current time for Codex's nested layout or when that field already exists.
+
+The client keeps one backup in `auth.json.bak` and replaces it on each save. It writes
+pretty-printed JSON to a temporary file, syncs it, and renames it over `auth.json`. On
+Unix only the owner can read the backup and temporary file until they inherit the
+permissions of `auth.json`.
+
+To avoid overwriting another process's tokens, the client compares the file's
+credentials with those read before the refresh. A mismatch fails the save without
+writing. The client checks again just before renaming. Codex doesn't lock `auth.json`,
+so a last-moment write is still possible.
 
 #### Spent refresh tokens are never used again
 
-A refresh token is spent once a refresh
-with it has returned a new one, or the server has refused it as reused, expired, or
-revoked (`refresh_token_reused`, `refresh_token_expired`, `refresh_token_invalidated`).
-The process keeps one record of spent tokens, as SHA-256 digests, and checks it just
-before every refresh request, including those of `refresh_chatgpt_oauth_token`. Refresh
-tokens are unique, so the record applies whichever client or token URL spent a token. A
-spent token is never sent again, and credentials holding one are neither adopted from the
-store nor saved to it. The refresh fails with `Error::AuthenticationFailed` instead.
-`CodexAuthFile::persist` and `persist_tokens` write the credentials they are given
-without this check.
+A refresh token is spent once the server returns a replacement or rejects it as reused,
+expired, or revoked (`refresh_token_reused`, `refresh_token_expired`,
+`refresh_token_invalidated`).
+
+The process tracks spent tokens by SHA-256 digest. Refresh tokens are unique, so one
+record covers every client and token URL. The client checks it just before each
+refresh request, including calls to `refresh_chatgpt_oauth_token`. It refuses to send a
+spent token or load or save credentials containing one. The refresh fails with
+`Error::AuthenticationFailed`. `CodexAuthFile::persist` and `persist_tokens` write the
+supplied credentials without this check.
 
 #### When the save fails
 
-Rotated tokens that cannot be written to `auth.json` go to a new
-file next to it, `auth.json.recovered-<unix seconds>`, which on Unix only the owner can
-read (mode 0600), and the refresh returns an error naming that file. If even that file
-cannot be written, the error says to sign in to Codex again. The client keeps using the
-new tokens. Every client of the same `auth.json` in the process, including ones created
-later, then knows of this unsaved rotation (the latest one of each account) until the
-file holds live credentials of that account again:
+If the client can't save rotated tokens to `auth.json`, it writes them beside it in
+`auth.json.recovered-<unix seconds>`. On Unix only the owner can read this file (mode
+0600). The refresh error names the recovery file or asks you to sign in to Codex again
+if that write also failed.
 
-- While the file still holds the spent credentials, the next refresh of the account
-  through any client saves the rotation first, with its refresh's `id_token`. The other
-  clients then take it from the file. No client is handed the rotated tokens before they
-  are in the file.
-- While the rotation cannot be saved, or the file cannot be read or holds another
-  account, every refresh of the account stops with an error naming the recovery file (if
-  there is one), so the client holding the rotation does not refresh it again.
-- If the file gets other live credentials meanwhile (the user signed in again), every
-  client uses those, including the one holding the rotation, which is dropped. The tokens
-  stay in the recovery file.
+The client keeps using the new tokens. All clients in the process using the same
+`auth.json`, including clients created later, track the latest unsaved rotation per
+account until the file contains live credentials for that account again.
+
+- If the file still contains spent credentials, the next refresh for this account by
+  any client saves the rotation first, including the refresh's `id_token`. Other
+  clients receive the tokens only after they're in the file.
+- If the save still fails, the file is unreadable, or it belongs to another account,
+  every refresh for this account fails. The error names the recovery file if available.
+  Even the client holding the new tokens can't refresh them again yet.
+- If the file contains different live credentials for the account (for example after
+  a new login), every client adopts them. The unsaved rotation is discarded but the
+  tokens remain in the recovery file.
 
 To recover by hand, put the recovery file in place of `auth.json` before Codex next
 refreshes, or sign in to Codex again.
 
 #### Concurrent refreshes
 
-Clones of a client share its credentials and refresh one at a
-time. Clients created separately from one `auth.json` (each `openai_client()` call
-creates its own store) share one refresh lock per file in the process, held from the
-re-read to the save, so the second client finds the first one's tokens in the file
-instead of refreshing with the rotated refresh token. A client takes that lock before its
-own credential lock, so while it waits for another client's refresh, its requests go on
-with the token it holds.
+Clones share credentials and refresh one at a time. Each `openai_client()` call creates
+its own store. Separate clients for the same `auth.json` share one refresh lock per file
+in the process. They hold it from rereading the file through saving the tokens. The
+second client finds the first client's new tokens instead of repeating the refresh.
+
+Each client takes the file lock before its credential lock. While it waits for another
+client to finish refreshing, requests can still use the current token.
 
 #### Timeouts and shutdown
 
-A refresh request times out after 60 seconds with a retryable
-error, so a stalled token endpoint cannot hold the credentials longer than that. Codex
-sets no such timeout, and a server that rotates the token but answers after 60 seconds loses
-that rotation, as when the connection drops mid-answer. Once a refresh request is sent,
-the refresh runs to completion, installing and saving the new tokens, even if its caller
-is dropped. A Tokio runtime shutting down still cancels it, and tokens it had not saved
-are lost. A host that must not lose a rotation stops starting refreshes (finishes or
-cancels its agent runs) and then awaits `LLMClient::openai_chatgpt_oauth_credentials()`
-on each client before shutting the runtime down. A refresh in flight holds the credential
-lock until its tokens are installed and saved, so the call returns after it.
+A refresh request times out after 60 seconds with a retryable error. This limits how
+long a stalled endpoint can hold the credentials. Codex has no such timeout. If the
+server rotates the token but replies after 60 seconds, the client loses the rotation
+just as it would if the connection dropped during the reply.
+
+Once sent, the refresh runs to completion even if the caller is dropped. The client
+installs and saves the new tokens. Shutting down Tokio still cancels the refresh and
+loses any unsaved tokens.
+
+To avoid losing a rotation, finish or cancel agent runs so no new refreshes start.
+Then await `LLMClient::openai_chatgpt_oauth_credentials()` on each client before
+shutting down Tokio. A refresh in flight holds the credential lock until it installs
+and saves the tokens, so the call waits for it to finish.
 
 #### What cannot be detected
 
@@ -694,38 +767,40 @@ lock until its tokens are installed and saved, so the call returns after it.
   `auth.json` restored from a backup is adopted like new credentials, and an unsaved
   rotation of its account is dropped (the tokens stay in their recovery file).
 
-`CodexAuthFile::sync(&client)` brings a client configured another way into step with the
-file. Compared with the credentials that `CodexAuthFile` value last read or wrote, it
-saves credentials the client rotated or loads newer ones the file holds. It fails when
-both rotated, since only one rotation can be valid, and it never saves or loads another
-account's credentials or a spent refresh token.
+Use `CodexAuthFile::sync(&client)` to synchronize a client configured another way.
+It compares the credentials against those last read or written by this `CodexAuthFile`.
+It saves tokens rotated by the client or loads newer ones from the file. If both
+rotated, synchronization fails because only one rotation can be valid. It never loads
+or saves another account's credentials or a spent refresh token.
 
 #### Refreshing proactively
 
-`LLMClient::refresh_openai_oauth_token_if_expiring(margin)`
-does nothing while the held access token expires later than `margin`. Otherwise it takes
-the credential lock, checks again, and re-reads the store before refreshing, so
-concurrent callers rotate once (checking `is_openai_token_expired` and then refreshing
-can rotate twice). It returns `Some` when it
-installed new credentials (refreshed, or adopted from the store) and `None` when nothing
-needed refreshing, including for API-key and unconfigured clients. An explicit
-`refresh_openai_oauth_token` that waits while another refresh replaces the credentials
-returns those instead of refreshing again. The opt-in OAuth rate-limit retries of
-`refresh_openai_oauth_token` (`with_openai_chatgpt_oauth_rate_limit_retries`, or
-`OpenAIClient::with_oauth_rate_limit_retries`) stop after 8 retries and honor at most 15
-minutes of a server hint per wait. No lock is held while waiting, and a retry that finds
-the credentials replaced returns them. They apply only to explicit
-`refresh_openai_oauth_token` calls. The refreshes requests make on their own (after a 401
-`token_expired`, and `refresh_openai_oauth_token_if_expiring`, which the arko_agents
-runtime calls before each request) never wait, and a 429 from them is the request's
-error, which the agent's own rate-limit recovery handles.
+`LLMClient::refresh_openai_oauth_token_if_expiring(margin)` skips refresh if the access
+token expires outside the margin. Otherwise it takes the credential lock, checks again,
+and rereads the store before refreshing. Concurrent callers rotate only once. Checking
+`is_openai_token_expired` and refreshing separately can rotate twice.
+
+The method returns `Some` after installing new credentials from a refresh or the store.
+It returns `None` when no refresh was needed, including for API-key and unconfigured
+clients. If credentials change while an explicit `refresh_openai_oauth_token` call
+waits, it returns the new credentials instead of refreshing again.
+
+For explicit `refresh_openai_oauth_token` calls, enable rate-limit retries with
+`with_openai_chatgpt_oauth_rate_limit_retries` or `OpenAIClient::with_oauth_rate_limit_retries`.
+The client retries at most 8 times and honours up to 15 minutes of a server hint per
+wait. It releases the lock while waiting. A retry that finds new credentials returns them.
+
+These retries don't apply to automatic refreshes after HTTP 401 `token_expired` or to
+`refresh_openai_oauth_token_if_expiring` calls before each arko_agents request. They
+return a 429 immediately as the request's error for the agent's own rate-limit recovery.
 
 ### Several ChatGPT accounts
 
-`LLMClient::with_chatgpt_accounts(ChatGptAccounts)`, an opt-in, puts an ordered list of
-ChatGPT OAuth accounts behind the OpenAI provider, first preferred. When an account's
-plan is used up, requests go on on the next one at once, and come back as soon as the
-first is usable again. A client configured any other way has one account.
+By default a client uses one account. Pass an ordered list to
+`LLMClient::with_chatgpt_accounts(ChatGptAccounts)` to use several ChatGPT OAuth accounts
+with the OpenAI provider. The first account has priority. When its plan runs out,
+requests switch immediately to the next account and return as soon as the first is
+usable again.
 
 ```rust,no_run
 use arko_ai::{ChatGptAccounts, CodexAuthFile, LLMClient};
@@ -734,110 +809,120 @@ use arko_ai::{ChatGptAccounts, CodexAuthFile, LLMClient};
 let main = CodexAuthFile::load("/home/me/.codex-200/auth.json")?;
 let spare = CodexAuthFile::load("/home/me/.codex-100/auth.json")?;
 let accounts = ChatGptAccounts::from_codex_auth_files([("pro-200", &main), ("pro-100", &spare)])?
-    .with_observer(|event| println!("{event}")); // for example, text the operator
+    .with_observer(|event| println!("{event}"));
 let client = LLMClient::new().with_chatgpt_accounts(accounts);
 # Ok(()) }
 ```
 
-Each account is its own client (`ChatGptAccount::new(label, OpenAIClient)` or
-`ChatGptAccount::from_codex_auth_file`), with its own refreshes and its own `auth.json` kept
-in step. A label names it in events, logs and usage, never a secret. The list rejects an
-empty list, repeated labels, API keys, and two labels for one ChatGPT account.
+Each account has its own client to refresh credentials and synchronize `auth.json`.
+Use `ChatGptAccount::new(label, OpenAIClient)` or `ChatGptAccount::from_codex_auth_file`.
+Choose a nonsecret label for events, logs, and usage reports. The list must have at
+least one entry. It rejects duplicate labels, API keys, and multiple entries for the
+same ChatGPT account.
 
 #### When an account is set aside
 
-An account is set aside only when the backend refuses it, for a plan usage limit
-(HTTP 429 `usage_limit_reached`, with the reset time in `resets_at`) or a credit, spend or
-quota wall (`credit_balance_exhausted`, `usage_not_included`, `insufficient_quota` and
-the other `ErrorKind::Billing` codes), the errors on which Codex stops a turn. Credits need
-no setting. Codex sends nothing to use them, and counts an account whose credits are left
-as usable once its windows are used up, so an account with credits goes on serving until
-the backend refuses it.
+The client sets an account aside only if the backend returns an error that would stop
+a Codex turn:
+
+- A plan usage limit (HTTP 429 `usage_limit_reached` with the reset time in `resets_at`).
+- A credit, spending, or quota limit (`credit_balance_exhausted`, `usage_not_included`,
+  `insufficient_quota`, and other `ErrorKind::Billing` codes).
+
+Codex needs no setting or request parameter to use credits. It treats an account with
+credits left as usable even after its usage windows are exhausted. Requests continue
+on that account until the backend refuses it.
 
 #### Drawing on credits
 
-When a report on an account (a response's usage headers, or a
-usage check) says a window is at 100% with credits left, the list sends
-`ChatGptAccountEvent::UsingCredits` once, and not again until a report says the account no
-longer draws on them (no window used up, or no credits left), or `mark_usable` is called
-for it (as after a reset). `ChatGptAccountStatus::drawing_credits` holds the state.
-Reports count in the order they arrived. A response's usage headers arrive when its request
-is accepted, so a long response that ends after a usage check (for example the check after
-the operator pressed a manual usage reset), or after a newer request was accepted, changes
-nothing with its older headers. The call's own `ModelCallUsage::plan_usage` still reports
-them. `check_now()` also checks every account drawing on credits, and `read_usage` counts
-as a check. Headers without credits keep the last credits known, as Codex keeps them.
+When response headers or a usage check show a window at 100% with credits left, the
+list emits `ChatGptAccountEvent::UsingCredits` once. It won't emit it again until you
+call `mark_usable` (for example after a reset) or a report shows no exhausted window
+or no remaining credits. `ChatGptAccountStatus::drawing_credits` records this state.
+
+Reports apply in arrival order. Usage headers arrive when the backend accepts a
+request. A long response can finish after a usage check or a newer request, but its
+older headers won't override those updates. The call still records its own headers in
+`ModelCallUsage::plan_usage`.
+
+`check_now()` also checks every account drawing on credits. `read_usage` counts as a
+check. Headers without credit information preserve the last known credits, as in Codex.
 
 #### Failover
 
-A refused request (nothing was generated) goes to the next account that is
-not set aside, unchanged, with `ChatGptAccountEvent::Exhausted` and
-`ChatGptAccountEvent::Switched`. `Exhausted` is sent once each time an account is set aside. Other
-requests refused while the account is set aside (several agents' requests under way at
-once) send nothing more. A refusal streamed before any output does the same. One
-after output fails the stream with a transient `Error::StreamTruncated` when another
-account is usable, so the agent's retry goes there. When every account is set aside, the
-request fails with a `usage_limit_reached` error whose `retry_after` is the earliest known
-reset (the agent pauses until then, as with one account), and
-`ChatGptAccountEvent::AllExhausted` is sent once. Later requests fail at once without
-being sent. It's sent again only after an account has been taken back (or added) and
-every account is set aside once more.
+If the backend refuses a request before generating output, the client resends it
+unchanged to the next available account. This also applies to a streamed refusal before
+any output. The list emits `ChatGptAccountEvent::Exhausted` and
+`ChatGptAccountEvent::Switched`. It emits `Exhausted` once each time it sets an account
+aside. Concurrent refusals on that account don't repeat the notification.
+
+If a refusal arrives after output and another account is available, the stream fails
+with a transient `Error::StreamTruncated`. The agent's retry goes to the other account.
+
+When every account is set aside, the request fails with `usage_limit_reached`.
+`retry_after` gives the earliest known reset. The agent pauses until then as it would
+with a single account. Later requests fail immediately without being sent. The list
+emits `ChatGptAccountEvent::AllExhausted` once. It can fire again only after an account
+returns or is added and all accounts are exhausted again.
 
 #### Coming back
 
-The next request tries an account set aside:
+The next request can try a previously exhausted account after its reset time or a
+usage check. While a lower-priority account serves requests, the client checks the
+accounts ahead of it at most once every 5 minutes (`with_status_check_interval`).
+Checks run only during requests. To check all accounts set aside immediately, call
+`ChatGptAccounts::check_now()`, for example after a manual reset.
 
-- once its reset time has passed.
-- when the usage endpoint (`GET https://chatgpt.com/backend-api/wham/usage`, as Codex
-  reads it, with the bearer token, `chatgpt-account-id` and the configured User-Agent)
-  allows requests (`rate_limit.allowed`, or credits left, with no spend control or
-  reached-limit type), which is how Codex decides that usage has recovered. A manual usage
-  reset shows there at once. While a lower account serves, the accounts above it are
-  checked as requests are made, at most every 5 minutes
-  (`with_status_check_interval`, and nothing runs in the background). A check that fails or
-  can't tell also lets the next request try the account.
-- after `ChatGptAccounts::check_now()`, which checks every account set aside now, for
-  example once the operator has pressed a reset.
+Like Codex, the client sends `GET https://chatgpt.com/backend-api/wham/usage` with the
+bearer token, `chatgpt-account-id`, and configured User-Agent. A manual reset appears
+there immediately. The check allows another attempt if `rate_limit.allowed` is true or
+credits remain, with no spend control or reached-limit type. A failed or inconclusive
+check also allows another attempt.
 
-The account is taken back when the backend accepts that request (`Usable`, then
-`Switched` with `SwitchReason::Restored`). A refusal sets it aside again without a new
-event, so a limit the check doesn't show (such as a per-model limit) notifies nobody. Any
-other failure of the try moves the request on to the next account as well. A temporary
-one (a server error, a short rate limit, a connection or refresh timeout) leaves the
-account to be tried again by the next request. After any other, it waits for a check.
-When no other account can take the request, that failure is the request's error, as with
-one account, rather than a usage limit until another account's reset.
+- If the backend accepts the request, the account returns to service (`Usable`, then
+  `Switched` with `SwitchReason::Restored`).
+- Another refusal sets it aside again without a new event. This avoids repeated notices
+  for limits the check misses, for example a per-model limit.
+- Any other failure also moves the request to the next account. After a server error,
+  short rate limit, connection timeout, or refresh timeout, the next request can try
+  the account again. Other failures require another check. If no other account can
+  serve the request, the client returns that failure as it would for one account,
+  rather than a usage limit until another account resets.
 
-`mark_usable(label)` takes an account back at once, without a check, and
-`read_usage(label)` reads one account's usage endpoint without changing whether it is set
-aside. `LLMClient::chatgpt_accounts()` returns the list. Clones share it. `statuses()`
-reports for each account whether it's active, set aside since and until when, whether the next request
-tries it (`retry`), the last plan usage and credits its responses reported, and the last
-usage check or `read_usage` (with the manual resets left, `reset_credits_available`).
+Use `mark_usable(label)` to restore an account immediately without checking it.
+`read_usage(label)` reads one account's usage without changing whether it's set aside.
+
+`LLMClient::chatgpt_accounts()` returns the list shared by all clones. For each account,
+`statuses()` reports:
+
+- Whether it's active, when it was set aside and until when, and whether the next
+  request will try it (`retry`).
+- The last plan usage and credits reported in responses.
+- The last usage check or `read_usage`, including remaining manual resets
+  (`reset_credits_available`).
 
 #### Conversation state across accounts
 
-The `x-codex-turn-state` routing token belongs to
-the account that issued it (Codex drops it when the signed-in account changes), and
-whether one account accepts another's encrypted reasoning is not known (Codex never
-switches accounts within a conversation). So each request carries only the reasoning
-items, and the turn-state token, of the account serving it. The conversation itself keeps
-everything. Items from before this process (a resumed conversation) count as the first
-account's of the list as it was built, so an edit never hands them to another account. The
-`prompt_cache_key` stays the same. Each account has its own prompt cache.
+The `x-codex-turn-state` token belongs to the issuing account. Codex drops it on an
+account change. Codex never switches accounts within a conversation, so it's unclear
+whether one account accepts another's encrypted reasoning.
+
+Each request sends only the serving account's reasoning items and turn-state token.
+The conversation keeps everything. Items from a previous process belong to the first
+account in the original list. Editing the list won't transfer them. The `prompt_cache_key`
+stays the same but each account has its own cache.
 
 #### Editing the list
 
-`ChatGptAccounts::set_accounts` edits the list in place, and every clone of it, such as
-the one an `LLMClient` holds, uses the new list from its next request. A host can add an
-account, remove one or put another first while agents run. It takes the whole new list in
-order of preference. An account stays as it is, with its state (set aside, usage, credits,
-and which reasoning items and turn-state tokens are its), when the new list has one with
-the same label that signs in as the same ChatGPT account. The other accounts are added
-with a clean state, and an account the new list lacks is removed. A request under way on
-a removed account finishes, and the reasoning it produced is not replayed to another
-account, as after any switch. `accounts()` returns the list as it is now. The clients of
-added accounts are used as given, without the `LLMClient`'s OpenAI settings.
+Use `ChatGptAccounts::set_accounts` to add, remove, or reorder accounts while agents run.
+Pass the complete list in preference order. It updates in place, so all clones including
+the one in `LLMClient` use it from their next request. `accounts()` returns the current list.
+
+An entry keeps its state if both its label and ChatGPT account match. This includes
+availability, usage, credits, reasoning items, and turn-state tokens. New entries start
+with a clean state. Their clients retain the supplied settings rather than inheriting
+the `LLMClient`'s OpenAI settings. Omitted accounts leave the list. Requests already in
+flight on a removed account finish without replaying their reasoning to another account.
 
 #### Following a Codex file
 
@@ -849,20 +934,23 @@ let accounts = ChatGptAccounts::from_codex_auth_files([("main", &file)])?.with_f
 # Ok(()) }
 ```
 
-With `with_file_following`, an account loaded from a Codex `auth.json` (or given its file
-with `ChatGptAccount::with_file`) follows its file to another ChatGPT account, as when the
-operator runs `codex login` again. The file is read before a request goes to the account,
-and again when the backend rejects the request with an authentication error (a revoked
-token, say). The file of an entry that is set aside is read too, because signing in again
-as another account is the usual way out of a used-up plan. When the file holds another
-ChatGPT account than the one the entry signs in as, the entry signs in as that one from
-then on, with the same label and place and a clean state, and
-`ChatGptAccountEvent::SignInChanged` is sent. The reasoning and turn-state token of the
-account it replaced are not replayed to it, as after a switch. A rejection sends the
-request once more to the new sign-in, once per request. A file that cannot be read, holds
-no ChatGPT login, or holds an account another entry already signs in as changes nothing,
-and the error stands. New tokens of the same account in the file are adopted without this
-setting, by the account's own client.
+Use `with_file_following` to follow a Codex `auth.json` to another ChatGPT account,
+for example after a new `codex login`. This applies to accounts loaded from a file or
+associated with one through `ChatGptAccount::with_file`.
+
+The client reads the file before sending a request to the account and again after an
+authentication failure, for example a revoked token. It also reads files for accounts
+set aside because signing in to another account can restore service after a plan runs out.
+
+When the file identifies a new account, the entry switches to it and emits
+`ChatGptAccountEvent::SignInChanged`. It keeps its label and position but starts with
+clean state. The new account doesn't receive the previous account's reasoning or
+turn-state token. After an authentication failure the client retries once per request
+with the new login.
+
+An unreadable file, a file without a ChatGPT login, or a login already in use by another
+entry leaves the account and any error unchanged. The account's client adopts new tokens
+for the same account even without file following.
 
 #### Usage
 
@@ -893,62 +981,63 @@ request would go to, and every account refreshes its own credentials before it i
   provider's two lifetimes, Anthropic's 1-hour TTL or OpenAI's 12-hour one (from
   `input_tokens_details.cache_write_tokens_details.ttl_12h_tokens`).
 
-Costs are estimates at list prices from the model registry, computed for what the call
-actually used:
+Cost estimates use the model registry's list prices for the resources actually used.
 
-- The service tier the response reports wins over the one requested (OpenAI
-  echoes `service_tier`, for example `default` when a Fast request was downgraded, and
-  Anthropic reports `speed: "fast"` and `service_tier`), except over ChatGPT OAuth, where
-  the requested tier is used (the backend's echo doesn't tell Fast calls apart).
-  `GenerationConfig::with_openai_service_tier` requests OpenAI Flex or Fast (sent as
-  `priority`) on models that offer it. Over ChatGPT OAuth only Fast is available, as in
-  Codex (see [ChatGPT OAuth requests](#openai-responses-replay-prompt-caching-and-chatgpt-oauth)).
-  Its estimate uses the API's Fast rates and is not billed. Tier prices are per model
-  (`ModelPricing::service_tiers`). Tiers without a published price (Anthropic priority,
-  OpenAI scale) are estimated at standard rates.
-- Anthropic 1-hour and OpenAI 12-hour cache writes use their own rate
-  (`ModelPricing::cache_write_1h_cost_per_million`), 2x input on Claude and 2.5x on OpenAI
-  GPT-5.6 and later.
-  `inference_geo: "us"` applies the 1.1x multiplier on Claude 4.6 and later.
-  `ModelPricing::schedule` switches prices on a date (for example the end of promotional
-  pricing). Tier and residency multipliers stack.
-- A token class without its own price (cached input on Pro models,
-  cache writes on models that don't charge extra for them) is billed at the input rate,
-  including long-context rates.
+- The reported service tier takes precedence over the requested tier. OpenAI echoes
+  `service_tier` (for example `default` after a Fast downgrade). Anthropic reports
+  `speed: "fast"` and `service_tier`. ChatGPT OAuth uses the requested tier because the
+  backend's response doesn't distinguish Fast calls.
+- `GenerationConfig::with_openai_service_tier` requests Flex or Fast (`priority`) on
+  supported OpenAI models. Only Fast is available over ChatGPT OAuth, as in Codex (see
+  [ChatGPT OAuth requests](#openai-responses-replay-prompt-caching-and-chatgpt-oauth)).
+  The estimate uses API Fast rates but the call isn't billed separately.
+- `ModelPricing::service_tiers` stores prices per model. Tiers without published prices
+  (Anthropic priority, OpenAI scale) use standard rates.
+- `ModelPricing::cache_write_1h_cost_per_million` sets the rate for Anthropic 1-hour and
+  OpenAI 12-hour writes. Claude charges 2x input and OpenAI GPT-5.6 and later charge 2.5x.
+- `inference_geo: "us"` applies a 1.1x multiplier on Claude 4.6 and later. Tier and
+  residency multipliers stack. `ModelPricing::schedule` switches prices on a given date,
+  for example when a promotion ends.
+- Token classes without separate prices use the input rate, including long-context rates.
+  Examples include cached input on Pro models and cache writes on models without a
+  separate write charge.
 
-`total_cost` is the estimate. `billed()` is what the account is charged, decided by
-`billing`, which is `Metered` (the estimate), `Subscription` (zero over ChatGPT OAuth, while
-the estimate stays visible), `NotCharged` (zero, for an Anthropic classifier refusal before
-any output in a category Anthropic doesn't bill) or `ProviderReported` (`reported_cost` plus
-any bring-your-own-key `upstream_cost`, used by providers that report their actual
-charge, such as [OpenRouter](#usage-and-cost-1)). `UsageInfo` implements `AddAssign` and
-`Sum`. Summing calls billed differently yields `BillingKind::Mixed` with the billed
-amounts added. Workflow budgets count `billed()`.
+`total_cost` gives the estimate. Workflow budgets count `billed()`. The `billing` field
+determines what the account pays:
 
-`ModelCallUsage::subagent` names the subagent a call was made for when the model runs
-subagents of its own (Claude Code's `Agent` tool), so a host showing a conversation's size
-or prompt cache can leave those calls out. It is `None` for the conversation's own calls.
+| `BillingKind` | Billed amount |
+| --- | --- |
+| `Metered` | The estimate. |
+| `Subscription` | Zero for ChatGPT OAuth. The estimate stays visible. |
+| `NotCharged` | Zero for an Anthropic classifier refusal before any output in a category Anthropic doesn't bill. |
+| `ProviderReported` | `reported_cost` plus any bring-your-own-key `upstream_cost`. Providers like [OpenRouter](#usage-and-cost-1) report the actual charge. |
+
+`UsageInfo` implements `AddAssign` and `Sum`. Adding calls with different billing kinds
+produces `BillingKind::Mixed` with the sum of the billed amounts.
+
+`ModelCallUsage::subagent` identifies calls made for a model's own subagents (Claude
+Code's `Agent` tool). It is `None` for the main conversation's calls. Use it to exclude
+subagent calls when displaying conversation size or prompt cache usage.
 
 ### Request size by section
 
-Providers report a request's input as one number. `RequestSizes` splits a request into
-sections a host can show, with bytes of the system prompt, the tool definitions, user text,
-assistant text, tool calls and tool results, and the images with their estimated tokens.
+Providers report one total input count. Use `RequestSizes` to display bytes by section
+for the system prompt, tool definitions, user text, assistant text, tool calls, and tool
+results. It also reports images and their estimated tokens.
 
 ```rust
 use arko_ai::RequestSizes;
 
 let sizes = RequestSizes::of_request(&conversation, &config);
-// Bytes per token from an earlier request of the same conversation, or about 3.
+// Use bytes per token from an earlier request in this conversation, or about 3.
 let tokens = RequestSizes::tokens(sizes.tool_results, 3.2);
 let total = sizes.estimated_tokens(3.2);
 ```
 
-The text sections add up to `text_bytes()`, the request's text as this crate sends it,
-before each provider's framing. `add_message` updates the sizes one message at a time, so
-a host can keep them as a conversation grows. An image's tokens follow the rule of the
-conversation's model (`Model::image_tokens`), from its size as its header gives it
-(`Image::dimensions`, for PNG, JPEG, GIF and WebP):
+`text_bytes()` sums the text sections before provider-specific framing. Use `add_message`
+to update the sizes as the conversation grows. `Image::dimensions` reads PNG, JPEG, GIF,
+and WebP dimensions from the header. `Model::image_tokens` estimates the image's token
+count using the conversation model's rules:
 
 | Provider | Tokens of an image |
 | --- | --- |
@@ -963,50 +1052,55 @@ conversation's own requests, before each request (`AgentEvent::ModelRequestStart
 
 ## Errors and retries
 
-`Error::retry_class()` returns `Permanent`, `Transient`, `Capacity` or `UsageLimit` (a
-plan usage limit such as the ChatGPT backend's `usage_limit_reached`, retryable only once
-it resets, with the time left in `retry_after()`). `is_retryable()`, `is_capacity_error()`
-and `is_usage_limit()` are views of it, and `is_rate_limit()` picks the short rate limits
-out of `Transient` (HTTP 429, `rate_limit_exceeded`, `slow_down`).
+`Error::retry_class()` returns `Permanent`, `Transient`, `Capacity`, or `UsageLimit`.
+Use `is_retryable()`, `is_capacity_error()`, and `is_usage_limit()` to check the class.
+A plan limit like ChatGPT's `usage_limit_reached` is retryable only after it resets.
+`retry_after()` gives the remaining time. `is_rate_limit()` identifies short rate limits
+among transient errors (HTTP 429, `rate_limit_exceeded`, `slow_down`).
 
-Provider error bodies are read generically, from string codes (`error.code`, `error.type`,
-`error.status`), OpenRouter's `error.metadata.error_type`, and numeric HTTP-style codes,
-which stand in for the status on stream errors that arrive after a 200. Documented string
-codes stand in for it too (Gemini Interactions codes such as `service_unavailable` or
-`deadline_exceeded`, Anthropic error types such as `api_error` or `timeout_error`).
-Permanent codes (authentication, quota such as `insufficient_quota`,
-`organization_usage_limit_exceeded` or Gemini's daily `quota_exceeded`, the ChatGPT
-backend's `flex_unavailable`, invalid requests, context length, content policy, ...)
-always win, even on a 429. Any other error reported after a 200 is `Transient`, so
-callers retry it a bounded number of times.
+The client reads provider codes from `error.code`, `error.type`, `error.status`, and
+OpenRouter's `error.metadata.error_type`. For stream errors after HTTP 200, numeric
+HTTP-style codes and documented string codes stand in for the status. Examples include
+Gemini Interactions `service_unavailable` and `deadline_exceeded` and Anthropic
+`api_error` and `timeout_error`.
 
-Delay hints come from `Retry-After`, `x-ratelimit-reset-*` headers (on a 429 only, for
-the exhausted limit), or body fields (`retry_after_ms`, `retry_after`, `resets_at`,
-OpenRouter's `error.metadata.headers.X-RateLimit-Reset`) for every provider. A rate
-limit without any of these takes the wait its message names ("Please try again in 2.5s",
-read as Codex reads it). All are capped at `retry::MAX_SERVER_DELAY_HINT` (30 days), so a
-hint can always be added to the current time.
+Permanent codes take precedence even on HTTP 429. These include authentication errors,
+quota errors (`insufficient_quota`, `organization_usage_limit_exceeded`, or Gemini's
+daily `quota_exceeded`), ChatGPT's `flex_unavailable`, invalid requests, context length
+errors, and content policy violations. Other errors after HTTP 200 are `Transient`.
+Limit the number of retries for these errors.
 
-A provider error reads as what failed, its code and HTTP status, and the provider's own
-message, once: "OpenAI refused the request (cyber_policy): This content was flagged for possible
-cybersecurity risk. ...". `ProviderError::message` keeps the whole body for logs and
-classification.
+The client checks these sources for retry delays across providers:
 
-arko_ai does not retry model calls itself. `arko_ai::retry::BackoffPolicy` is the shared
-backoff used by arko_agents and the OAuth refresh retries, exponential with a
-cap and equal jitter, and it treats a server hint as a minimum with jitter above it.
+- `Retry-After` and, on HTTP 429 only, `x-ratelimit-reset-*` for the exhausted limit.
+- Body fields `retry_after_ms`, `retry_after`, `resets_at`, and OpenRouter's
+  `error.metadata.headers.X-RateLimit-Reset`.
+- For rate limits without those hints, a delay in the message ("Please try again in
+  2.5s"), parsed as in Codex.
+
+All hints are capped at `retry::MAX_SERVER_DELAY_HINT` (30 days) so they can safely be
+added to the current time.
+
+A provider error displays the failure, code, HTTP status, and provider message once.
+For example, "OpenAI refused the request (cyber_policy): This content was flagged for
+possible cybersecurity risk. ...". `ProviderError::message` keeps the full body for
+logs and classification.
+
+arko_ai doesn't retry model calls itself. arko_agents and OAuth refresh retries use
+`arko_ai::retry::BackoffPolicy` for capped exponential backoff with equal jitter.
+A server hint sets the minimum delay and jitter adds to it.
 
 ### Error kinds
 
-The retry class says whether retrying can help. `Error::kind()` says what went wrong, as
-an `ErrorKind`, so a host can decide what a failure means for the rest of its work
-without matching error text. It doesn't change the retry class.
+The retry class tells you whether retrying might help. `Error::kind()` returns an
+`ErrorKind` so you can assess the impact on other work without parsing error messages.
+It doesn't change the retry class.
 
 | `ErrorKind` | Means | Examples |
 |---|---|---|
-| `Authentication` | The credential is missing, invalid, expired or revoked. Every request that uses it fails until it is renewed. | HTTP 401. `invalid_api_key`, `authentication_error`, `token_expired`, `invalid_grant`. Gemini's 400 "API key not valid". Arko's `AuthenticationFailed` and `MissingApiKey`. |
-| `Permission` | The credential works but may not use this model, feature or region. | HTTP 403. `permission_error`, `PERMISSION_DENIED`, `unsupported_country_region_territory`. |
-| `Billing` | A credit, spend or quota wall on the account. | HTTP 402. `insufficient_quota`, `billing_error`, `payment_required`, Gemini's `quota_exceeded`, the ChatGPT backend's spend walls. |
+| `Authentication` | The credential is missing, invalid, expired, or revoked. Every request that uses it fails until it is renewed. | HTTP 401. `invalid_api_key`, `authentication_error`, `token_expired`, `invalid_grant`. Gemini's 400 "API key not valid". Arko's `AuthenticationFailed` and `MissingApiKey`. |
+| `Permission` | The credential works but may not use this model, feature, or region. | HTTP 403. `permission_error`, `PERMISSION_DENIED`, `unsupported_country_region_territory`. |
+| `Billing` | The account reached a credit, spending, or quota limit. | HTTP 402. `insufficient_quota`, `billing_error`, `payment_required`, Gemini's `quota_exceeded`, ChatGPT spending limits. |
 | `ContextOverflow` | The request's input is over the model's input limit. | `context_length_exceeded`. "prompt is too long: N tokens > M maximum" (Anthropic). "Your input exceeds the context window of this model" (OpenAI, ChatGPT backend). "maximum context length is N tokens" (OpenAI Chat, OpenRouter). "The input token count (N) exceeds the maximum number of tokens allowed (M)" (Gemini). |
 | `RequestTooLarge` | The body, or one value in it, is over a size limit. | HTTP 413. `request_too_large`, `string_above_max_length`. |
 | `InvalidRequest` | Any other request the provider rejects, or arko doesn't send. | HTTP 400 or 422 without a more specific code or phrase. Image and parameter codes. `DaybreakUnavailable`. |
@@ -1014,51 +1108,49 @@ without matching error text. It doesn't change the retry class.
 | `Refusal` | The model or a filter around it declined the content. | `Error::Refusal`, `content_policy_violation`. |
 | `CyberPolicy` | OpenAI declined the request with its `cyber_policy` code. | `cyber_policy`. |
 | `Unsupported` | A feature the provider or arko doesn't support. | HTTP 501. `UnsupportedFeature`, `ModelNotSupported`. |
-| `Unknown` | Not classified. | Rate limits, capacity, server and network errors, unrecognised errors. |
+| `Unknown` | Not classified. | Rate limits, capacity errors, server failures, network failures, and unrecognized errors. |
 
-A provider error is classified from a code that names a kind first, then from its HTTP
-status (401, 402, 403, 404, 413, 501), then from documented phrases of a rejected
-request's message, so a generic `invalid_request_error` or `INVALID_ARGUMENT` with an
-overlong prompt is `ContextOverflow`. A provider that rewords a message leaves its error
-`InvalidRequest` or `Unknown`, never another kind. `ErrorKind::from_claude_code`
-classifies a failed Claude Code CLI turn from its `error` field
-(`authentication_failed`, `billing_error`, `invalid_request`, ...), its
-`api_error_status`, its `terminal_reason` (`prompt_too_long`) and its text. Kinds are
-saved in snake_case (`as_str`), and a kind a later version adds loads as `Unknown`.
+The client checks for a specific error code first, then an HTTP status (401, 402, 403,
+404, 413, 501), then documented phrases in a rejected request's message. For example,
+a generic `invalid_request_error` or `INVALID_ARGUMENT` with an overlong prompt maps to
+`ContextOverflow`. If the provider changes the wording, the error stays `InvalidRequest`
+or `Unknown` rather than being misclassified.
 
-arko_agents records the kind on the pauses, failures and error events of a run, and
-arko_workflows on its results (`AgentResult::failure_kind`).
+`ErrorKind::from_claude_code` classifies a failed CLI turn using its `error` field
+(`authentication_failed`, `billing_error`, `invalid_request`, ...), `api_error_status`,
+`terminal_reason` (`prompt_too_long`), and text. Kinds serialize in snake_case (`as_str`).
+Kinds added by later versions load as `Unknown`.
+
+arko_agents records the kind on pauses, failures, and error events. arko_workflows
+records it in `AgentResult::failure_kind`.
 
 ## Long requests
 
-The shared model HTTP client has no total request deadline, since a response can stream
-for a long time. Connection setup (30 seconds) and idle pool connections are bounded
-separately, and a request is cancelled by dropping its future. It follows no redirects. A
-3xx response is returned as an error, so API keys and other credential headers never
-reach another host.
+The shared HTTP client for models has no overall request deadline. Connection setup
+has a 30-second limit and idle pool connections have a separate limit. Drop a request's
+future to cancel it. The client returns 3xx responses as errors instead of following
+redirects so credentials don't reach another host.
 
-There is no timeout on a response while its connection stays open, and this is
-deliberate. Models can reason silently for a long time. A stream may carry no event
-until the reasoning ends, and GPT Pro models especially can think for over an hour. A
-short timeout cuts healthy responses off, and since the failure is retryable, a caller
-that retries sends them again and pays for the work again.
+By default a response can take as long as the connection stays open. Models can reason
+silently for a long time, sometimes over an hour for GPT Pro. A stream may send nothing
+until reasoning finishes. A short timeout can interrupt a healthy response. Retrying
+then repeats the work and can incur another charge.
 
-`LLMClient::with_stream_idle_timeout(duration)` opts in to a stream idle timeout on every
-provider. A streamed response that receives no data (events, keep-alive comments or
-pings) for `duration` ends with `Error::StreamTruncated`, which is transient, so existing
-retry logic applies. If you enable it, make it generous, well above the longest silent
-stretch your models can have. For example `Duration::from_secs(2 * 60 * 60)`. It counts
-only the time between data on a streamed response once its body has started. There is no
-total deadline, the wait for the response's status and headers isn't covered, and
-responses that don't stream (`generate_text`, except over ChatGPT OAuth, whose backend
-always streams) are unaffected. The provider clients take it too
-(`with_stream_idle_timeout(Some(duration))` on `OpenAIClient`, `AnthropicClient`,
-`GoogleClient` and `OpenRouterClient`). The setting is never sent to the model.
+Use `LLMClient::with_stream_idle_timeout(duration)` to set an idle timeout for every
+provider. If a stream receives no data (events, keep-alive comments, or pings) for
+`duration`, it ends with a transient `Error::StreamTruncated`. Existing retry logic
+applies. Set the timeout well above the longest expected silent interval, for example
+`Duration::from_secs(2 * 60 * 60)`.
+
+Only gaps after the response body starts count. The timeout doesn't cover the wait for
+status and headers or nonstreaming responses. `generate_text` doesn't stream except over
+ChatGPT OAuth. The setting stays local. To set it on `OpenAIClient`, `AnthropicClient`,
+`GoogleClient`, or `OpenRouterClient`, use `with_stream_idle_timeout(Some(duration))`.
 
 ## Voyage embeddings
 
-`EmbeddingClient` embeds text with Voyage (`with_voyage_api_key`, or `from_env`, which
-reads `VOYAGE_API_KEY`):
+Use `EmbeddingClient` to embed text with Voyage. Pass a key with `with_voyage_api_key`
+or use `from_env` to read `VOYAGE_API_KEY`:
 
 ```rust
 use arko_ai::{EmbeddingClient, EmbeddingConfig, EmbeddingProviderIdentifier, VoyageInputType};
@@ -1080,62 +1172,74 @@ request, and 256, 512, 1024 (default), or 2048 output dimensions:
 | `voyage-4-lite` | 1,000,000 | $0.02 |
 | `voyage-code-4` | Not published (320,000 observed) | $0.12 |
 
-`voyage-3.5`, `voyage-3.5-lite`, `voyage-3-large`, and `voyage-code-3` are also accepted.
-For `voyage-code-4`, `max_batch_total_tokens` is `None`. The provider validates the
-aggregate limit, and the per-input and item-count limits still apply locally. Voyage
-answers a request over it with a limit of 320,000 tokens and the
-`error_code` `TOO_MANY_TOKENS_IN_BATCH` (`ErrorKind::ContextOverflow`).
-Use `VoyageInputType::Query` when embedding a search query. arko never truncates
-silently. `truncation: false` is sent unless `with_voyage_truncation(true)` asks for Voyage's
-truncation, and either way an input over the per-input limit fails locally with
-`Error::TokenLimitExceeded` before any request, so none reaches Voyage to be truncated.
-Split long inputs first. Cost estimates use standard endpoint rates,
-before account credits or discounts.
+The client also accepts `voyage-3.5`, `voyage-3.5-lite`, `voyage-3-large`, and
+`voyage-code-3`. Estimates use standard endpoint rates before credits or discounts.
+Use `VoyageInputType::Query` for search queries.
 
-Requests are checked against these limits before sending. Tokens are counted with the
-matching `voyageai/<model_id>` tokenizer from Hugging Face, on a blocking worker. The
-tokenizer is cached per repository and revision (`with_tokenizer_revision` pins a
-revision, and `with_hf_token` gives a token for gated tokenizers, which is never serialized
-with the config, so set it again after loading one), with truncation and padding disabled, and concurrent first loads share one
-initialization. The first load downloads the tokenizer from the Hugging Face Hub
-(huggingface.co) into the Hugging Face cache (`HF_HOME`, by default
-`~/.cache/huggingface`). Later loads, in this and later runs, read the cached copy with no
-network request. Where the Hub is unreachable, set `HF_ENDPOINT` to a mirror or copy the
-cache from a machine that has the tokenizer. A failed download is an
-`Error::TokenizerError` that says so and names these settings. A repository or revision
-the Hub doesn't have (404) is one naming them, without that advice (other load failures,
-such as a damaged cached file, are reported as they are), and nothing is sent to Voyage. With
-no home directory and no `HF_HOME` it is an error too. Responses are reordered by the
-provider's item indexes.
+The client checks limits before sending. For `voyage-code-4`, `max_batch_total_tokens`
+is `None` so Voyage checks the aggregate limit. The client still checks the per-input
+and item-count limits. Voyage reports a 320,000-token limit and `error_code`
+`TOO_MANY_TOKENS_IN_BATCH` (`ErrorKind::ContextOverflow`) for oversized batches.
 
-arko_ai never retries an embedding request itself (Voyage doesn't document which failed
-requests are unbilled). Callers retry by `Error::retry_class()`. A Voyage error response
-is an `Error::ProviderError` that keeps the HTTP status, the body (Voyage's
-`{"detail": ...}` for 4xx) in its message, and a `Retry-After` delay when one is sent.
-Its class follows Voyage's [error codes](https://docs.voyageai.com/docs/error-codes). 400,
-401 and 403 are permanent (`InvalidRequest`, `Authentication` and `Permission`, except that a
-400 for an input over the context window or a request over the total tokens is `ContextOverflow`, and
-one for too many inputs `RequestTooLarge`), 429 is a
-transient rate limit, 500 a transient server error, and 502, 503 and 504 ("Service
-Unavailable", "high traffic") are `Capacity`, with the code `service_unavailable`. A
-connection lost before any response is an `Error::HttpError` without a status
-(transient, since whether Voyage processed the request is unknown). A 200 cut off in transfer
-is an `Error::HttpError`, and a 200 that isn't the documented response (it doesn't parse,
-or has missing, duplicate, wrong-dimension, non-finite or zero vectors) an
-`Error::JsonError`. Both are permanent, of kind `Unknown`, since Voyage answered and may
-have billed the request.
+Split long inputs first. arko_ai sends `truncation: false` unless you request Voyage
+truncation with `with_voyage_truncation(true)`. Either way, an input over the per-input
+limit fails locally with `Error::TokenLimitExceeded` before Voyage can truncate it.
+Responses are reordered by the provider's item indexes.
+
+#### Tokenizer
+
+A blocking worker counts tokens with the matching Hugging Face `voyageai/<model_id>`
+tokenizer. Truncation and padding are disabled. The cache is keyed by repository and
+revision. Concurrent first loads share one initialization. Use `with_tokenizer_revision`
+to pin a revision and `with_hf_token` for gated tokenizers. The token isn't serialized,
+so set it again after loading the configuration.
+
+The first load downloads the tokenizer from the Hugging Face Hub (huggingface.co) to
+`HF_HOME` (default `~/.cache/huggingface`). Later loads use the cache without a network
+request, even across runs. If the Hub is unreachable, set `HF_ENDPOINT` to a mirror or
+copy the cache from a machine with the tokenizer.
+
+A failed download returns `Error::TokenizerError` with these settings. For a missing
+repository or revision (404), the error identifies the repository and revision instead
+of suggesting a mirror. Other failures, including a damaged cache file, are reported
+as received. Loading also fails if neither a home directory nor `HF_HOME` is
+available. No request goes to Voyage on failure.
+
+#### Voyage errors
+
+Voyage doesn't document which failed requests are free, so arko_ai leaves retries to
+the caller. Use `Error::retry_class()` to decide whether to retry. `Error::ProviderError`
+keeps the HTTP status, the body in its message (`{"detail": ...}` for 4xx), and any
+`Retry-After` delay. Classification follows Voyage's
+[error codes](https://docs.voyageai.com/docs/error-codes):
+
+| HTTP status | Classification |
+| --- | --- |
+| 400 | Permanent. `InvalidRequest` by default, `ContextOverflow` for an input over the context window or a batch over the total token limit, `RequestTooLarge` for too many inputs. |
+| 401, 403 | Permanent (`Authentication` and `Permission` respectively). |
+| 429 | Transient rate limit. |
+| 500 | Transient server error. |
+| 502, 503, 504 | `Capacity` with code `service_unavailable` ("Service Unavailable", "high traffic"). |
+
+Losing the connection before any response returns a transient `Error::HttpError` without
+a status. It's unknown whether Voyage processed the request.
+
+A truncated HTTP 200 returns `Error::HttpError`. A malformed HTTP 200 response returns
+`Error::JsonError`. This covers parse errors and missing, duplicate, wrong-dimension,
+non-finite, or zero vectors. Both errors are permanent with kind `Unknown` because Voyage
+answered and may have billed the request.
 
 Voyage documents these limits and errors in its
 [model guide](https://docs.voyageai.com/docs/embeddings),
 [API reference](https://docs.voyageai.com/reference/embeddings-api),
 [error codes](https://docs.voyageai.com/docs/error-codes),
-[pricing](https://docs.voyageai.com/docs/pricing) and
+[pricing](https://docs.voyageai.com/docs/pricing), and
 [tokenizer documentation](https://docs.voyageai.com/docs/tokenization).
 
 ## OpenRouter
 
 `Provider::OpenRouter` talks to OpenRouter's native Chat Completions API
-(`POST https://openrouter.ai/api/v1/chat/completions`) with its routing, caching and
+(`POST https://openrouter.ai/api/v1/chat/completions`) with its routing, caching, and
 reasoning extensions. It does not use OpenRouter's Responses or Anthropic Messages
 compatibility APIs.
 
@@ -1151,46 +1255,54 @@ let config = GenerationConfig::default()
 let response = client.generate_text(&conversation, config).await?;
 ```
 
-`LLMClient::with_openrouter_api_key` or `with_openrouter_client(OpenRouterClient::new(key)...)`
-configure it explicitly. `OpenRouterClient::with_base_url` points it at a regional
-hostname, proxy or test server. `with_base_url_for(|slug| ...)` chooses the base URL of each
-chat request from its model slug, falling back to the client's own when it returns `None`.
-A client that serves models from both `https://us.openrouter.ai/api/v1` and
-`https://eu.openrouter.ai/api/v1` uses it.
+To configure OpenRouter explicitly, use `LLMClient::with_openrouter_api_key` or
+`with_openrouter_client(OpenRouterClient::new(key)...)`. Use `OpenRouterClient::with_base_url`
+for a regional hostname, proxy, or test server.
+
+To use both `https://us.openrouter.ai/api/v1` and `https://eu.openrouter.ai/api/v1`,
+choose a base URL per chat request with `with_base_url_for(|slug| ...)`. Returning
+`None` uses the client's base URL.
 
 ### Models and the catalog
 
-`Model::openrouter(slug)` accepts any slug (`anthropic/claude-opus-5.5`,
-`openrouter/auto`, `~anthropic/claude-sonnet-latest`, `openai/gpt-6-luna:floor`,
-`@preset/name`) without a network call. Such a model has unknown limits (0) and prices
-(0, since costs come from OpenRouter's reported `usage.cost`), and requests pass through
-unchecked. OpenRouter models are not in the static registry (`Model::list` is empty for
-the provider). Saved agent configs keep a model snapshot, and a hand-written
-`provider: OpenRouter` config loads a bare model.
+`Model::openrouter(slug)` accepts any slug without a network request. Examples include
+`anthropic/claude-opus-5.5`, `openrouter/auto`, `~anthropic/claude-sonnet-latest`,
+`openai/gpt-6-luna:floor`, and `@preset/name`. Without a catalog, requests skip validation.
+Unknown limits and prices are 0. Costs come from OpenRouter's reported `usage.cost`.
 
-The catalog is fetched only when asked, with `OpenRouterClient::fetch_models()` (`GET /models`,
-public, no key sent) or `fetch_user_models()` (`GET /models/user`, filtered by the key's
-provider preferences, privacy settings such as ZDR, and guardrails). It is kept in memory
-and shared by clones. `OpenRouterCatalog::from_json` loads a saved response instead.
+OpenRouter models aren't in the static registry, so `Model::list` returns an empty list
+for this provider. Saved agent configurations keep a model snapshot. A hand-written
+`provider: OpenRouter` configuration loads a model without metadata.
+
+The client fetches the catalog only on request. Clones share the in-memory copy.
+
+- `OpenRouterClient::fetch_models()` calls the public `GET /models` without a key.
+- `fetch_user_models()` calls `GET /models/user`. The key's provider preferences,
+  privacy settings (including ZDR), and guardrails filter the results.
+- `OpenRouterCatalog::from_json` loads a saved response.
+
 `OpenRouterClient::model(slug)` then returns a `Model` with context length, the top
-provider's output limit, image input, prices (cache reads, cache writes, 1-hour writes and,
-as the long-context tier, the first `pricing.overrides` entry whose only condition is
-`min_prompt_tokens`, skipping entries with time windows or unknown conditions) and
-`Model::openrouter_info()`, with supported parameters, reasoning controls (supported and default
-efforts, mandatory reasoning) and input/output modalities. Variant suffixes resolve to the
-base model.
+provider's output limit, image input, and prices. Variant suffixes resolve to the base
+model. Prices include cache reads, writes, and 1-hour writes. For long-context pricing,
+the client uses the first `pricing.overrides` entry with only a `min_prompt_tokens`
+condition. It skips time windows and unknown conditions.
 
-With a catalog loaded, or a model taken from it, requests are validated before sending.
-Unknown slugs fail (except `@preset/…`, and `model@preset/…` is checked by its model), as do
-parameters the catalog doesn't list for the model (`temperature`, `reasoning`, `tools`,
-`tool_choice`, `verbosity`, `max_tokens`), which OpenRouter would otherwise drop silently,
-images for text-only models, and `effort: none` or `enabled: false` on models with
-mandatory reasoning.
+`Model::openrouter_info()` gives supported parameters, input and output modalities,
+supported and default efforts, and whether reasoning is mandatory.
+
+With a catalog loaded or a model from the catalog, validation rejects the following
+before sending:
+
+- Unknown slugs except `@preset/…`. For `model@preset/…` it checks the model.
+- Unlisted parameters (`temperature`, `reasoning`, `tools`, `tool_choice`, `verbosity`,
+  `max_tokens`) that OpenRouter would otherwise silently drop.
+- Images for text-only models.
+- `effort: none` or `enabled: false` if reasoning is mandatory.
 
 ### What is sent
 
-Nothing is sent without a reason, so OpenRouter and the serving provider apply their own
-defaults. In particular no attribution or metadata headers are sent by default.
+The client omits optional fields unless needed so OpenRouter and the serving provider
+can apply their defaults. It sends no attribution or metadata headers by default.
 
 | Field | Sent when | Otherwise |
 | --- | --- | --- |
@@ -1198,108 +1310,122 @@ defaults. In particular no attribution or metadata headers are sent by default.
 | `session_id` | always, as `Conversation::prompt_cache_key` (at most 256 characters) | sticky routing keyed on the opening messages |
 | `prompt_cache_key` | prompt caching is enabled | |
 | `cache_control` (top level, `ttl` from `anthropic_cache_ttl`) | caching is enabled and the model is `anthropic/…` (Claude is cached only on request) | |
-| `prompt_cache_options: {mode: "explicit"}` | caching is disabled on an OpenAI model that bills cache writes (GPT-5.6 and later), as the catalog says, or without one the registry model of the same id | automatic caching |
+| `prompt_cache_options: {mode: "explicit"}` | Caching is disabled on an OpenAI model that bills cache writes (GPT-5.6 and later). The client checks the catalog or, without one, the registry model with the same ID. | automatic caching |
 | `max_tokens` | `GenerationConfig::max_tokens` is set | provider default (sending it also limits routing to endpoints that allow it) |
 | `temperature` | set explicitly | provider default |
 | `reasoning` | `ReasoningConfig::OpenRouter` is set | the model's default (`reasoning.default_enabled` / `default_effort` in the catalog) |
 | `verbosity` | set. Rejected together with `reasoning.effort` on Claude, where OpenRouter maps verbosity to `output_config.effort` | `medium` |
 | `tools`, `tool_choice`, `parallel_tool_calls` | from `ToolConfig` (`strict` is passed through) | |
-| assistant `tool_calls[].function.arguments` | always. Arguments that weren't valid JSON are replayed verbatim to `openai/` models and as `{}` to others, which need an object (the tool result explains the error) | |
+| assistant `tool_calls[].function.arguments` | Always. Invalid JSON is replayed verbatim to `openai/` models. Other models require an object, so they get `{}` and the tool result explains the error. | |
 | `provider` | preferences are configured, or the Auto Exacto policy applies | price-weighted load balancing |
 | `models` | fallback models are configured | no model fallback |
 | `plugins` | Auto Router settings with `openrouter/auto` (`auto-router`) or `openrouter/auto-beta` (`auto-beta-router`) | |
 | `user`, `service_tier` | configured | account-level identity, default tier |
 | `usage`, `stream_options`, `transforms` | never (deprecated no-ops). Usage is always returned | |
 
-The headers are `Authorization: Bearer …`, and `x-anthropic-beta: structured-outputs-2025-11-13`
-when a Claude tool is `strict` (OpenRouter strips `strict` otherwise) and
-`interleaved-thinking-2025-05-14` for `interleaved_thinking: Some(true)` on Claude.
+Requests include `Authorization: Bearer …`. For a `strict` Claude tool the client sends
+`x-anthropic-beta: structured-outputs-2025-11-13` so OpenRouter doesn't strip `strict`.
+On Claude, `interleaved_thinking: Some(true)` adds `interleaved-thinking-2025-05-14`.
 
 ### Options
 
-`OpenRouterOptions` holds routing options. Client defaults
-(`OpenRouterClient::with_default_options`) and per-request options
-(`GenerationConfig::with_openrouter_options`) are merged field by field, the request
-winning (also inside `provider` and `auto_router`). All options serialize, so they can
-live in saved agent configs.
+Set defaults with `OpenRouterClient::with_default_options` and override them per request
+with `GenerationConfig::with_openrouter_options`. The client merges `OpenRouterOptions`
+field by field. Request values take precedence even inside `provider` and `auto_router`.
+All options serialize with saved agent configurations.
 
-- `provider` (`ProviderPreferences`) takes every documented field (`order`, `only`, `ignore`,
-  `allow_fallbacks`, `require_parameters`, `data_collection`, `zdr`,
-  `enforce_distillable_text`, `quantizations`, `sort` as a strategy or `{by, partition}`,
-  `max_price`, `preferred_min_throughput`, `preferred_max_latency`, per-provider
-  `options`). `ProviderPreferences::pinned("anthropic")` sends `only` plus
-  `allow_fallbacks: false` (`order` would disable sticky routing and the prompt cache that
-  comes with it). `ProviderPreferences::zdr_only()` restricts routing to Zero Data
-  Retention endpoints (then Claude runs only on Bedrock or Vertex, and OpenAI models mostly
-  on Azure).
-- `fallback_models` (`models`) is off by default. With it OpenRouter tries the next model on
-  any error of the previous one, including moderation and refusal errors raised before any
-  output, so a refused prompt may be answered by another model.
-- `auto_router` (`AutoRouterOptions`) holds `allowed_models`, `excluded_models` and `cost_tier`,
-  plus `provider` overrides, applied only when the model is `openrouter/auto` or
-  `openrouter/auto-beta` and ignored otherwise, so they can be set once on the client.
-  `AutoRouterOptions::zdr()` keeps router requests on ZDR endpoints with data collection
-  denied. How far the router's own task classifier honours ZDR is not documented. For a
-  hard guarantee use a dedicated API key with a ZDR guardrail on OpenRouter.
-- `auto_exacto` takes an `AutoExactoPolicy`. Auto Exacto reorders providers by tool-calling quality
-  on every request with tools, overriding sticky routing, so agent loops can miss their
-  prompt cache. The default, `CacheAware`, sends `provider.sort: "price"` (which turns Auto
-  Exacto off) on tool requests with caching enabled when the model bills cache writes
-  (catalog `input_cache_write` above zero, or without a catalog an `anthropic/` or
-  `openai/` model), and leaves OpenRouter's routing alone otherwise. `AllowAutoExacto` never
-  adds a sort. `DisableAutoExacto` always does on tool requests. An explicit `sort` or
-  `order`, or a sorting variant (`:exacto`, `:nitro`, `:floor`), always wins.
-- `user` (per-end-user identifier for abuse isolation) and `service_tier`.
+`provider` (`ProviderPreferences`) accepts every documented field:
 
-App attribution (`HTTP-Referer`, `X-OpenRouter-Title`, `X-OpenRouter-Categories`,
-`X-OpenRouter-App-Visibility`) is sent only with
-`OpenRouterClient::with_app_attribution(AppAttribution::new(url)...)`, for binaries that
-want their own app credited.
+- `order`, `only`, `ignore`, `allow_fallbacks`, and `require_parameters`.
+- `data_collection`, `zdr`, `enforce_distillable_text`, and `quantizations`.
+- `sort` (a strategy or `{by, partition}`), `max_price`, `preferred_min_throughput`,
+  `preferred_max_latency`, and per-provider `options`.
+
+`ProviderPreferences::pinned("anthropic")` sends `only` and `allow_fallbacks: false`.
+Using `order` would disable sticky routing and the associated prompt cache.
+`ProviderPreferences::zdr_only()` restricts routing to Zero Data Retention endpoints.
+Claude then runs only on Bedrock or Vertex and OpenAI models mostly on Azure.
+
+`fallback_models` (`models`) is off by default. When enabled, OpenRouter tries the next
+model on any error, including moderation and refusal errors before output. Another
+model may therefore answer a refused prompt.
+
+`auto_router` (`AutoRouterOptions`) sets `allowed_models`, `excluded_models`, `cost_tier`,
+and `provider` overrides. You can set it once on the client because it applies only to
+`openrouter/auto` and `openrouter/auto-beta`. `AutoRouterOptions::zdr()` restricts router
+requests to ZDR endpoints and denies data collection. OpenRouter doesn't document how
+fully the router's task classifier honours ZDR. For a hard guarantee, use a dedicated
+API key with an OpenRouter ZDR guardrail.
+
+Auto Exacto reorders providers by tool-calling quality on every request with tools.
+This overrides sticky routing and can cause prompt cache misses in agent loops. Set
+`auto_exacto` to an `AutoExactoPolicy`:
+
+- `CacheAware` (default) sends `provider.sort: "price"` to disable Auto Exacto on tool
+  requests with caching enabled if the model bills cache writes. It checks for a
+  positive `input_cache_write` in the catalog or, without a catalog, an `anthropic/` or
+  `openai/` slug. Otherwise it leaves routing unchanged.
+- `AllowAutoExacto` never adds a sort.
+- `DisableAutoExacto` always adds one on tool requests.
+
+An explicit `sort` or `order` or a sorting variant (`:exacto`, `:nitro`, `:floor`) always
+takes precedence.
+
+You can also set `service_tier` and `user` (a per-user identifier for abuse isolation).
+For app attribution, use `OpenRouterClient::with_app_attribution(AppAttribution::new(url)...)`.
+Only this option sends `HTTP-Referer`, `X-OpenRouter-Title`, `X-OpenRouter-Categories`,
+and `X-OpenRouter-App-Visibility`.
 
 ### Reasoning
 
-OpenRouter models take only `ReasoningConfig::OpenRouter(OpenRouterReasoning)`, with `effort`
-(`none` to `max`, clamped by OpenRouter to the nearest level the model supports) or
-`max_tokens` (not both), `exclude`, `enabled`, `summary`, `context` and `mode`. Other
-variants are dropped with a warning, and nothing is converted implicitly.
-`ReasoningConfig::to_openrouter()` converts them explicitly (OpenAI effort and summaries,
-Anthropic budgets or adaptive effort, Gemini budgets and levels) and fails where there is
-no equivalent. On Claude, a reasoning `max_tokens` budget must stay
-below the request's `max_tokens`. This is checked before sending. `exclude: true` hides
-the reasoning text (it is still billed). Whether it also withholds the `reasoning_details`
-needed to continue tool calls is undocumented, so avoid it in tool loops.
+OpenRouter models accept only `ReasoningConfig::OpenRouter(OpenRouterReasoning)`.
+Set `effort` (`none` to `max`) or `max_tokens`, not both. OpenRouter clamps the effort
+to the nearest supported level. Other fields are `exclude`, `enabled`, `summary`,
+`context`, and `mode`.
 
-Responses keep `message.reasoning_details` verbatim as
-`ReasoningArtifact::OpenRouter { details }`, and every assistant turn sends them back
-unmodified and in order, because Claude signatures and Gemini thought signatures must match
-for tool calls to continue. Streamed detail chunks are merged by `index` (`text`, `summary` and
-`data` concatenated, other non-null fields such as `signature` taken). Reasoning artifacts
-from other providers are dropped with a debug log. `StreamEvent::ReasoningChunk` carries
-`delta.reasoning`, or the text of `reasoning.text` / `reasoning.summary` items. Encrypted
-items are never shown. A streamed `[REDACTED]` placeholder is never spliced into encrypted
-data that arrives in other chunks.
+The client drops other variants with a warning. To convert OpenAI effort and summaries,
+Anthropic budgets or adaptive effort, or Gemini budgets and levels explicitly, call
+`ReasoningConfig::to_openrouter()`. It fails if there's no equivalent.
 
-`Model::supports_forced_tool_choice` applies Anthropic's rules to `anthropic/` slugs (and to
-a catalog alias's target), so there's no forced tool on Claude Fable and Mythos 5.1 and 5.2, Opus 5.5 and
-Sonnet 5.5, nor with a manual thinking budget, which OpenRouter reasoning means on Claude
-models without adaptive thinking or with a reasoning `max_tokens` on models that take
-budgets.
+For Claude, the client checks that reasoning `max_tokens` is below the request's
+`max_tokens` before sending. `exclude: true` hides reasoning text but doesn't prevent
+billing. Avoid it in tool loops. OpenRouter doesn't document whether it also hides the
+`reasoning_details` needed to continue tool calls.
+
+The client preserves `message.reasoning_details` in `ReasoningArtifact::OpenRouter { details }`.
+It replays each assistant turn's details verbatim and in order so Claude signatures
+and Gemini thought signatures still match on subsequent calls. It drops artifacts from
+other providers and logs this at debug level.
+
+The client merges streamed detail chunks by `index`. It concatenates `text`, `summary`,
+and `data` and takes other non-null fields like `signature`. `StreamEvent::ReasoningChunk`
+contains `delta.reasoning` or the text of `reasoning.text` and `reasoning.summary` items.
+Encrypted items stay hidden. The client never inserts a streamed `[REDACTED]` placeholder
+into encrypted data from other chunks.
+
+`Model::supports_forced_tool_choice` applies Anthropic's rules to `anthropic/` slugs and
+catalog alias targets. Forced choices aren't available on Claude Fable and Mythos 5.1
+and 5.2, Opus 5.5, Sonnet 5.5, or with a manual thinking budget. On Claude models without
+adaptive thinking, OpenRouter reasoning implies a manual budget. A reasoning `max_tokens`
+setting also implies one on models that accept budgets.
 
 ### Mid-conversation effort updates
 
-`Conversation::add_reasoning_effort_update(ReasoningEffort::Low)` changes the effort from
-that point on without touching earlier turns, so the prompt cache for them stays valid.
-Call it just before the user turn it applies to and keep it in history. It is sent as a
-content-less system message carrying `configuration_update` (OpenRouter's Chat
-Completions form). A second call before another message replaces the pending update, since
-adjacent updates are rejected. An update between an assistant's tool calls and their
-results is rejected before sending (it would split the pair), and updates can't be combined
-with pro reasoning or OpenAI `-pro` models. Support is per model. OpenRouter names Claude
-Fable 5.1 and OpenAI GPT-6 Astra as the first models to accept updates and Claude Opus 5
-as accepting them too, enables more as providers roll it out, and answers 400 for a model
-without support. Claude rejects an update to `none` (`minimal` is sent as `low`), so arko
-rejects one for `anthropic/` models before sending. The other providers reject a
-conversation containing an update with `Error::UnsupportedFeature`.
+Call `Conversation::add_reasoning_effort_update(ReasoningEffort::Low)` just before the
+user turn where the new effort should take effect. Keep the update in history. Earlier
+turns stay unchanged so their prompt cache remains valid.
+
+OpenRouter receives a system message with `configuration_update` and no content (Chat
+Completions format). A second update before another message replaces the pending one
+because OpenRouter rejects adjacent updates. The client rejects updates between tool
+calls and their results before sending. You can't combine updates with pro reasoning
+or OpenAI `-pro` models.
+
+OpenRouter lists Claude Fable 5.1 and OpenAI GPT-6 Astra as the first models with support.
+Claude Opus 5 also accepts updates. OpenRouter enables other models as providers add
+support and returns HTTP 400 for unsupported models. Claude rejects `none`, so arko
+rejects it before sending for `anthropic/` models. It sends `minimal` as `low`. Other
+providers reject conversations containing updates with `Error::UnsupportedFeature`.
 
 ### Responses and streams
 
@@ -1312,46 +1438,53 @@ conversation containing an update with `Error::UnsupportedFeature`.
 | `error` | an error (see below) |
 | anything else | `Other` with the raw value |
 
-A `message.refusal` with any other finish reason is a `Model` refusal. Refusal text is never
-message text or a `TextChunk`. The raw `finish_reason` is `ModelCallUsage::stop_reason` and
-`native_finish_reason` is in `stop_details`. `ModelCallUsage::model` is the model that
-served the call, named by its dated permaslug. When it differs from the requested one
-(fallbacks, routers, `~…-latest` aliases) `requested_model` is set, and `upstream_provider`
-records OpenRouter's `provider` field when present. Permaslugs can reorder the name
-(`anthropic/claude-4.5-sonnet-20250929` for `anthropic/claude-sonnet-4.5`), so without catalog
-metadata only recognizable changes count (routers, `~` aliases and presets, configured
-fallbacks, or another vendor). With it, the served model is compared with the catalog's
-canonical slug. Variant suffixes and trailing dates never count.
+With any other finish reason, `message.refusal` indicates a `Model` refusal. Refusal
+text doesn't appear in the message text or `TextChunk` events. `ModelCallUsage::stop_reason`
+keeps the raw `finish_reason` and `stop_details` includes `native_finish_reason`.
 
-Streams skip `: OPENROUTER PROCESSING` keep-alives, assemble tool calls by `index` (a new
-id at an index already in use starts another call), and treat the final usage chunk, which
-repeats the finish reason, as accounting rather than a second end. `ToolCallStart` and
-`ToolCallArgumentsDelta` carry the call's 0-based position in the final
-`message.tool_calls` (calls in the order they first appear), not OpenRouter's raw index. A
-token limit keeps only the calls before the first cut-off one, so every kept call keeps
-its announced position. A dropped call may have had a `ToolCallStart`. `End` follows a
-finish reason once `[DONE]` or the usage chunk arrives. A stream that stops earlier yields
-`Error::StreamTruncated`.
+`ModelCallUsage::model` identifies the serving model by its dated permaslug. If the
+model differs from the requested one (fallbacks, routers, `~…-latest` aliases), the
+client sets `requested_model`. `upstream_provider` records OpenRouter's `provider` field
+when present.
+
+Permaslugs can change the word order, for example `anthropic/claude-4.5-sonnet-20250929`
+for `anthropic/claude-sonnet-4.5`. With catalog metadata the client compares the serving
+model to the canonical slug. Otherwise only recognizable changes count (routers, `~`
+aliases and presets, configured fallbacks, or a different vendor). Variant suffixes
+and trailing dates never count.
+
+Streams skip `: OPENROUTER PROCESSING` keep-alives and assemble calls by `index`. A new
+ID at an existing index starts another call. `ToolCallStart` and `ToolCallArgumentsDelta`
+use the zero-based position in the final `message.tool_calls` list rather than the raw
+OpenRouter index. Calls appear in order of first occurrence.
+
+A token limit preserves only calls before the first truncated one, so each retained
+call keeps its announced position. A discarded call may already have emitted
+`ToolCallStart`. The last usage chunk repeats the finish reason for accounting. It
+doesn't end the stream a second time. After a finish reason, `End` arrives with `[DONE]`
+or the usage chunk. An earlier stop yields `Error::StreamTruncated`.
 
 ### Usage and cost
 
-`input_tokens` is `prompt_tokens` (the total, including cache reads and writes),
-`output_tokens` is `completion_tokens` (including reasoning), with `cached_tokens`,
-`cache_write_tokens` and `reasoning_tokens` from the token details. The reported
-`usage.cost` is the charge (`BillingKind::ProviderReported`). With bring-your-own-key
-routing it is only OpenRouter's fee. The provider's own charge
-(`cost_details.upstream_inference_cost`) is recorded as `UsageInfo::upstream_cost`, and
-both are billed. Prices are used for an estimate only when no cost is reported.
+`input_tokens` comes from `prompt_tokens` and includes cache reads and writes.
+`output_tokens` comes from `completion_tokens` and includes reasoning. The token details
+supply `cached_tokens`, `cache_write_tokens`, and `reasoning_tokens`.
+
+`usage.cost` gives the charge (`BillingKind::ProviderReported`). With bring-your-own-key
+routing it covers only OpenRouter's fee. `UsageInfo::upstream_cost` records the provider's
+charge from `cost_details.upstream_inference_cost`. Both are billed. The client estimates
+cost from prices only when the response omits the cost.
 
 ### Errors
 
-Error bodies are classified by `error.metadata.error_type` first, then by status (the
-numeric `error.code` stands in for the status on errors that arrive after a 200, in a
-stream chunk, as a 200 body with `error` instead of choices, or in `choices[0].error`).
+The client classifies errors by `error.metadata.error_type` first, then HTTP status.
+For errors after HTTP 200, numeric `error.code` replaces the status. This applies to
+stream chunks, responses with `error` instead of choices, and `choices[0].error`.
 
-- `refusal` (a provider refusing as an error, such as GPT-6 `bio_policy`/`cyber_policy`
-  blocks) is `Error::Refusal` with `SafetyClassifier`. `content_policy_violation` and
-  moderation flags (`metadata.reasons`, `flagged_input`) are `ContentFilter`. Never retried.
+- A provider `refusal` error becomes `Error::Refusal` with `SafetyClassifier`. Examples
+  include GPT-6 `bio_policy` and `cyber_policy` blocks. `content_policy_violation` and
+  moderation flags (`metadata.reasons`, `flagged_input`) give `ContentFilter`. Neither
+  kind of refusal is retried.
 - 402 is retryable only for the in-flight spending budget
   (`limit_source: openrouter_in_flight_budget`) with a `Retry-After`. Exhausted credits or
   key limits are permanent.
@@ -1360,42 +1493,47 @@ stream chunk, as a 200 body with `error` instead of choices, or in `choices[0].e
   (`code: no_eligible_provider`), unless a 503 carries a retry hint (`Retry-After` or a
   delay in the body). OpenRouter sends `Retry-After` "when every attempted provider
   returned a retry hint", so the error is then transient and keeps the delay.
-- Rate limits, `provider_overloaded` (capacity), `provider_unavailable`, `timeout` and
+- Rate limits, `provider_overloaded` (capacity), `provider_unavailable`, `timeout`, and
   `server` are retryable. `Retry-After` is kept.
 
 ### Other generation settings
 
-`openai_reasoning_mode`, `anthropic_thinking_enabled`, `openai_service_tier`,
-`anthropic_fast_mode` and `anthropic_inference_geo` have no OpenRouter equivalent sent by
-arko, so they are dropped with a warning (logged once per setting). Use `OpenRouterReasoning`
-and `OpenRouterOptions` instead. On Claude models, `anthropic_cache_ttl` and
-`interleaved_thinking: Some(true)` are sent (see [What is sent](#what-is-sent)),
-`interleaved_thinking: Some(false)` is an error because OpenRouter can't turn it off, and
-`anthropic_summarized_thinking` and `long_context` are accepted as no-ops, because
-OpenRouter already returns summarized Claude thinking and enables extended context where the model
-has it. On other models these four Claude settings are dropped with a warning too.
+The client drops `openai_reasoning_mode`, `anthropic_thinking_enabled`,
+`openai_service_tier`, `anthropic_fast_mode`, and `anthropic_inference_geo` with one
+warning per setting. It sends no OpenRouter equivalent for them. Use `OpenRouterReasoning`
+and `OpenRouterOptions` instead.
+
+On Claude models the client handles four more settings:
+
+- It sends `anthropic_cache_ttl` and `interleaved_thinking: Some(true)` (see
+  [What is sent](#what-is-sent)). `interleaved_thinking: Some(false)` is an error
+  because OpenRouter can't disable it.
+- It accepts `anthropic_summarized_thinking` and `long_context` without changing the
+  request. OpenRouter already returns summarized thinking and enables extended context
+  where available.
+
+On other models the client drops all four settings with a warning.
 
 ### Known gaps
 
-- The provider uses Chat Completions only, so features of the Responses and Messages APIs
-  are unavailable. Those are Anthropic's `stop_details` category and explanation, other
-  Claude Messages-only features, and OpenAI's `phase` for GPT-5.x (dropping it can degrade
-  multi-turn quality on GPT-5.3-codex to GPT-5.5, so use the OpenAI provider for those). OpenRouter strips OpenAI
-  async tools on this API.
-- Server tools, `response_format`, stop sequences, logprobs, `n > 1`, the debug echo and
+- Chat Completions lacks Responses and Messages features, including Anthropic's
+  `stop_details` category and explanation and OpenAI's `phase` for GPT-5.x. Without
+  `phase`, multi-turn quality can suffer on GPT-5.3-codex through GPT-5.5. Use the
+  OpenAI provider for those models. OpenRouter also strips OpenAI async tools on this API.
+- Server tools, `response_format`, stop sequences, logprobs, `n > 1`, the debug echo, and
   `GET /generation` statistics aren't exposed.
-- `provider.max_price` is sent as JSON numbers, as in OpenRouter's routing guide (the
-  OpenAPI schema says strings).
-- Reasoning returned only as plain `message.reasoning` text, without `reasoning_details`,
-  is streamed but not stored, so it isn't replayed on later turns.
-- `parallel_tool_calls` is passed through (`Model::supports_disabling_parallel_tool_calls`
+- `provider.max_price` uses JSON numbers per OpenRouter's routing guide. The OpenAPI
+  schema specifies strings.
+- Plain `message.reasoning` without `reasoning_details` streams but isn't stored or
+  replayed on later turns.
+- The client passes `parallel_tool_calls` through (`Model::supports_disabling_parallel_tool_calls`
   is true) although the catalog lists it for few models. The live suite checks that it
-  reaches Claude, GPT and Gemini. Which `error_type` accompanies the "routing
-  requirements" 503 is undocumented, and if OpenRouter tags it as an outage it stays
-  retryable.
-- An opt-in live suite covers behaviour OpenRouter's documentation leaves open, such as
-  `reasoning_details` round trips and tool continuation, cache hits with `session_id`, the
-  Auto Router with ZDR, and effort updates:
+  reaches Claude, GPT, and Gemini.
+- OpenRouter doesn't document the `error_type` for the "routing requirements" 503. If
+  OpenRouter marks it as an outage, it stays retryable.
+- The opt-in live suite also covers undocumented behaviour around `reasoning_details`
+  round trips and tool continuation, cache hits with `session_id`, the Auto Router with
+  ZDR, and effort updates:
 
   ```bash
   OPENROUTER_API_KEY=... cargo test -p arko_ai openrouter::live_tests -- --ignored --nocapture --test-threads=1
@@ -1403,14 +1541,13 @@ has it. On other models these four Claude settings are dropped with a warning to
 
 ## Claude Code
 
-`arko_ai::claude_code` drives the user's installed Claude Code CLI over its stream-json
-control protocol, the protocol Anthropic's Python and TypeScript Agent SDKs use. There is
-no official Rust Agent SDK. This module speaks the protocol directly, so it needs neither
-Node nor Python. It is the transport of `Provider::ClaudeCode` models. Claude Code runs
-its own agent loop, so these models take no `LLMClient` requests (`LLMClient` returns
-`Error::ModelNotSupported`). arko_agents runs an agent whose model is one of them in a
-Claude Code session (see [Claude Code models](arko_agents-guide.md#claude-code-models) in
-the arko_agents guide).
+`arko_ai::claude_code` drives the installed Claude Code CLI over the stream-json control
+protocol used by Anthropic's Python and TypeScript Agent SDKs. The module implements
+the protocol directly without Node or Python.
+
+`Provider::ClaudeCode` models run Claude Code's own agent loop. `LLMClient` rejects
+requests to them with `Error::ModelNotSupported`. arko_agents runs them in Claude Code
+sessions (see [Claude Code models](arko_agents-guide.md#claude-code-models)).
 
 The CLI runs unmodified, under whatever login the user already has (or an API key in its
 environment). This module never reads, stores, or refreshes credentials and makes no
@@ -1440,43 +1577,47 @@ session.close().await?;
 
 | Capability | How |
 | --- | --- |
-| Turns | One process per conversation. `send` starts a turn, `receive_turn` collects it up to its `Result`. A message sent during a turn doesn't wait for its end. The CLI gives it to the model at the next tool boundary, in a system message after the tool result, and the turn doesn't split. `send_human` marks the text as the user's own (`origin` `human`), and the CLI then gives it as a text block after the tool result, in the same user message. The CLI reports what became of each message sent, by its UUID, in `command_lifecycle` messages (`Message::Other`). It says `started` once it takes the message into the conversation, just before its next request to the model, then `completed` when that turn ends, or `cancelled` when the message never reached a turn or that turn stopped. A message cancelled after `started` stays in the conversation |
-| Model and effort | `--model` and `--effort` per process. `set_model` switches the model mid-session. To change effort, start a new session with `SessionStart::Resume` |
-| System prompt | `system_prompt` (`--system-prompt` or `--append-system-prompt`). Claude Code records a conversation's prompt at its first request and sends that record on every later request and resume, until a compaction. `system_prompt_snapshot: Some(false)` (`--system-prompt-snapshot off`) sends the prompt the launch passes instead, for a resumed conversation whose prompt changed. Each later launch needs it too |
-| Conversation history | Claude Code keeps the transcript. Hold on to `session_id()` and resume with `SessionStart::Resume { session, fork, at }`, where `at` goes on from an earlier message (the UUID `send` returns, or a message's `uuid`). `SessionStart::WithId` names a new session, and `SessionStart::Fork { session, at, new_session }` copies one (up to `at`) into a new session with the ID `new_session`, leaving the original as it was |
+| Turns | Each conversation has one process. `send` starts a turn and `receive_turn` collects it through its `Result`. Messages sent mid-turn reach the model at the next tool boundary without splitting the turn. The CLI puts them in a system message after the tool result. `send_human` marks text with `origin` set to `human` so it follows the tool result as a text block in the same user message. |
+| Delivery | `command_lifecycle` messages (`Message::Other`) track each sent message by UUID. `started` means the CLI accepted it into the conversation just before the next model request. `completed` means the turn ended. `cancelled` means the message didn't reach a turn or the turn stopped. A message cancelled after `started` stays in the conversation. |
+| Model and effort | Set `--model` and `--effort` per process. Use `set_model` to switch models mid-session. To change effort, start a new session with `SessionStart::Resume`. |
+| System prompt | `system_prompt` sets `--system-prompt` or `--append-system-prompt`. Claude Code saves the prompt at the first request and reuses it for later requests and resumes until compaction. To change the prompt on resume, set `system_prompt_snapshot: Some(false)` (`--system-prompt-snapshot off`) on that launch and every later one. The CLI then uses the prompt supplied at launch. |
+| Conversation history | Claude Code saves the transcript. Keep `session_id()` and use `SessionStart::Resume { session, fork, at }`. To resume at an earlier message, pass its `uuid` or the UUID from `send` as `at`. `SessionStart::WithId` names a new session. `SessionStart::Fork { session, at, new_session }` copies the original through `at` into `new_session` without changing the original. |
 | Approvals | `permission_handler` answers the CLI's `can_use_tool` requests (`--permission-prompt-tool stdio`) |
 | Hooks | `hooks` registers host callbacks for events such as `PreToolUse`. `Hook::deny_tool` blocks a call |
-| Host tools | `tool_servers` are served in-process as MCP servers over the same pipes. The model sees `mcp__<server>__<tool>`. A `ClaudeTool` whose `read_only` returns `true` is listed with `readOnlyHint`, and Claude Code runs a response's calls to such tools together |
-| Settings | `settings` (`--settings`, for example `{"autoCompactEnabled": false}` or `{"promptCacheTtl": "1h"}`). Unset, Claude Code caches the main conversation for 1 hour on a subscription within its limits and 5 minutes on an API key, and reports each request's split in `usage.cache_creation`. `setting_sources` (`--setting-sources`) picks the user's settings files, and `Some(vec![])` loads none |
-| Control | `interrupt`, `set_model`, `set_permission_mode`, `request_usage` (asks for the plan's usage data and returns the channel its answer comes on) |
-| Messages | `Message` variants keep their raw JSON, so message types this client does not model are still available. Usage follows Anthropic's exclusive counts, where `input_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` add up to a request's whole input. An `assistant` message's output count is the one when its stream started (one response can arrive as several messages with the same id), and the turn's `result` sums the turn's requests. With `include_partial_messages`, each request's `message_delta` stream event has its final usage |
+| Host tools | `tool_servers` exposes in-process MCP servers over the same pipes. The model sees `mcp__<server>__<tool>`. When `ClaudeTool::read_only` returns `true`, the tool gets `readOnlyHint` and Claude Code runs those calls in the same response concurrently. |
+| Settings | Pass `settings` (`--settings`), for example `{"autoCompactEnabled": false}` or `{"promptCacheTtl": "1h"}`. By default Claude Code caches the main conversation for 1 hour on a subscription within its limits or 5 minutes with an API key. `usage.cache_creation` reports the split per request. `setting_sources` (`--setting-sources`) selects the user's settings files. `Some(vec![])` loads none. |
+| Control | `interrupt`, `set_model`, `set_permission_mode`, and `request_usage`. The last requests plan usage data and returns the response channel. |
+| Messages | `Message` variants keep raw JSON so you can still access unmodelled message types. |
+| Usage | Add Anthropic's separate `input_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens` counts for total input. An `assistant` message reports the output count at stream start. One response may span messages with the same ID. The turn's `result` sums all its requests. With `include_partial_messages`, the `message_delta` stream event gives final usage per request. |
 
-On Windows, npm installs Claude Code as a `claude.cmd` launcher script, which can't be
-run without a shell. The client follows it to the package's `bin/claude.exe`, or to
-`cli.js` run with `node` for older releases, as T3 Code does. Native installs are used as
-found. A program running inside a Claude Code session inherits variables that describe
-that session (`CLAUDE_CODE_SESSION_ID`, its messaging socket, its effort). The client
-removes them, so the CLI it starts runs as its own session. It also removes variables such
-a session's environment sets that change how the CLI behaves (`CLAUDE_AUTO_BACKGROUND_TASKS`
-runs subagents in the background, `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING`,
-`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`,
-`CLAUDE_CODE_USER_EMAIL`), unless `ClaudeOptions::env` sets them. Unless `ClaudeOptions::env`
-sets it, the client also sets `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`, so each `Bash`
-call starts in the session's working directory (by default the CLI keeps a `cd` from one
-call to the next), as a host that checks each call's command from there expects. It also
-sets `DISABLE_AUTOUPDATER=1` unless `ClaudeOptions::env` sets it (`NO_SELF_UPDATE`), so the
-CLI never updates itself. An update swaps the installed binary under the host's running
-sessions, and the user's own setting for it isn't read when the user's settings files are
-left out.
+On Windows the npm launcher `claude.cmd` needs a shell. The client runs
+`bin/claude.exe` directly or uses `node` with `cli.js` for older releases. It uses native
+installations as found.
 
-The CLI runs in a process group of its own (on Windows, a job object that kills its
-processes when closed), with the programs it starts. `close`, or dropping the session,
-kills a command a Bash call left running as well as the CLI. `process_tree::ProcessTree`
-does the same for any command. `ProcessTree::spawn(&mut command)` returns the child and a
-tree, and `kill` or dropping the tree ends both. Kill the tree before collecting the child's
-exit status, as `ProcessTree::wait(&mut child)` does. On Unix the group's ID is the child's
-process ID, which another program can take once the child is collected.
-`process_tree::exited(&mut child)` waits for a child to exit without collecting it.
+A program running inside Claude Code inherits the session ID (`CLAUDE_CODE_SESSION_ID`),
+messaging socket, and effort. The client removes those variables so the new CLI runs in
+its own session. Unless overridden in `ClaudeOptions::env`, it also:
+
+- Removes `CLAUDE_AUTO_BACKGROUND_TASKS` (runs subagents in the background),
+  `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`,
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, and `CLAUDE_CODE_USER_EMAIL`.
+- Sets `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` so every `Bash` call starts in the
+  session directory used by the host to check commands. Otherwise the CLI preserves a
+  `cd` across calls.
+- Sets `DISABLE_AUTOUPDATER=1` (`NO_SELF_UPDATE`). An automatic update would replace the
+  binary while sessions are running. The user's own preference isn't read when settings
+  files are excluded.
+
+The CLI and its descendants run in a separate process group (on Windows, a job object
+that kills its processes when closed). Calling `close` or dropping the session kills
+both the CLI and any command left running by Bash.
+
+Use `process_tree::ProcessTree` for the same behaviour with other commands.
+`ProcessTree::spawn(&mut command)` returns the child and a tree. Calling `kill` or dropping
+the tree stops both. Kill the tree before collecting the child's exit status, as
+`ProcessTree::wait(&mut child)` does. On Unix the group ID is the child's process ID.
+Another program can reuse it after the child is collected. `process_tree::exited(&mut child)`
+waits for the child to exit without collecting it.
 
 ## Examples and tests
 
@@ -1503,12 +1644,12 @@ cargo run -p arko_ai --example chatgpt_accounts_check -- \
     --auth ~/.codex-200/auth.json --auth ~/.codex-100/auth.json --request --portability
 ```
 
-`--reasoning` reasons at the model's defaults, sending no effort or level. On OpenAI that
-means the model's default effort (none on GPT-5.1, 5.2 and 5.4, which then don't reason)
-and no reasoning summaries. Pass `--reasoning-level` for an effort and summaries. Claude
+`--reasoning` sends no effort or level. OpenAI uses the default effort without
+reasoning summaries. GPT-5.1, 5.2, and 5.4 don't reason by default. Pass
+`--reasoning-level` to request an effort and summaries. Claude
 models that need a manual thinking budget get half of `--max-tokens` (or of the model's
 output limit), between 1,024 and 16,000 tokens. `--reasoning-level` and
-`--reasoning-effort` set the effort, level or budget explicitly.
+`--reasoning-effort` set the effort, level, or budget explicitly.
 
 `claude_code_live` runs a short conversation against the installed Claude Code CLI (a
 tool call, a hook, a second turn, and a resume), and `claude_code_delivery_probe`

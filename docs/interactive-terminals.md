@@ -1,12 +1,11 @@
 # Interactive terminals
 
 `arko_agents::terminal` provides opt-in terminal tools for Linux, macOS, and
-Windows 10 1809 / Windows Server 2019 or later. A command starts as a background
-job and the tool call returns immediately. The job can accept input while it runs,
-and the host delivers input requests and completion notices to the owning agent
-through the agent runtime's context channel. A [monitor](#monitors) watches a
-command's output, or a check run again and again, and alerts its agent of what
-matters.
+Windows 10 1809 / Windows Server 2019 or later. Commands start in the background
+and the tool call returns immediately. A job can accept input while it runs. The
+host sends input requests and completion notices to the owning agent through the
+runtime's context channel. A [monitor](#monitors) can alert the agent to
+matching output or changes in a periodic check.
 
 ## Registering the tools
 
@@ -37,89 +36,98 @@ for tool in TerminalTool::all(manager.clone()) {
 context channel through `Tool::bind_runtime`. Custom hosts call
 `manager.bind_runtime(task_id, sender.downgrade())` themselves. Jobs belong to
 the task that started them. Another task cannot inspect, answer, or cancel them
-through these tools. The runtime's approval and middleware path applies to
-terminal tools as to any other tool, and their results bypass tool-result
-distillers so output reaches the agent unchanged. The agent's host-side tool time
-limit does not apply to them (a job runs in the background with its own deadline,
-and a wait ends before the agent's prompt cache lapses), unless a per-tool setting gives one.
+through these tools. Terminal tools follow the usual approval and middleware
+rules but bypass result distillers so the agent gets the original output.
+
+The host's general tool time limit doesn't apply. Each background job has its
+own deadline, and a wait ends before the agent's prompt cache expires. You can
+still set a time limit per tool.
 
 | Tool | Behavior |
 | --- | --- |
 | `terminal_start` | Run `command` in the task's working directory and return a job ID immediately. `terminal` selects PTY or pipes. `detect_prompts` toggles inferred input notices. `timeout_ms` sets an execution deadline. |
 | `terminal_status` | Read the job state and a bounded output window, optionally starting at `after_output`. |
 | `terminal_input` | Deliver `text`, citing the latest `revision`. For an ordinary line prompt send `\n` on Unix and in pipe mode, or `\r` in a Windows PTY. For a raw key send the key alone. A program request receives a JSON reply carrying its request ID. |
-| `terminal_control` | `list`, `wait`, `cancel`, or `forget`. A wait lasts until the job ends or asks for input, and does not stop the job. Context that reaches the agent (a monitor's alert, a message) and a stop end it sooner, and so does new output when the call gives the `revision` the agent saw. Without `wait_ms` it lasts up to the ceiling below. `forget` removes a finished job from the catalog and keeps its artifacts. |
+| `terminal_control` | `list`, `wait`, `cancel`, or `forget`. A wait ends when the job finishes or requests input. New context (a monitor alert or message) or a stop ends the wait early. Pass the last `revision` to wake on new output too. Without `wait_ms`, the time limit below applies. Ending a wait doesn't stop the job. `forget` removes a finished job from the catalog but keeps its artifacts. |
 
 Integer parameters are passed as strings in both native and text-based tool
 calling, for example `{"job_id":"…","revision":"3","text":"Y\n"}`.
 
-A wait may be as long as the agent asks, up to the longest wait that ends before its
-prompt cache lapses (`PromptCacheLifetime::longest_wait`, the lifetime less a margin of a
-tenth of it, at least 30 seconds). That is 4 min 30 s for a 5-minute cache and 27 min for a
-30-minute cache, counted from the request that made the call, so the time the model took
-to answer is gone from it. Every wait of the request has the same deadline, and
-`wait_for_message` and `wait_for_agents` take it from the same place. `TaskContext::prompt_cache`
-carries the lifetime and the request's anchor, a moment no later than its use of the cache,
-on the monotonic clock the wait's timer runs on, so a change of the wall clock can't lengthen
-a wait. No anchor, as for a task loaded from a save, leaves no wait on a known cache. For a
-Claude Code agent the lifetime is the one the run asked Claude Code for (`promptCacheTtl`),
-else the one its cache writes show, else 5 minutes. The anchor is the latest time Arko handed
-the CLI what its next request needed (the turn's input, or the hook or result of a call the
-main conversation made), before the response was first seen. With an unknown lifetime, or
-caching off, the ceiling is 4 min 30 s from the start of the wait. A longer request is cut to
-the ceiling. If the wait then runs out, the result has a `note` that says so, and when the
-cache lapses if the lifetime is known. An update that leaves the job as it was doesn't end
-the wait or count as its running out.
+`PromptCacheLifetime::longest_wait` reserves 10% of the cache lifetime or 30
+seconds, whichever is longer. A 5-minute cache allows a wait of up to 4 min 30
+s. A 30-minute cache allows 27 min. The clock starts at the model request, so
+time spent generating the response counts against the wait. All waits in that
+request share a deadline, including `wait_for_message` and `wait_for_agents`.
+
+`TaskContext::prompt_cache` holds the lifetime and a timestamp at or before the
+request used the cache. Both the timestamp and the wait timer use the same
+monotonic clock, so wall clock changes can't extend the wait. If the lifetime is
+known but the timestamp is missing (for example, after loading a saved task),
+the wait returns immediately.
+
+For Claude Code, Arko uses the requested `promptCacheTtl`, then the lifetime
+indicated by cache writes, then 5 minutes if neither is available. The timestamp
+is the last time before observing the response that Arko gave the CLI input for
+its next request. This could be the turn input, a hook, or the result of a call
+from the main conversation.
+
+If the lifetime is unknown or caching is off, the limit is 4 min 30 s from the
+start of the wait. The runtime shortens longer waits to the limit. If a
+shortened wait times out, the result includes a `note` explaining the limit and
+giving the cache expiry time if known. An update that leaves the job unchanged
+neither ends the wait nor counts as a timeout.
 
 ```text
 "note": "The wait ended after 4 min 30 s, not the 25 min you asked for, because your prompt cache lapses at 14:35:12 UTC. Call terminal_control wait again to keep waiting."
 ```
 
-Each update reaches its owner once. An update that finds no runtime bound (the
-agent's turn has ended) waits for the next runtime the owner binds, such as the
-one of its next turn. One sent while the agent makes the last request of its
-turn waits with its task (`Task::pending_context_injections`) for the next turn.
+Each update reaches the owner once. If the owner has no bound runtime, the
+update waits for the next binding, usually on the next turn. Updates sent during
+the final request of a turn wait in `Task::pending_context_injections` for the
+next turn.
 
 ## Held jobs
 
-A host that runs a command to completion itself, such as a shell tool, can hand
-the command to the agent while it runs. `StartOptions { held: true, .. }` starts
-a held job. It sends no terminal updates and `terminal_control list` leaves it
-out, while the host reads it with `status` and `wait` as usual.
-`TerminalManager::release(owner, job_id)` moves it to the background. From then
-on it is listed, and its updates go to its owner, starting with an event it
-already has. A job that finished before the release stays held, and `release`
-returns `TerminalError::Finished`, as the host has its result.
-`StartOptions::shell_args` gives one job its own arguments before the command,
-for example a non-interactive mode for commands run to completion.
+A host can start a foreground command and hand it over to the agent while it
+runs. For example, a shell tool can start a job with `StartOptions { held: true,
+.. }`. The host can read it with `status` and `wait`, but the job sends no
+updates and doesn't appear in `terminal_control list`. Use
+`StartOptions::shell_args` to pass arguments before the command for a single
+job, for example to select non-interactive mode.
 
-`TerminalManager::subscribe_finished()` reports each job that finishes in the
-background, with its owner, ID and state, so that a host can start a turn of an
-idle agent for it.
+`TerminalManager::release(owner, job_id)` moves a held job to the background.
+The job appears in the list and the owner starts receiving updates, including
+any pending event. If the job has already finished, the host has its result. The
+job stays held and `release` returns `TerminalError::Finished`.
 
-`TerminalManager::background_jobs()` lists the jobs running in the background,
-of every owner, with each one's command and start time, so that a host can say
-what stops before it exits. `StartOptions::label` sets the command shown, for a
-host that wraps the command it runs.
+`TerminalManager::subscribe_finished()` reports the owner, ID, and state of each
+finished background job so the host can start a turn for an idle owner.
 
-`TerminalManager::close(known)` readies the manager for the host's exit. If a
-job runs in the background that isn't in `known` (the jobs the host's user
-agreed to stop), it stays open and returns the jobs running. Otherwise it
-closes, so no job starts and none moves to the background (`release` fails), so
-`shutdown` stops no background job the user didn't know of. The check and the
-closing are one step under the jobs' lock, so a job that moves to the
-background at the same moment is either listed or refused.
+Before exiting, use `TerminalManager::background_jobs()` to show the user which
+jobs will stop. It lists running background jobs for all owners with their
+commands and start times. Hosts that wrap commands can set `StartOptions::label`
+to change the command shown.
 
-`TerminalManager::jobs()` lists the same jobs as `JobInfo`, with what each runs
-(`JobKind::Command` or `JobKind::Call { tool_name }`) and the call that made it
-(`tool_call_id`, the call that started the command or the call that moved).
-`has_news(owner)` says whether an owner has an update or a monitor's news that
-went to no runtime because none was bound, also news that waits for its next
-turn and should wake no one. `has_alerts(owner)` counts only the news that
-should wake an idle agent, so a host can start a turn for it. That's a job's
-update (unless the user stopped the job or the owner's run ended), and a
-monitor's alert, its warning while the user counts as active, or its command
-exiting by itself.
+Pass the jobs the user agreed to stop to `TerminalManager::close(known)`. If any
+running background job is missing from `known`, the manager stays open and
+returns the running jobs. Otherwise it closes and refuses new jobs and calls to
+`release`. The manager checks and closes under the same lock. A concurrent move
+to the background either appears in the list or fails, so `shutdown` can't stop
+a background job the user hasn't seen.
+
+`TerminalManager::jobs()` returns the same jobs as `JobInfo` records. Each
+includes a kind (`JobKind::Command`, `JobKind::Call { tool_name }`, or
+`JobKind::Monitor`) and the `tool_call_id` of the call that started the command
+or moved to the background.
+
+Use `has_news(owner)` to check for updates or monitor notices queued while no
+runtime was bound. This includes updates that can wait for the next turn.
+`has_alerts(owner)` counts only events that should wake an idle agent:
+
+- Job updates unless the user stopped the job or the owner's run ended.
+- Monitor alerts.
+- Monitor warnings while the user is active.
+- A monitor command exiting on its own.
 
 `stop_for_user(owner, job_id)` stops a job for the host's user. Its update says
 the user stopped it (`error` is `stopped by the user`), and `subscribe_finished`
@@ -128,29 +136,30 @@ idle agent. `cancel` is the owner's own stop.
 
 ## Moved tool calls
 
-The manager also runs tool calls that moved to the background. While a call of a
-tool that can move runs in the foreground, `hold_call(owner, tool_call_id,
-tool_name, label)` lists it. A runtime given the manager
-(`AgentRuntime::with_background_jobs`) does this for the calls of tools whose
-`Tool::background_mode` isn't `Never`, once the execution middleware lets them
-run. `foreground_calls()` lists the calls that can move, oldest first, and
-`watch_foreground_calls()` changes as that list does, for a host that shows
-which calls can move. `move_to_background(owner, Some(tool_call_id))` moves one
-call, and `None` moves all of an owner's calls. It returns how many moved, and a
-manager closed for its host's exit moves none. The `HeldCall` guard the call
-holds sees the move (`is_moved`, `moved().await`, `signal()`), and dropping it
-takes the call off the list. `set_background_after(Some(after))` makes the calls
-of `Detach` tools move by themselves after running that long, read with
-`background_after()`. The default is `None`, never.
+To register a foreground call that can move to the background, use
+`hold_call(owner, tool_call_id, tool_name, label)`. A runtime configured with
+`AgentRuntime::with_background_jobs` does this after execution middleware allows
+a call if `Tool::background_mode` isn't `Never`.
+
+- `foreground_calls()` lists eligible calls, oldest first. Use
+  `watch_foreground_calls()` to update the list as it changes.
+- `move_to_background(owner, Some(tool_call_id))` moves one call. Pass `None` to
+  move all eligible calls for that owner. The method returns the number moved. A
+  manager closed for host exit moves none.
+- The `HeldCall` guard reports the move through `is_moved`, `moved().await`, or
+  `signal()`. Dropping the guard removes the call from the list.
+- `set_background_after(Some(after))` moves `Detach` calls automatically after
+  the specified duration. Read the setting with `background_after()`. The
+  default is `None` (no automatic move).
 
 `adopt_call(owner, tool_call_id, tool_name, label, stop, call)` runs the rest of
-a moved call, a future of `CallOutput { text, is_error, images }`
-(`CallOutput::text`, `CallOutput::error`, `with_images`), as a job. The runtimes
-call it for a `Detach` call that moved, and answer the call with the job's ID.
-The job is listed with the background jobs, `terminal_status` and
-`terminal_control wait` read it, and `terminal_input` is refused, since a call
-takes no input. When the call ends, its owner gets a note in place of the
-terminal update.
+the call as a background job. The future returns `CallOutput { text, is_error,
+images }` (see `CallOutput::text`, `CallOutput::error`, `with_images`). Runtimes
+use `adopt_call` for moved `Detach` calls and return the job ID to the agent.
+
+The job appears in the background list. Use `terminal_status` or
+`terminal_control wait` to read it. Calls take no input, so `terminal_input`
+fails. On completion the owner gets a note instead of a terminal update:
 
 ```text
 Job 4d2c1a9b-… ended. It ran your index_create call, which moved to the background 4 min ago. Its result follows.
@@ -158,97 +167,110 @@ Job 4d2c1a9b-… ended. It ran your index_create call, which moved to the backgr
 Indexed 1,204 files in 3 indexes.
 ```
 
-An error says `ended with an error` and `The error follows.` A result longer
-than `CALL_NOTE_CHARS` (30,000 characters) is cut to its first and last parts,
-with a line saying how much was left out, and the job's `output.log` holds all
-of it. Images the call returned are saved in the job's directory as
-`image-1.png` and so on, and the note says where they are. The job ends
-`succeeded`, or `failed` for an error or a call that panicked.
+For errors, the note says `ended with an error` and `The error follows.` For
+results over `CALL_NOTE_CHARS` (30,000 characters), the note shows the beginning
+and end and reports how much was omitted. The full result stays in `output.log`.
+The manager saves returned images in the job directory as `image-1.png` and so
+on. The note gives their locations. The final job state is `succeeded` unless
+the call returned an error or panicked (`failed`).
 
-Stopping the job (`terminal_control cancel`, `stop_for_user`, `shutdown`) fires
-`stop`, which the runtime gives the call as its `TaskContext::stop`, and the
-call has 3 seconds to return before its future is dropped. The job ends
-`cancelled`, and the note says who stopped it and gives what the call returned
-as it stopped, if it did. `stop_owner_watchers(owner)` stops an owner's moved
-calls for a host whose agent run ended (a worker that finished), since their
-notes would reach no one. The owner's commands keep running. A workflow given
-the manager (`WorkflowBuilder::background_jobs`) does this for its subagents.
-Neither this nor `stop_for_user` is reported to `subscribe_finished`.
+`terminal_control cancel`, `stop_for_user`, and `shutdown` trigger `stop`. The
+runtime passes this signal to the call as `TaskContext::stop`. The call has 3
+seconds to return before the manager drops its future. The job ends as
+`cancelled`. The note identifies who stopped it and includes any result returned
+during shutdown.
 
-A moved call's job is saved like any other, with its tool and call, and after a
-restart it is an interrupted record, never run again. `interrupted_at_open()`
-lists the jobs that were running in the background when the last process using
-the directory stopped, or that its `shutdown` (or dropping the manager) stopped,
-so a host can tell their owners. Each open lists a job once, and held jobs are
-left out.
+When an agent run ends, use `stop_owner_watchers(owner)` to stop moved calls
+because no one will receive their notes. The owner's commands keep running. A
+workflow configured with `WorkflowBuilder::background_jobs` does this for its
+subagents. Neither this stop nor `stop_for_user` triggers `subscribe_finished`.
+
+The saved job records the tool and call. A call still running at restart is
+marked interrupted and isn't rerun. Use `interrupted_at_open()` to notify owners
+about jobs running in the background when the previous process stopped. This
+also lists jobs stopped by `shutdown` or by dropping the manager. Each job
+appears on one open only. Held jobs are excluded.
 
 ## Monitors
 
-A monitor watches a command for its agent and alerts it, so the agent doesn't
-poll. It is a job of the manager, listed with `JobKind::Monitor(MonitorInfo {
-trigger, expires_at, alerts, once, lifetime, paused })`, and `terminal_status` reads its output.
+A monitor watches a command and alerts its agent so the agent doesn't have to
+poll. It appears in the manager's job list as `JobKind::Monitor(MonitorInfo {
+trigger, expires_at, alerts, once, lifetime, paused })`. Use `terminal_status`
+to read its output.
 
-- `MonitorOptions::lines(pattern)` runs the command in a terminal (a PTY) until
-  it exits or the monitor ends, and each output line that matches `pattern`, a
-  regular expression, is an alert. With `None` every line is. Lines end at `\n`
-  or `\r`, so each step of a progress bar is one. They are matched without their
-  escape sequences, cut at 500 bytes, and a line without its end counts once
-  output has been quiet for 2 seconds. Patterns compile with a size limit, and
-  the `regex` crate matches in linear time.
-- `MonitorOptions::check(every_seconds, when)` runs the command as a check every
-  10 to 600 seconds, with pipes and closed input. Runs never overlap. A run is
-  stopped, with the processes it started, at its interval or after 60 seconds,
-  whichever comes first, and one that runs over counts as a failure. The owner is
-  alerted when the result changes as `CheckChange` says (`Success` when it starts
-  succeeding, `Failure` when it starts failing, `Change` for either, `Output` when
-  the first 4 KB of its output change), never while it stays the same. Each run
-  adds a line such as `[10:44:30 UTC] exit 0, 0.1 s` and its output to the job's
-  output.
+`MonitorOptions::lines(pattern)` runs the command in a PTY until the command
+exits or the monitor ends. Each line that matches the regular expression
+triggers an alert. With `None`, every line matches.
 
-`start_monitor(context, command, options)` starts one for the context's task,
-after the command guard checks the command. `with_expiry` sets how long a timed
-monitor lasts (30 minutes by default and at most) and `with_label` what lists
-show instead of the command. Other options suit watches of different lengths.
+- Both `\n` and `\r` end a line, so each progress bar update counts separately.
+  After 2 seconds of silence, a partial line counts too.
+- The monitor strips escape sequences and truncates lines at 500 bytes for
+  matching. Compiled patterns have a size limit. The `regex` crate matches in
+  linear time.
 
-- `once()` ends the monitor after its first alert, which stops its command or
-  its checks (its job ends `succeeded`). It suits an event that happens once,
-  such as a CI run finishing, a file appearing or a server starting to answer. A
-  check that alerts on `Success` or `Failure` and whose first result is already
-  that one ends at once. The start says so, or when the first result comes after
-  the start stopped waiting for it, that result is the alert.
-- `with_lifetime(MonitorLifetime::WhileWorkersRun)` keeps the monitor past its
-  time while any of its owner's workers (subagents) run, with no warning, and
-  ends it when the last one finishes (`timed_out`, with the error `ended after
-  its agent's workers finished`). It suits a watch that matters for one batch of
-  workers, such as a dev server's errors. With no worker running it ends at its
-  time, as other monitors do, and a worker that starts before then keeps it. A
-  host says whether workers run with `add_worker_liveness(weak)`, a
-  `WorkerLiveness` that answers `has_running_workers(owner)` and gives a `watch`
-  channel that changes as workers start and end. The manager holds it weakly, so
-  it counts while its host holds it, and a host that drops it changes or closes
-  its channel so the monitors look again. Several hosts can share a manager, and
-  a monitor is kept while any of them says its owner has workers running.
-  Monitors also ask again each minute (`WORKERS_RECHECK`). Each workflow with
-  subagents and `WorkflowBuilder::background_jobs` adds its own, which counts
-  while the workflow lives.
-- `with_lifetime(MonitorLifetime::Standing)` lasts the whole session with no
-  expiry or rearm warnings, pausing whenever no worker of its owner runs
-  (`MonitorInfo::paused` is `true`) and resuming automatically whenever a worker
-  starts. It suits cheap session-wide guards such as free disk space or memory
-  during builds. A standing check runs one baseline check at start and then
-  pauses until a worker starts, keeping its baseline state across pauses. A
-  standing line monitor terminates its child cleanly while paused (without
-  sending an exit alert) and respawns it when a worker starts.
-- `with_lifetime(MonitorLifetime::Session)` lasts the whole session until
-  stopped, its first alert with `once`, its command exits, or the manager shuts
-  down, with no expiry or rearm warnings. It is available even without
-  `WorkerLiveness`.
+`MonitorOptions::check(every_seconds, when)` runs a check every 10 to 600
+seconds with pipes and closed input. Checks never overlap. At the next interval
+or after 60 seconds, whichever comes first, the monitor stops the check and its
+child processes. A timeout counts as a failure. Each run logs a line like
+`[10:44:30 UTC] exit 0, 0.1 s` followed by the command output.
 
-It returns `MonitorStarted { job_id, expires_at, summary }`, where
-`summary` is what the `monitor_start` tool returns. A monitor of lines waits a
-second for a command that exits at once, and a check runs its first check before
-it returns (waiting up to 10 seconds), so the start gives the state that changes
-count from.
+`CheckChange` selects which changes trigger an alert. Unchanged results don't
+trigger alerts.
+
+| Value | Alert when |
+| --- | --- |
+| `Success` | The check starts succeeding. |
+| `Failure` | The check starts failing. |
+| `Change` | Either transition occurs. |
+| `Output` | The first 4 KB of output change. |
+
+`start_monitor(context, command, options)` starts a monitor for the context's
+task after the command guard checks the command. Use `with_label` to show a
+label instead of the command in lists. `with_expiry` sets the duration of a
+timed monitor. The default and maximum are both 30 minutes.
+
+Use `once()` for a single event like a CI run finishing, a file appearing, or a
+server responding. The first alert stops the command or checks and ends the job
+as `succeeded`. If a `Success` or `Failure` check already meets the condition on
+the first run, the monitor ends immediately. The start result reports this
+unless the first check finished after the initial wait. In that case the result
+arrives as an alert.
+
+Use `with_lifetime` to change how long the monitor runs:
+
+- `MonitorLifetime::WhileWorkersRun` suits a single batch of workers, for
+  example to watch development server errors. The monitor expires normally if no
+  workers are running. A worker that starts before expiry can keep it running
+  without warning past that time. After expiry, the last worker to finish ends
+  the job as `timed_out` with the error `ended after its agent's workers
+  finished`.
+- `MonitorLifetime::Standing` lasts the session without expiry or rearm
+  warnings. It pauses when the owner has no running workers
+  (`MonitorInfo::paused` is `true`) and resumes when a worker starts. Use it for
+  inexpensive checks like free disk space or memory during builds. A standing
+  check establishes a baseline at startup and retains it across pauses. A
+  standing line monitor stops its child process cleanly on pause without sending
+  an exit alert and restarts it when a worker starts.
+- `MonitorLifetime::Session` runs until stopped, the command exits, the manager
+  shuts down, or the first alert arrives with `once`. It has no expiry or rearm
+  warnings and works even without `WorkerLiveness`.
+
+Hosts report worker activity with `add_worker_liveness(weak)`. The
+`WorkerLiveness` implementation answers `has_running_workers(owner)` and
+provides a `watch` channel that changes when workers start or finish. The
+manager keeps a weak reference, so the host must retain the implementation and
+update or close the channel when it drops it. Monitors recheck on changes and
+every minute (`WORKERS_RECHECK`).
+
+Several hosts can share a manager. A worker counts if any host reports it
+running for that owner. Each workflow configured with subagents and
+`WorkflowBuilder::background_jobs` registers its own implementation for the
+workflow's lifetime.
+
+`start_monitor` returns `MonitorStarted { job_id, expires_at, summary }`. The
+`monitor_start` tool returns `summary`. A line monitor waits one second to catch
+immediate exits. A periodic monitor waits up to 10 seconds for the first check
+to establish a baseline for detecting changes.
 
 ```text
 Monitor 9a1b6c2e-… started. It runs `curl -sf localhost:3000/health` every 15 s and alerts you when it starts succeeding, until 11:42 UTC (30 min). Its first check failed with exit code 7 in 0.1 s, with no output.
@@ -256,10 +278,10 @@ Monitor 9a1b6c2e-… started. It runs `curl -sf localhost:3000/health` every 15 
 
 ### The outbox
 
-Each owner has one outbox for all its monitors. News that comes after a quiet
-minute waits 2 seconds for more, then goes, and the owner gets at most one note a
-minute, however many monitors it has. Each monitor's part of a note shows up to
-20 lines and 2,000 bytes, counts the rest, and says where its output has them.
+All monitors for one owner share an outbox. After a quiet minute, the outbox
+waits 2 seconds to collect more updates before sending a note. An owner gets at
+most one note per minute. For each monitor the note includes up to 20 lines and
+2,000 bytes. It reports how many lines were omitted and where to read them.
 
 ```text
 Monitor alert. Job 7f3e9c1a-… (`npm run dev`, lines that match `error|warn`) printed 15 matching lines since 10:41:05 UTC.
@@ -270,25 +292,27 @@ Monitor alert. Job 7f3e9c1a-… (`npm run dev`, lines that match `error|warn`) p
 It ends in 22 min.
 ```
 
-A check that changed several times since its last alert is one alert that says
-how often and how it is now. A monitor that matched more than 200 lines in 5
-minutes adds "A narrower pattern saves turns."
+If a check changes several times between alerts, one alert reports the number of
+changes and the current result. After more than 200 matching lines in 5 minutes,
+the monitor adds "A narrower pattern saves turns."
 
-The notes go to the owner's bound runtime as `InjectContext`, as terminal
-updates do, so they end a `terminal_control wait`, `wait_for_agents` or
-`wait_for_message` through `TaskContext::context_arrived`. An agent waits for a
-monitor's alert with `terminal_control wait` on the monitor's job, without
-`revision`, since a check's output at every run is a change. With no runtime
-bound (the agent is idle), the news waits for the owner's next runtime,
-`has_news(owner)` says so (and `has_alerts(owner)` for news that should wake
-it), and news that should wake the owner is announced once on
-`subscribe_alerts()`, as a `JobAlert { owner, job_id, kind }`. At most one alert goes to an owner a minute.
-A host starts a turn of the idle agent for it, and the runtime that turn binds
-gets the news at once. A note that reached the runtime during the agent's last
-request waits in the task (`Task::pending_context_injections`) for its next
-turn, and announces nothing. `terminal::note_wakes(note)` says what such a note
-should wake the agent for (an alert, or a warning before its monitor ends), so
-the host can start that turn itself.
+Monitor notes reach the bound runtime through `InjectContext` like other
+terminal updates. `TaskContext::context_arrived` ends a pending
+`terminal_control wait`, `wait_for_agents`, or `wait_for_message`. To wait for an
+alert, call `terminal_control wait` on the monitor job without `revision`.
+Otherwise every check's output counts as a change.
+
+When an agent is idle with no bound runtime, notices wait for the next binding.
+`has_news(owner)` reports pending notices. For notices that should wake the
+agent, `has_alerts(owner)` returns true and `subscribe_alerts()` reports a
+`JobAlert { owner, job_id, kind }` once. Each owner gets at most one alert per
+minute. The host starts a new turn and the runtime gets the notices as soon as
+it binds.
+
+A note received during the last request of a turn waits in
+`Task::pending_context_injections` without triggering an alert. Use
+`terminal::note_wakes(note)` to decide whether to start a turn for an alert or
+expiry warning.
 
 | News | While the agent works | When it's idle |
 | --- | --- | --- |
@@ -300,73 +324,90 @@ the host can start that turn itself.
 
 ### Ending and rearming
 
-A monitor ends when its time is up, which stops its command (its job ends
-`timed_out` with the error `expired`), when its command exits, after its first
-alert with `once`, or when it is stopped (`cancel`, `stop_for_user`,
-`stop_owner_watchers`, `shutdown`). One that lasts while workers run ends when
-its time is up and no worker runs. A monitor armed for at least 10 minutes warns
-its owner 5 minutes before its end, unless workers keep it then, and
-`rearm(owner, job_id, lasts)` keeps it for up to 30 minutes from now and arms the
-warning again.
+A monitor ends when its command exits, on the first alert with `once`, or when
+stopped by `cancel`, `stop_for_user`, `stop_owner_watchers`, or `shutdown`.
+Expiry stops the command and sets the job state to `timed_out` with the error
+`expired`. A `WhileWorkersRun` monitor expires only once its time is up and no
+workers are running.
+
+A monitor armed for at least 10 minutes warns its owner 5 minutes before expiry
+unless workers keep it running then. `rearm(owner, job_id, lasts)` extends the
+monitor for up to 30 minutes from now and resets the warning.
 
 ```text
 Monitor 7f3e9c1a-… (`npm run dev`) ends in 5 min, at 11:42 UTC. monitor_control rearm keeps it going for up to 30 min from now. If you no longer need it, let it end.
 ```
 
-A host can tell the manager two things that shape the warnings.
+The host can adjust warnings in two ways:
 
-- `set_prompt_cache_expiry(owner, Some(at))` says when the agent's prompt cache
-  expires (its latest model request, or a refresh, plus the cache's lifetime). A
-  warning that would come after that comes a minute before it instead and says
-  how long is left, so the turn it starts reads the conversation from the cache.
-  While a runtime bound for the owner is open (the agent works), the warning
-  keeps its usual time, since the agent reads it only after its call. Monitors
-  plan their warnings again each time the host says, and as a runtime binds.
-- `set_user_active_at(at)` says when the user last wrote. Once the user hasn't
-  written for `set_warning_wakes_within` (2 hours by default,
-  `DEFAULT_WARNINGS_WAKE_WITHIN`, `None` for always), warnings no longer wake an
-  idle agent and go with its next turn. Until a host says, the user counts as
-  having written when the manager was made.
+- `set_prompt_cache_expiry(owner, Some(at))` specifies the cache expiry time
+  (last model request or refresh plus cache lifetime). For an idle agent, a
+  warning due after expiry moves to one minute before expiry and reports the
+  remaining time. This lets the new turn use the cached conversation. If a bound
+  runtime is open, the agent sees the warning only after its call, so the usual
+  schedule applies. Monitors recalculate the schedule when the host updates the
+  expiry or a runtime binds.
+- `set_user_active_at(at)` supplies the time of the user's last message. Until
+  the first update the manager uses its creation time. After
+  `set_warning_wakes_within` elapses, warnings wait for the next turn instead of
+  waking an idle agent. The default is 2 hours (`DEFAULT_WARNINGS_WAKE_WITHIN`).
+  Use `None` to always wake the agent.
 
-`set_monitor_limits(MonitorLimits)` changes the limits for monitors started from
-then on.
+`set_monitor_limits(MonitorLimits)` affects only monitors started after the
+change.
 
 | Limit (`MonitorLimits`) | Default |
 | --- | --- |
-| Running monitors per owner, and of all owners (`per_owner`, `in_all`) | 5 and 20 |
-| How long a monitor lasts at most (`longest`) | 30 minutes |
+| Running monitors per owner and in total (`per_owner`, `in_all`) | 5 and 20 |
+| Maximum duration (`longest`) | 30 minutes |
 | Warning (`warning_before`, for monitors armed for at least `warned_from`) | 5 minutes before the end, from 10 minutes |
 | Early warning before the prompt cache expires (`cache_margin`) | 1 minute |
-| Least time between notes or alerts, and the wait for more (`alert_interval`, `gather`) | 1 minute and 2 seconds |
-| Lines and bytes of a monitor's news per note (`lines_per_note`, `bytes_per_note`) | 20 and 2,000 |
-| Bytes kept of a line, and the quiet before a partial line counts (`line_bytes`, `partial_line_after`) | 500 bytes and 2 seconds |
-| A line monitor's wait for a command that exits at once (`start_wait`) | 1 second |
-| A check's interval, run limit, output size and first wait (`shortest_check`, `longest_check`, `check_run_limit`, `check_output_bytes`, `first_check_wait`) | 10 to 600 seconds, 60 seconds, 4,096 bytes, 10 seconds |
+| Minimum interval between notes or alerts and delay to gather updates (`alert_interval`, `gather`) | 1 minute and 2 seconds |
+| Lines and bytes per monitor per note (`lines_per_note`, `bytes_per_note`) | 20 and 2,000 |
+| Line length limit and quiet period for partial lines (`line_bytes`, `partial_line_after`) | 500 bytes and 2 seconds |
+| Initial wait for a line monitor's command to exit (`start_wait`) | 1 second |
+| A check's interval, run limit, output size, and first wait (`shortest_check`, `longest_check`, `check_run_limit`, `check_output_bytes`, `first_check_wait`) | 10 to 600 seconds, 60 seconds, 4,096 bytes, 10 seconds |
 | A pattern's length (`pattern_chars`) | 1,000 characters |
 | Matching lines that make a pattern noisy (`noisy_lines`, `noisy_window`) | 200 in 5 minutes |
 
-A monitor is saved like any other job, with what it watches, its end, its
-count of alerts, and whether it alerts once and lasts while workers run. After a restart a monitor that was running is an interrupted
-record, listed by `interrupted_at_open()`, and it never starts again, since its
-command may start a server or have other effects. `stop_owner_watchers(owner)`
-stops an owner's monitors with its moved calls. On Windows a monitor's command
-must be one line, as `cmd.exe` takes one.
+Saved monitor jobs record the trigger, expiry, alert count, `once` setting, and
+lifetime. After a restart, `interrupted_at_open()` lists monitors that were
+still running as interrupted. They don't restart automatically because commands
+can start servers or have other side effects. `stop_owner_watchers(owner)` stops
+monitors and moved calls for the owner. Windows requires single-line commands
+because `cmd.exe` accepts one line.
 
 ### The monitor tools
 
-`MonitorTool::all(manager)` gives the agent `monitor_start` and
-`monitor_control` (`MonitorTool::NAMES`), which `register_tools` registers with
-the terminal tools. As with those, an agent is offered them only when its
-allowlist names them.
+`MonitorTool::all(manager)` returns `monitor_start` and `monitor_control`
+(`MonitorTool::NAMES`). `register_tools` registers both alongside the terminal
+tools. Agents get only the tools named in their allowlist.
 
-| Tool | Behavior |
-| --- | --- |
-| `monitor_start` | Watch `command`'s lines that match `pattern`, or with `every_seconds` run it as a check and alert as `alert_when` says (`success`, `failure`, `change` or `output`), for `expires_minutes` (1 to 30). `once: true` ends it after its first alert. `lasts` accepts `"session"` (always offered, no expiry), and when a `WorkerLiveness` counts also `"while_workers_run"` (continues past `expires_minutes` until the last worker finishes) and `"standing"` (pauses with no workers and resumes when one starts, no expiry). Returns what the monitor watches, with its output so far or its first check's result. |
-| `monitor_control` | `list` the agent's monitors (with `job_id`, `command`, `watching`, `alerts`, and `ends_in_minutes` for timed monitors, plus `once` and `lasts` when set, `ends` when no countdown applies, and `paused` and `status` for standing monitors), `rearm` a timed monitor for `minutes` from now (30 by default, while session and standing monitors report that they need no rearm), or `stop` one. |
+`monitor_start` reports what the monitor watches and returns the output so far
+or the first check result. Choose how to watch `command`:
 
-A Claude Code agent's monitors run in the runtime's manager like the native
-loop's. Their notes reach it with its next tool call's result (the
-`PostToolUse` hook) or at the end of its turn.
+- Supply `pattern` to watch matching lines. For periodic checks, set
+  `every_seconds` and choose `success`, `failure`, `change`, or `output` for
+  `alert_when`.
+- `expires_minutes` sets a duration of 1 to 30 minutes. `once: true` stops the
+  monitor on the first alert.
+- `lasts` always accepts `"session"` for a monitor without expiry. With an
+  active `WorkerLiveness`, `"while_workers_run"` extends the duration until the
+  last worker finishes. `"standing"` never expires and pauses when there are no
+  workers until another starts.
+
+`monitor_control` supports three actions:
+
+- `list` returns the agent's monitors with `job_id`, `command`, `watching`, and
+  `alerts`. It includes `once` and `lasts` when set. Timed monitors include
+  `ends_in_minutes`. Without a countdown, the result includes `ends` instead.
+  Standing monitors also include `paused` and `status`.
+- `rearm` sets a timed monitor's expiry to `minutes` from now (default 30).
+  Session and standing monitors report that they don't need rearming.
+- `stop` ends a monitor.
+
+Claude Code agents use the same runtime manager as native agents. They receive
+notes with the next tool result through `PostToolUse` or at the end of the turn.
 
 ## Configuration
 
@@ -386,15 +427,16 @@ loop's. Their notes reach it with its next tool call's result (the
 | Child OOM score adjustment (`oom_score_adj`) | `Some(500)` on Linux (clamped to `-1000..=1000`, ignored elsewhere) |
 | Per-command memory cap (`memory_max_bytes`) | `None` (on Linux uses `systemd-run --user --scope` when available, on Windows uses Job Object memory limit, no-op on macOS) |
 
-PTY jobs run with the host's environment plus `TERM=dumb`, `NO_COLOR=1`,
-`PAGER=cat`, `GIT_PAGER=cat`, and `LANG`, `LC_CTYPE`, and `LC_ALL` set to a UTF-8
-locale, `C.UTF-8` (`en_US.UTF-8` on macOS, which may lack `C.UTF-8`)
-(`QUIET_TERMINAL_ENVIRONMENT`), on every platform. Programs that see a
-terminal then print plain text instead of colours, progress redraws, and pagers,
-which would otherwise fill the output window. Full-screen programs such as
-editors, `top`, and `less` refuse to run or degrade under `TERM=dumb`. Set
-`quiet_terminal_environment: false` to give PTY jobs the host's environment
-unchanged. Pipe jobs always get it unchanged.
+On all platforms, PTY jobs inherit the host environment with `TERM=dumb`,
+`NO_COLOR=1`, `PAGER=cat`, and `GIT_PAGER=cat`. The manager also sets `LANG`,
+`LC_CTYPE`, and `LC_ALL` to `C.UTF-8` (`en_US.UTF-8` on macOS because `C.UTF-8`
+may be unavailable). See `QUIET_TERMINAL_ENVIRONMENT`.
+
+This keeps terminal programs from filling the output window with colours,
+progress redraws, and pagers. Full-screen programs like editors, `top`, and
+`less` may refuse to run or work poorly under `TERM=dumb`. Set
+`quiet_terminal_environment: false` to pass the host environment through
+unchanged. Pipe jobs always inherit it unchanged.
 
 Prompt rules are named regular expressions. The number of jobs is not limited,
 running or finished. Jobs run with the host process's permissions. The terminal
@@ -410,51 +452,67 @@ path and why, so the agent can correct the command.
 
 | Target | Default | Setting that allows it |
 | --- | --- | --- |
-| The working directory and everything below it, and the inside of temporary directories | Allowed | — |
-| Other paths, such as `~/Documents` or a sibling repository | Refused | `allow_outside_workspace: true`, or the path (and what is below it) in `allowed_paths` |
-| Protected paths, such as the filesystem root, drive roots and network-share roots, the home directory, its parents and other users' home directories, top-level directories (`/usr`, `/opt`, `D:\data`), system directories (`/etc`, `/var`, `/System`, `C:\Windows`, `C:\Program Files`), mounted volumes (`/Volumes/*`, `/mnt/*`, `/media/*`), and devices | Refused | Only `dangerously_allow_all_commands: true`, which turns the guard off |
+| An ordinary working directory and its contents, and the contents of temporary directories | Allowed | — |
+| Other paths, including sibling repositories or `~/Documents` outside the workspace | Refused | Set `allow_outside_workspace: true` or include a path in `allowed_paths` to allow it and its contents. |
+| Protected paths | Refused | `dangerously_allow_all_commands: true` disables the guard. An exact entry in `allowed_paths` can allow an otherwise protected top-level directory. |
 
-A working directory right under a root, such as `D:\Work` or `/data`, holds its
-files like any other working directory. One that is itself a protected place, such
-as the home directory or `C:\Windows`, allows nothing inside it.
+Protected paths include filesystem, drive, and network-share roots, the home
+directory and its parents, and other users' home directories. The guard also
+protects top-level directories (`/usr`, `/opt`, `D:\data`), system directories
+(`/etc`, `/var`, `/System`, `C:\Windows`, `C:\Program Files`), mounted volumes
+(`/Volumes/*`, `/mnt/*`, `/media/*`), and devices.
 
-The guard reads the command in the shell's language, chosen from `shell`
-(`ShellDialect::from_shell`, for POSIX shells, `cmd.exe`, or PowerShell). It follows
-what the shell will do rather than matching command names:
+A top-level working directory like `D:\Work` or `/data` allows changes to its
+contents. A system directory like `C:\Windows` doesn't.
 
-- It finds the paths a command acts on, for `rm`, `rmdir`, `shred`, `find -delete` and
-  `-exec rm`, `git clean -f`, `rsync --delete`, `mv` sources, `truncate`,
-  `dd of=`, `tee`, recursive `chmod`/`chown`, disk tools (`mkfs`, `wipefs`, `fdisk`,
-  `diskutil erase…`), `>` redirections, and on Windows `rd`, `del`, `move`,
-  `format`, `diskpart`, `robocopy /MIR`, `icacls /t`, `Remove-Item` and its
-  aliases, `Move-Item`, `Set-Content`, `Format-Volume`, `Clear-Disk`, and
-  `[IO.Directory]::Delete`.
-- A POSIX redirect to `/dev/null`, `/dev/stderr`, `/dev/fd/N` and the other standard
-  pseudo files writes to no disk, and neither does one to `/dev/tcp/HOST/PORT` or
-  `/dev/udp/HOST/PORT`, for which bash opens a network connection (`exec 3<>/dev/tcp/…`,
-  `echo hi > /dev/tcp/…`, `&>`). Only that exact form counts, with `..` resolved first,
-  so `/dev/tcp/../sda` is `/dev/sda` and is refused, as is `/dev/tcp/HOST` without a
-  port, and a host or port only known when the command runs. Paths in `cmd.exe` and
-  PowerShell are judged as before.
-- It resolves `~`, variables from the job's environment and from assignments
-  earlier in the command, `cd` and `Set-Location` (an unset `cd $DIR` goes home),
-  `..`, and wildcards. An unset variable expands to nothing, as in the shell, so
-  `rm -rf "$OUT"/*` with `OUT` unset is refused as a delete of `/*`. `${OUT:?}`
-  makes the shell stop instead, and the guard allows it. A `cd` or assignment in
-  a POSIX subshell lasts only there, in `( … )`, in a background list (`… &`),
-  and in a pipeline's member other than the last, be it a command, a subshell, a
-  `{ … }` group or a loop. One in a pipeline's last member leaves the directory
-  or variable only known when the command runs, because bash runs that member in a
-  subshell and zsh in the shell itself. A `{ … }` group, loop or `if` run in the
-  shell itself keeps its `cd`.
-- It follows wrappers to the command they run (`sudo` and `env` with their
-  `NAME=value` assignments, `nice`, `timeout`, `setsid`, `flock`, `taskset`,
-  `unshare`, `strace`, `ltrace`, `chronic`, `watch -x`), judging it from the
-  directory `env -C`, `sudo -D` or `unshare -w` gives it. It follows `xargs` and
-  pipelines (`find … | xargs rm`, `Get-ChildItem … | Remove-Item`, also with
-  the listing in a subshell or `{ … }` group), and checks `sh -c`, `bash -c`,
-  `eval`, `watch`, `su -c`, `script -c`, `flock … -c`, `cmd /c`, and
-  `powershell -Command` and `-EncodedCommand` text as commands.
+The home directory, drive roots, and mounted volumes are general folders. You can
+register others with `general_folders`. If the working directory is a general
+folder, the guard allows changes inside ordinary subdirectories but restricts
+destructive changes to hidden entries and deletion or moves near the top. The
+first level is restricted in registered folders and the first two levels in a
+home directory or drive. `allow_outside_workspace` lifts these extra
+restrictions but leaves protected paths intact.
+
+The guard parses commands according to the configured `shell`.
+`ShellDialect::from_shell` selects POSIX, `cmd.exe`, or PowerShell syntax. The
+guard checks the paths a command affects rather than matching command names
+alone:
+
+- It checks `rm`, `rmdir`, `shred`, `find -delete`, and `-exec rm`, `git
+  clean -f`, `rsync --delete`, `mv` sources, `truncate`, `dd of=`, `tee`,
+  recursive `chmod`/`chown`, and `>` redirections. It also checks disk tools
+  like `mkfs`, `wipefs`, `fdisk`, and `diskutil erase…`.
+- Windows commands include `rd`, `del`, `move`, `format`, `diskpart`, `robocopy
+  /MIR`, `icacls /t`, `Remove-Item` and its aliases, `Move-Item`, `Set-Content`,
+  `Format-Volume`, `Clear-Disk`, and `[IO.Directory]::Delete`.
+- POSIX redirects to standard pseudo-files like `/dev/null`, `/dev/stderr`, and
+  `/dev/fd/N` don't write to disk. The guard also allows redirects to
+  `/dev/tcp/HOST/PORT` and `/dev/udp/HOST/PORT` because Bash opens a network
+  connection instead of writing to disk (`exec 3<>/dev/tcp/…`, `echo hi > /dev/tcp/…`,
+  `&>`). Paths must match those forms exactly after resolving `..`. The guard
+  refuses `/dev/tcp/../sda` because it resolves to `/dev/sda`. It also
+  refuses `/dev/tcp/HOST` without a port or a host or port known only at
+  runtime. The usual path rules apply in `cmd.exe` and PowerShell.
+- The guard resolves `~`, `..`, wildcards, `cd`, `Set-Location`, and variables
+  from the job environment or earlier assignments. An unset variable expands to
+  nothing. For example, `cd $DIR` goes home if `DIR` is unset. With `OUT` unset,
+  `rm -rf "$OUT"/*` would delete `/*`, so the guard refuses it. `${OUT:?}` stops
+  the shell instead and is allowed.
+- POSIX subshells confine `cd` and assignments to the subshell. This applies to
+  `( … )`, background lists (`… &`), and nonfinal pipeline stages, including
+  commands, subshells, `{ … }` groups, and loops. Bash runs the last stage in a
+  subshell and zsh runs it in the shell itself. The guard therefore treats
+  directory or variable changes in the last stage as unknown until runtime. A `{
+  … }` group, loop, or `if` in the shell itself retains `cd` changes.
+- The guard follows wrappers to the command they run. It handles `sudo` and
+  `env` with `NAME=value` assignments, `nice`, `timeout`, `setsid`, `flock`,
+  `taskset`, `unshare`, `strace`, `ltrace`, `chronic`, and `watch -x`. It uses
+  the directory specified by `env -C`, `sudo -D`, or `unshare -w` for path
+  checks.
+- It follows `xargs` and pipelines like `find … | xargs rm` and
+  `Get-ChildItem … | Remove-Item`, including listings in subshells or `{ … }` groups. It parses
+  command text in `sh -c`, `bash -c`, `eval`, `watch`, `su -c`, `script -c`,
+  `flock … -c`, `cmd /c`, and PowerShell `-Command` and `-EncodedCommand`.
 - In PowerShell, a path on a drive that holds no files (`Env:`, `Variable:`,
   `Function:`, `Alias:`) isn't checked, so `Remove-Item Env:\GH_TOKEN` runs. The
   registry and the certificate store (`HKCU:`, `HKLM:`, `Registry::…`, `Cert:`) and
@@ -510,70 +568,84 @@ config.command_guard.rules = vec![
 ];
 ```
 
-- A pattern is words separated by spaces. The first is the
-  program, compared with the base name of the command's program, ignoring case
-  and `.exe` (`/usr/bin/git` and `GIT.EXE` are `git`). Each other word matches
-  one argument, in order. `*` alone matches any number of arguments, none
-  included. `*` inside a word matches any text in that argument (`--output*`
-  matches `--output=log.txt`). Any other word matches itself exactly, after the
-  shell's quoting is removed. A pattern matches the whole command, so `git log`
-  matches only `git log` with no arguments, and `git * --output*` only a command
-  whose last argument starts with `--output`. Variables the guard can resolve
-  are resolved, and an unquoted one splits into words as the shell splits it.
-  An argument only known when the command runs (`$(…)` output) matches only `*`.
-- Before matching, git's global options `-C <dir>`, `--no-pager`, `-P`
-  and `--no-optional-locks` are skipped, so `git log *` matches
-  `git -C repo --no-pager log`. Its other global options (`-c`, `--git-dir`,
-  `--work-tree`, …) stay, so `git log *` doesn't match `git -c core.pager=… log`.
-- A command that a `Deny` rule matches is refused. Otherwise, if
-  its program has `Allow` rules, it runs only if one of them matches. If not,
-  the rules allow it. The path checks apply either way.
-- A rule with `within` applies only to a command run in that
-  directory or below it, following `cd` and git's `-C` in the same command line
-  (the guard checks one line at a time, from the job's working directory, and a
-  Claude Code agent's `Bash` calls each start there too, since arko starts the
-  CLI with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`). A `cd` in a subshell
-  lasts only there, so after `(cd scratch && cargo test); git commit -m x` the
-  commit runs in the working directory. A relative `within` is relative to the
-  job's working directory. A command whose directory isn't known
-  is never within one, as after `cd` to a value only known when it runs, with
-  `env -C` or `unshare -w`, or for git with `--git-dir`, `--work-tree`, or one
-  of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`,
-  `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` set in the
-  environment or the command line (also through `env`, `sudo` or `strace -E`),
-  whatever `-C` follows (git then works on that repository, work tree, index or
-  object store). An `Allow` rule
-  with `within` still puts its program on an allow-list everywhere, so with the
-  rules above, git runs fully in `scratch` and only reads elsewhere.
-- The rules apply to every command the guard finds in the line. That means each
-  pipeline and list item, the command behind wrappers such as `sudo`, `env`, `nice`,
-  `timeout`, `nohup` and the others above, commands in `sh -c`, `bash -c`, `eval`,
-  `watch`, `su -c`, `script -c`, `cmd /c` and `powershell -Command`, commands in
-  `$(…)` and backticks (in PowerShell, `$(…)`, `@(…)` and `(…)`), and the commands
-  `xargs` and `find -exec` run. Words that only mention a program are not commands, so under
-  a git allow-list `ls /usr/share/doc/git`, `grep -rn git .`, `echo git push`
-  and a heredoc that contains `git push` run. In PowerShell, a statement that
-  starts with a quoted or computed word runs a command only after `&`. Without
-  it (`$files | Measure-Object`) it is an expression.
-- While there are rules, a command whose
-  program is only known when it runs (`$(which git) push`, `& $tool push`), or
-  shell text that is (`bash -c "$(cat script.sh)"`, `eval "$(…)"`), is refused,
-  since the rules can't check it. Without rules these run as before.
-- Deny rules guard against accidents. They match the words the guard reads,
-  so an argument only known when the command runs doesn't match a deny rule's
-  literal words, so `cargo publish *` doesn't refuse `cargo $(printf publish)`, or
-  `sh -c 'cargo "$1"' _ publish`. An allow-list is the stronger form, because such an
-  argument matches only `*`, so with `cargo build *` and `cargo test *` allowed,
-  both are refused.
-- A refusal names the command and the rule, or for an allow-list
-  the patterns allowed for that program, followed by the rule's `reason`
-  (without one, a note to do the work another way). Its `target` is the
-  command, and `protected` is false. `dangerously_allow_all_commands` turns the
-  rules off too.
+A rule pattern consists of space-separated words. The first matches the
+program's base name without regard to case or the `.exe` suffix. For example,
+`/usr/bin/git` and `GIT.EXE` both match `git`.
 
-Like the rest of the guard, rules guard against accidents. A script, Makefile or
-program a command runs can still run anything. A Claude Code agent's `Bash` and
-`PowerShell` get the same rules from `ClaudeCodeSettings::command_rules`.
+- Each remaining word matches one argument in order. A standalone `*` matches
+  zero or more arguments. Inside a word, `*` matches any text in that argument
+  (`--output*` matches `--output=log.txt`). Other words match literally after
+  shell quoting is removed.
+- The pattern must match the whole command. `git log` allows no further
+  arguments. `git * --output*` requires the last argument to start with
+  `--output`.
+- The guard expands variables it can resolve and splits unquoted values into
+  words according to shell rules. Arguments known only at runtime (like `$(…)`
+  output) match only `*`.
+- For git, the guard skips global options `-C <dir>`, `--no-pager`, `-P`, and
+  `--no-optional-locks` before matching. Other options like `-c`, `--git-dir`,
+  and `--work-tree` remain. For example, `git log *` matches `git -C repo
+  --no-pager log` but not `git -c core.pager=… log`.
+
+A matching `Deny` rule always refuses the command. Otherwise, a program with
+`Allow` rules must match at least one. Programs without `Allow` rules pass
+unless denied. Path checks still apply.
+
+A rule with `within` applies only in the specified directory or its descendants.
+Relative paths start at the job's working directory. An `Allow` rule with
+`within` still puts the program on an allowlist everywhere. In the example, git
+has full access in `scratch` and read-only access elsewhere.
+
+The guard checks one line at a time from the job's working directory. It follows
+`cd` and git's `-C` on that line. Arko sets
+`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` when starting Claude Code, so each
+`Bash` call also starts there. A subshell's `cd` ends with the subshell. In `(cd
+scratch && cargo test); git commit -m x`, the commit runs in the working
+directory.
+
+An unknown directory never matches `within`. This applies after a `cd` to a path
+known only at runtime and with `env -C` or `unshare -w`. For git, the following
+overrides also prevent a match regardless of later `-C` options because they can
+redirect the repository, working tree, index, or object store:
+
+- `--git-dir` or `--work-tree`.
+- `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`,
+  `GIT_OBJECT_DIRECTORY`, or `GIT_ALTERNATE_OBJECT_DIRECTORIES` in the
+  environment or command line, including through `env`, `sudo`, or `strace -E`.
+
+Rules apply to every command the guard finds:
+
+- Each pipeline stage and list item, including commands behind `sudo`, `env`,
+  `nice`, `timeout`, `nohup`, and the other wrappers above.
+- Commands in `sh -c`, `bash -c`, `eval`, `watch`, `su -c`, `script -c`, `cmd
+  /c`, and `powershell -Command`.
+- Commands in `$(…)` and backticks (in PowerShell, `$(…)`, `@(…)`, and `(…)`),
+  and commands run by `xargs` and `find -exec`.
+
+Mentioning a program isn't the same as running it. A git allowlist doesn't
+affect `ls /usr/share/doc/git`, `grep -rn git .`, `echo git push`, or a heredoc
+containing `git push`. In PowerShell, a statement starting with a quoted or
+computed word runs a command only after `&`. Otherwise it's an expression
+(`$files | Measure-Object`).
+
+When rules are configured, the guard refuses commands if the program (`$(which
+git) push`, `& $tool push`) or shell text (`bash -c "$(cat script.sh)"`, `eval
+"$(…)"`) is known only at runtime. Without rules, those commands can run.
+
+A `Deny` rule matches only the words the guard can read. An argument known only
+at runtime doesn't match a literal. For example, `cargo publish *` doesn't
+refuse `cargo $(printf publish)` or `sh -c 'cargo "$1"' _ publish`. An allowlist
+is stricter because these arguments match only `*`. Allowing only
+`cargo build *` and `cargo test *` refuses both commands.
+
+A refusal identifies the command and the matching rule or lists the allowed
+patterns for that program. It includes the rule's `reason` if set or suggests
+doing the work another way. The `target` is the command and `protected` is
+false. `dangerously_allow_all_commands` disables these rules too.
+
+Rules protect against accidents. They don't restrict what a script, Makefile, or
+program can run internally. `ClaudeCodeSettings::command_rules` applies the same
+rules to Claude Code's `Bash` and `PowerShell`.
 
 ## Input requests
 
@@ -633,23 +705,24 @@ Each job's `output.log` (at `log_path`) keeps the combined output in arrival ord
 up to `max_log_bytes`. `log_truncated` reports that the limit was reached. In PTY
 mode stdout and stderr share one terminal, and Windows ConPTY emits a rendered
 terminal stream. Use pipe mode when the original stdout and stderr bytes matter.
-On Windows, the text a PTY job's status and notices show the agent has its
-escape sequences removed, since ConPTY adds cursor moves, window titles, and
-colour resets whatever the program prints. Cursor-forward moves become the
-spaces they stand for. The byte offsets (`start`, `end`, `available_end`,
-`after_output`), `raw_hex`, and `output.log` keep the raw output.
-The prompt matcher handles line prompts and ANSI decoration, not full-screen
-terminal interfaces.
+On Windows, ConPTY adds cursor moves, window titles, and colour resets
+regardless of the program's output. PTY status and notices strip escape
+sequences from the displayed text and replace forward cursor moves with spaces.
+The byte offsets (`start`, `end`, `available_end`, `after_output`), `raw_hex`,
+and `output.log` still refer to the raw output. The prompt matcher handles line
+prompts and ANSI decoration but not full-screen terminal interfaces.
 
-Because a response holds a bounded window and the full output stays in `output.log`,
-the terminal is the way to read large files and outputs, with `wc -l` for the size,
-`grep -n` to find what is needed, `head` or `sed -n 'a,bp'` for a range, or a short
-script that prints only what matters. Printing a whole large file costs one window,
-never the context. An agent offered both `read_file` and these tools sees a sentence in
-`read_file`'s description pointing it here for large or generated files, and when a
-result of another tool is too large for the model's context, arko_agents' overflow
-guard names these commands in the notice of the shortened result (see
-[Large tool results](context-efficiency.md#large-tool-results)).
+Use the terminal to read large files and outputs. Even if a command prints the
+whole file, only one output window enters the conversation. The log retains the
+output up to its size limit. Use `wc -l` to count lines, `grep -n` to locate
+matches, `head` or `sed -n 'a,bp'` to select a range, or a short script to
+extract relevant data.
+
+When an agent has both `read_file` and terminal tools, the `read_file`
+description recommends the terminal for large or generated files. If another
+tool returns more than the model can accept, the arko_agents overflow guard
+names these commands in its truncation notice (see [Large tool
+results](context-efficiency.md#large-tool-results)).
 
 ## Program input requests
 
@@ -665,8 +738,8 @@ and treat end-of-file as "no new bytes yet". The host polls the request stream
 every 20 ms, without a model call or a network listener. Keep the manager's
 directory on a local filesystem.
 
-This example uses the [`Replies` reader](../arko_agents/tests/fixtures/control_client.py)
-from the test fixtures, which retains partial lines while waiting:
+The [`Replies` reader](../arko_agents/tests/fixtures/control_client.py) from the
+test fixtures keeps partial lines while waiting for a reply:
 
 ```python
 import json, os, uuid
@@ -713,15 +786,16 @@ resumed runtime can replay the latest notices. Use the job ID and revision to
 recognize updates. A notice doesn't start a model run by itself, and the host decides
 whether an idle or completed agent continues.
 
-`manager.shutdown().await` cancels owned processes, waits for their cleanup (up to
-3 seconds, and 4 for a moved call), and prevents new starts. It then releases the
-directory, so opening it again works at once. A job that is still ending then saves no
-record once a newer manager has opened the directory. The next open lists the
-background jobs it stopped with `interrupted_at_open()`. Dropping the manager requests
-cancellation. The directory stays locked until the workers finish. A wait timeout is independent of a job's
-execution deadline. PTY input handles control characters according to the
-program's terminal settings. Terminal resizing and closing stdin in pipe mode are
-not supported.
+`manager.shutdown().await` prevents new starts, cancels owned processes, and
+waits up to 3 seconds for cleanup (4 seconds for a moved call). It then releases
+the directory for immediate reuse. Jobs still shutting down can't save records
+once a new manager opens the directory. After reopening, `interrupted_at_open()`
+lists background jobs stopped by shutdown. Dropping the manager requests
+cancellation but keeps the directory locked until the workers finish.
+
+Wait timeouts are independent of job execution deadlines. PTY input handles
+control characters according to the program's terminal settings. Terminal
+resizing and closing stdin in pipe mode aren't supported.
 
 After a host restart, saved running jobs are marked `interrupted` and pending
 input is cleared. Saved process IDs are never used to reattach to, kill, or rerun
@@ -755,22 +829,22 @@ with portable programs or explicit platform branches.
 
 ## Prompting agents
 
-Agent instructions for terminal work should ask the agent to read the actual
-question before answering, stay within its task's authorization, cite the current
-revision, fetch missing output before deciding, and treat inferred prompts as
-possible rather than certain input requests. Where an agent may meet large files
-(data, logs, generated code), ask it to inspect them with the terminal in parts
-(`wc -l`, `grep -n`, `sed -n '100,200p'`) rather than reading them whole.
+Ask agents to read the actual question and retrieve any missing output before
+deciding how to answer. An inferred prompt only suggests that input may be
+needed. Agents should stay within their task's authorization and cite the
+current revision when answering. For large files like data, logs, or generated
+code, ask agents to inspect them in parts through the terminal (`wc -l`, `grep
+-n`, `sed -n '100,200p'`).
 
 ## Testing
 
-The integration tests run real shell and Python processes. They cover both
-transports, several prompt styles, request and reply IDs, repeated and withdrawn
-questions, stale and duplicate input, bounded and non-UTF-8 output, ownership,
-backpressure, cancellation and deadlines, process-group cleanup, restart records,
-and automatic runtime binding, and monitors' alerts, checks, warnings and ends.
-CI runs them on Linux, macOS, and Windows. The monitors' timing tests run on
-tokio's paused clock.
+The integration tests run real shell and Python processes on both transports.
+They cover prompt styles, request and reply IDs, repeated and withdrawn
+questions, stale and duplicate input, and bounded and non-UTF-8 output.
+Lifecycle tests cover ownership, backpressure, cancellation, deadlines,
+process-group cleanup, restart records, and automatic runtime binding. Monitor
+tests cover alerts, checks, warnings, and termination. CI runs the tests on
+Linux, macOS, and Windows.
 
 ```sh
 cargo test -p arko_agents --lib terminal:: --locked

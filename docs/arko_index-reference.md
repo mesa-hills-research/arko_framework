@@ -1,16 +1,18 @@
 # arko_index reference
 
-arko_index partitions source trees into syntax-aware chunks with tree-sitter, builds
-offline BM25 indexes over them, optionally embeds the chunks for dense and hybrid
-search, and keeps chunk snapshots current with durable watchers. The library makes no
-network calls and depends on no other arko crate. Embeddings come from a caller's
-`dense::Embedder` (its examples adapt arko_ai's Voyage client, a dev-dependency), or
-from a model run on the CPU with the `local-embed` feature (on a GPU with
-`local-embed-cuda` or `local-embed-gpu`). The
-[crate README](../arko_index/README.md) is the overview. This page describes the
-behaviour (which files are indexed, how boundaries and IDs are chosen, context headers,
-dense and hybrid search, the watchers' durability) and lists the API, the CLI, the
-environment variables, the defaults and the on-disk state.
+arko_index uses tree-sitter to split source trees along syntax boundaries. It builds
+offline BM25 indexes and keeps chunk snapshots current with durable watchers. You can
+also embed chunks for dense and hybrid search.
+
+The library makes no network calls and depends on no other Arko crate. Supply your own
+`dense::Embedder` or run a local model on the CPU (`local-embed`) or GPU
+(`local-embed-cuda` or `local-embed-gpu`). The examples use arko_ai's Voyage client as
+a dev-dependency.
+
+See the [crate README](../arko_index/README.md) for an overview. This reference covers
+file selection, chunk boundaries and IDs, context headers, dense and hybrid search, and
+watcher durability. It also lists the API, CLI, environment variables, defaults, and
+on-disk state.
 
 ## Modules
 
@@ -22,7 +24,7 @@ environment variables, the defaults and the on-disk state.
 | `arko_index::dense` | Embeddings, with `Embedder`, `ModelDescriptor`, `EmbedLimits`, `Embedding`, `InputKind`, `HashEmbedder`, `embed_query`, `render`, `render_with`, `EmbedText`, `RENDER_VERSION`, `DenseConfig`, `DenseBuild`, `EmbedProgress`, `EmbedStats`, `EmbedState`, `DenseIndexInfo`. | `arko_index/src/dense/` |
 | `arko_index::dense::local` | Behind the feature `local-embed`, with `LocalEmbedder`, `LocalModel`, `Precision`, `Device`, `Placement`, `BatchStats`, `ModelFile`, `Architecture`, `Pooling`, `MODELS`, `DEFAULT_MODEL`, `CODE_RANK_EMBED`, `JINA_CODE_V2`, `DEFAULT_BATCH_TOKENS`, `DEFAULT_GPU_BATCH_TOKENS`, `find`. GPUs with `local-embed-cuda` and `local-embed-gpu`. | `arko_index/src/dense/local/` |
 | `arko_index::vector` | Vector storage, with `VectorStore`, `CaprockStore`, `StoreConfig`, `Quantization`, `VectorIndex`, `Filter`, `VectorId`, `VectorMeta`, `VectorRecord`, `VectorHit`. | `arko_index/src/vector.rs` |
-| `arko_index::hybrid` | Lexical, dense and hybrid search, with `search`, `SearchRequest`, `Mode`, `Fusion`, `fuse`, `Fused`, `SearchHit`, `SearchResults`. | `arko_index/src/hybrid.rs` |
+| `arko_index::hybrid` | Lexical, dense, and hybrid search, with `search`, `SearchRequest`, `Mode`, `Fusion`, `fuse`, `Fused`, `SearchHit`, `SearchResults`. | `arko_index/src/hybrid.rs` |
 | `arko_index::watch2` | `Watcher2`, the inotify watcher, on Linux only. | `arko_index/src/watch2.rs` |
 | crate root | `FileRules`, `Report`, `SkipReason`, `Skipped`, `threads()`, and on Unix `bench_scan`, `bench_scan_with`. | `arko_index/src/lib.rs`, `arko_index/src/files.rs`, `arko_index/src/par.rs`, `arko_index/src/scan.rs` |
 
@@ -32,9 +34,9 @@ Errors are `bench_v1::Error`, a boxed `std::error::Error + Send + Sync`.
 
 | Item | What it does |
 |---|---|
-| `Options { max_bytes, front_matter_description }` | `max_bytes` is the source-byte bound of a chunk, 4,096 by default, and values below 4 are rejected. A rendered chunk (path, newline, source) is also capped at 24,000 bytes. With `front_matter_description` (default `false`), Markdown scopes start with the front matter's title and description instead of the title alone. |
-| `chunk_str(path, text, options)` | Chunks one text under the given path (kept verbatim, and the extension or file name selects the grammar). |
-| `chunk_str_with_metadata(path, text, options)` | The same, as `FileChunks { metadata, chunks }`, a Markdown file's metadata region (`FileMetadata`) with its chunks. |
+| `Options { max_bytes, front_matter_description }` | `max_bytes` limits source bytes per chunk (default 4,096, minimum 4). The rendered chunk (path, newline, source) is also limited to 24,000 bytes. Enable `front_matter_description` (default `false`) to start Markdown scopes with the title and description instead of the title alone. |
+| `chunk_str(path, text, options)` | Chunks the text and keeps the supplied path verbatim. The extension or file name selects the grammar. |
+| `chunk_str_with_metadata(path, text, options)` | Returns `FileChunks { metadata, chunks }`. For Markdown this includes the metadata region (`FileMetadata`) along with the chunks. |
 | `chunk_file(path, options)`, `chunk_file_with_metadata(path, options)` | Reads and chunks one file under its file name. A binary or non-UTF-8 file gives no chunks. |
 | `chunk_dir(root, options)`, `chunk_dir_with(root, options, rules)` | Every file the rules select, in path order. `_with` also returns the `Report`. |
 | `chunk_dir_each[_with](root, options, [rules,] threads, sink)` | Streams each file's chunks to `sink` in path order, chunking on `threads` workers. A panic in `sink` returns the error `panicked: MESSAGE`. |
@@ -46,21 +48,22 @@ use std::path::Path;
 let chunks = chunk_str(Path::new("sample.rs"), "fn hello() {}\n", &Options::default())?;
 ```
 
-arko_index recognises 53 languages, from extensions and well-known file names (`Makefile`,
-`CMakeLists.txt`, `PKGBUILD`, ...), listed with each language's rules in
-[arko_index languages](arko_index-languages.md). Anything else is `text`, split by the
-bounded fallback.
+arko_index recognises 53 languages by extension and well-known file names like
+`Makefile`, `CMakeLists.txt`, and `PKGBUILD`. See
+[arko_index languages](arko_index-languages.md) for the rules. All other files use
+`text` and the bounded fallback.
 
 ### Paths and coverage
 
 For directory input, paths are slash-separated and relative.
 `chunk_file` uses the file name, and `chunk_str` keeps the supplied UTF-8 path verbatim.
-Literal Unix backslashes are filename characters, not separators. A directory walk skips
-and reports undecodable names instead of letting them collide with another path, and
-`chunk_file` and `chunk_str` return an error for one. Empty files produce no chunks.
-Every included nonempty text byte, including whitespace, is in exactly one chunk, or in a
-Markdown file's metadata region (its front matter), which `chunk_str_with_metadata` and
-`chunk_file_with_metadata` return with the chunks.
+On Unix, literal backslashes are filename characters rather than separators. To avoid
+path collisions, a directory walk skips and reports names it can't decode. `chunk_file`
+and `chunk_str` return an error for those names.
+
+Empty files produce no chunks. Each byte of included text, even whitespace, belongs to
+exactly one chunk or to a Markdown metadata region. `chunk_str_with_metadata` and
+`chunk_file_with_metadata` return this region with the chunks.
 
 A result is metadata, not a copy of the source. Read the half-open UTF-8 byte range
 `start_byte..end_byte` of `ROOT/path` to see the exact text. Lines are inclusive and
@@ -68,28 +71,39 @@ A result is metadata, not a copy of the source. Read the half-open UTF-8 byte ra
 
 ### `Chunk` fields
 
-A `Chunk` has these fields (one JSON object per line in CLI output, in this order), `id`
-(SHA-256 based, from path plus trimmed content and an occurrence ordinal), `path`
-(relative, slash-separated), `start_byte`, `end_byte` (half-open UTF-8 byte range),
-`start_line`, `end_line` (1-based, inclusive), `language`, `symbol_path` (enclosing
-symbols), `kind` (the syntax kind, `function_family` for a merged pair, or a fallback
-kind), `token_estimate` (a conservative byte upper bound of the path, a newline and
-the source), `scope` (the context, enclosing definitions such as
-`impl Display for Point › fn fmt`, or a Markdown heading chain, written only when not
-empty). `Chunk::header()` gives `path:start_line-end_line · scope`.
+The CLI writes one JSON object per chunk with the following fields in order:
+
+| Field | Meaning |
+|---|---|
+| `id` | SHA-256 ID based on the path, trimmed content, and occurrence number. |
+| `path` | Relative path with slash separators. |
+| `start_byte`, `end_byte` | Half-open UTF-8 byte range. |
+| `start_line`, `end_line` | Inclusive line range starting at 1. |
+| `language` | Detected language. |
+| `symbol_path` | Enclosing symbols. |
+| `kind` | Syntax kind, `function_family` for a merged pair, or a fallback kind. |
+| `token_estimate` | Conservative upper bound based on the byte count of the path, newline, and source. |
+| `scope` | Enclosing definitions (`impl Display for Point › fn fmt`) or Markdown heading chain. Omitted when empty. |
+
+`Chunk::header()` returns `path:start_line-end_line · scope`.
 
 ### `FileMetadata` fields
 
-A `FileMetadata` (a JSON line before the file's chunks in CLI output, format 3) has
-`file` (the path), `metadata_range` (a `SourceSpan` from byte 0 with `start_byte`,
-`end_byte`, `start_line`, `end_line`), `front_matter` (the raw block, delimiters
-included, absent when empty), `title` and `description` (absent when the front matter
-has none). Only Markdown files with front matter or MDX import/export lines at the top
-have one. Every byte of a file is in exactly one chunk or in this region.
+Only Markdown files with front matter or leading MDX import/export lines have a
+`FileMetadata` record. Each byte belongs to exactly one chunk or to this region. In
+format 3 the CLI writes one JSON line before the file's chunks:
 
-A `Delta` has `sequence` (monotone), `added` (chunks), `removed` (IDs) and `changed`
-(chunks whose ID stayed but whose bytes or any other field changed, such as the range,
-lines, scope or symbol path). Applying a delta as sets to the previous snapshot gives the next snapshot.
+| Field | Meaning |
+|---|---|
+| `file` | File path. |
+| `metadata_range` | `SourceSpan` from byte 0 with `start_byte`, `end_byte`, `start_line`, and `end_line`. |
+| `front_matter` | Raw block including delimiters. Omitted when empty. |
+| `title`, `description` | Omitted if absent from the front matter. |
+
+A `Delta` contains a monotonic `sequence`, `added` chunks, `removed` IDs, and `changed`
+chunks. A chunk counts as changed if its ID stays the same but its bytes or any other
+field changes, including the range, line numbers, scope, or symbol path. Applying a
+delta as set operations to the previous snapshot produces the next snapshot.
 
 ### Boundaries and identities
 
@@ -100,8 +114,8 @@ lines, scope or symbol path). Applying a delta as sets to the previous snapshot 
   newline, even for arbitrarily large `max_bytes`. Pathological paths with no room
   for a scalar are rejected, not silently truncated. `token_estimate` is a
   conservative byte upper bound including the path, not an exact tokenizer count.
-* Function, method and type boundaries are preferred. Comments and attributes attach
-  forward. Namespace, class and impl bodies and nested object-call wrappers expose
+* Function, method, and type boundaries are preferred. Comments and attributes attach
+  forward. Namespace, class, and impl bodies and nested object-call wrappers expose
   member boundaries. Oversized nodes split recursively, and adjacent non-definition
   siblings are packed within the same syntax scope.
 * Exactly two adjacent short callable definitions may form a `function_family` if
@@ -114,23 +128,24 @@ lines, scope or symbol path). Applying a delta as sets to the previous snapshot 
   coherent groups up to 768 bytes. Content-derived cut points resynchronize after an
   insertion, unlike fixed-count windows. Ordinary short files and substantial
   unrelated functions stay independent.
-* The C++ grammar parses `.h` files, whose `language` field stays `c`. If C/C++
-  parsing has errors, generic annotation macros are replaced with spaces in a
-  temporary parse buffer, and that tree is kept only if ERROR coverage decreases.
-  Returned ranges always refer to the unmodified source.
-* A deterministic work budget stops a parse after 100 × min(1,000 + one per 32 bytes of
-  the file, 50,000) parser operations, at most 5 million, and the file is then split by
-  the bounded fallback. The budget counts operations, not time, so the result is the same
-  on every machine. Some inputs still take long, and deeply nested unclosed XML or Svelte
-  tags can take minutes on one file. A file whose grammar panics, or whose scanner the
-  runtime stops because it keeps advancing at the end of the input, is split by the
-  bounded fallback too, and a walk lists it in the report's `warnings` (see [File
-  selection](#file-selection)). A file with any physical line over 65,536 bytes is split
-  entirely by the bounded fallback. Single-child AST wrapper descent is iterative and
-  depth-bounded. Missing parses, unsupported formats, deep recovery trees and oversized
-  atomic literals also use the fallback, which prefers complete lines or whitespace, then
-  a UTF-8 boundary. An atom or string larger than the bound is split inside, because exact
-  coverage and the size bound take precedence over keeping such a token whole.
+* The C++ grammar parses `.h` files but their `language` remains `c`. If parsing C or
+  C++ fails, the parser retries with generic annotation macros replaced by spaces in a
+  temporary buffer. It keeps the new tree only if ERROR coverage decreases. Returned
+  ranges always refer to the original source.
+* The parser stops after `100 × min(1,000 + one per 32 bytes of input, 50,000)`
+  operations (at most 5 million). Counting operations instead of time gives the same
+  result on every machine. Some files still take minutes to parse, especially deeply
+  nested, unclosed XML or Svelte tags.
+* The bounded fallback splits the whole file if parsing exhausts the budget or any
+  physical line exceeds 65,536 bytes. It also handles grammar panics and scanners
+  stopped by the runtime for repeatedly advancing at end of input. A directory walk
+  records the latter two failures in `warnings` (see
+  [File selection](#file-selection)).
+* The parser descends through single-child AST wrappers iteratively with a depth limit.
+  Missing parses, unsupported formats, deep recovery trees, and oversized atomic
+  literals also use the fallback. It prefers complete lines or whitespace, then a UTF-8
+  boundary. Exact coverage and the size limit take priority, so an oversized atom or
+  string splits internally.
 * IDs hash the path plus the trimmed chunk content, with a per-content occurrence
   ordinal. Absolute offsets are excluded, so unrelated edits do not change the IDs of
   unchanged units. Identical duplicates get distinct IDs. Renames change IDs. Edits
@@ -139,15 +154,19 @@ lines, scope or symbol path). Applying a delta as sets to the previous snapshot 
 
 ### Context headers
 
-A chunk's `scope` is shown with a search result as its header,
-`path:start_line-end_line · scope`. For code it is the chain of definitions that enclose
-the chunk, from the syntax tree, the chunk's own definition included. A chunk merged from
-several definitions (a function family, a run of tiny definitions) shows the enclosing
-scope and the members joined with ` | `, and text packed between definitions shows the
-enclosing scope. In Markdown (`.md`, `.markdown`, `.mdx`) it is the document's title,
-then the heading chain in effect where the chunk starts. Other text has no scope. The
-labels of each language, the original nine included, and the Markdown rules are in
-[arko_index languages](arko_index-languages.md).
+A search result displays `scope` in its header (`path:start_line-end_line · scope`).
+The scope depends on the content:
+
+* In code, the syntax tree supplies the enclosing definitions including the chunk's own
+  definition. For merged chunks (function families or groups of tiny definitions), the
+  members follow the enclosing scope separated by ` | `. Text between definitions shows
+  the enclosing scope.
+* In Markdown (`.md`, `.markdown`, `.mdx`), the document title precedes the heading
+  chain in effect at the start of the chunk.
+* Other text has no scope.
+
+See [arko_index languages](arko_index-languages.md) for Markdown rules and labels for
+each language, including the original nine.
 
 Labels longer than 200 bytes end in `…`, and a scope over 1,000 bytes keeps its innermost
 elements after `… › `. `symbol_path` is unchanged, with names only (`Point::fmt`), without
@@ -155,16 +174,19 @@ modules or keywords. Headers are metadata and never change chunk boundaries or I
 
 #### Chunk format versions
 
-Chunk format versions (`bench_v1::CHUNK_FORMAT`, now 3). Format 1 had the ten fields
-up to `token_estimate`. The `scope` field arrived in format 2, written only when it is not
-empty, so a chunk without one serializes exactly as before, and a reader treats a missing
-`scope` as empty. Boundaries and IDs are the same in both. Format 3 adds a `FileMetadata`
-line before a Markdown file's chunks in the `chunk` output, recording its metadata region
-(front matter), with a `file` key where chunks have `id`. It leaves the chunk fields as in
-format 2. Watcher states and index documents written before format 2 load (their chunks
-have no scope). Because the field is new, a watcher state written before format 2
-reconciles on its first open with a one-time `changed` delta for every chunk that has a
-scope (same IDs, bytes and lines).
+`bench_v1::CHUNK_FORMAT` is now 3.
+
+* Format 1 had ten fields ending with `token_estimate`.
+* Format 2 added `scope` without changing boundaries or IDs. An empty scope is omitted,
+  so chunks without a scope serialize exactly as before. Readers treat a missing
+  `scope` as empty.
+* Format 3 keeps the format 2 chunk fields. In `chunk` output it adds a `FileMetadata`
+  line before the chunks of Markdown files with a metadata region (front matter or
+  leading MDX imports and exports). This line has `file` instead of `id`.
+
+Watcher states and index documents from before format 2 still load. Their chunks have
+no scope. On first open the watcher delivers a one-time `changed` delta for every chunk
+that gains a scope. IDs, bytes, and lines stay the same.
 
 ## File selection
 
@@ -174,21 +196,21 @@ The same rules apply to every command that walks a tree and to the library
 
 ### Defaults
 
-Every regular file under the root is indexed, including hidden files
-and files that `.gitignore` lists, except:
+The index includes all regular files under the root, even hidden and gitignored files,
+with these exceptions:
 
-* `.git` directories, and `.git` files (the one-line `gitdir:` pointer of a submodule
-  or linked worktree)
-* directories that hold a valid `CACHEDIR.TAG`, a file whose first 43 bytes are
-  `Signature: 8a477f597d28d172789f06886806bc55` ([Cache Directory Tagging
-  Specification](https://bford.info/cachedir/)). Cargo writes one into `target/`, and
-  other build tools and caches do the same. A directory named `target` without the
-  tag (Linux's `drivers/target`) is indexed like any other. The root itself is
-  indexed even when it is tagged, and an `--include` pattern that names a tagged
-  directory brings it back (below).
-* the tool's own state directories inside the root, which are the `STATE_DIR` given to
-  `index`/`index2`/`watch`/`watch2`, and any directory that holds the
-  `.arko-index-state` marker those commands create
+* `.git` directories and `.git` files (one-line `gitdir:` pointers for submodules or
+  linked worktrees).
+* Directories with a valid `CACHEDIR.TAG`. The first 43 bytes of the file must be
+  `Signature: 8a477f597d28d172789f06886806bc55` (see the
+  [Cache Directory Tagging Specification](https://bford.info/cachedir/)). Cargo writes
+  this tag in `target/`, as do other build tools and caches in their directories. An
+  untagged `target` directory like Linux's `drivers/target` is indexed normally. The
+  root is always indexed even if tagged. Use `--include` to include a tagged
+  subdirectory explicitly.
+* State directories inside the root. This includes the `STATE_DIR` passed to `index`,
+  `index2`, `watch`, or `watch2` and any directory with the `.arko-index-state` marker
+  created by these commands.
 
 No other name is excluded. Symbolic links are never followed. A link is reported, and
 a target inside the root is indexed under its own path. Ignore files are read only when
@@ -196,8 +218,7 @@ you opt in, and ignore files in directories **above** the root never apply.
 
 ### Files that cannot be indexed are skipped and reported
 
-Each one is listed in the
-report (below) with its reason, and the run continues:
+The [report](#the-report) lists each skipped entry and the reason. The run continues.
 
 | Reason | Meaning |
 |---|---|
@@ -206,28 +227,31 @@ report (below) with its reason, and the run continues:
 | `name-not-utf8` | the file or directory name is not UTF-8 (chunk paths are UTF-8), and a directory is skipped whole |
 | `unreadable` | reading the file or listing the directory failed (`detail` has the error) |
 | `symlink` | a symbolic link (not followed) |
-| `special` | a FIFO, socket or device |
+| `special` | a FIFO, socket, or device |
 | `git-dir`, `git-file`, `cachedir-tag`, `state-dir` | the default exclusions above (a directory's contents are not visited) |
 
 A missing or unreadable root is still an error.
 
-**Options.**
+#### File selection options
 
 | CLI (repeatable where it takes a pattern) | `FileRules` field in the library | Effect |
 |---|---|---|
-| `--respect-ignore` | `respect_ignore: true` | Honour `.gitignore` and `.ignore` files in the root and its subdirectories and `.git/info/exclude` of repositories in the tree, with Git's syntax and precedence (deeper files override shallower ones, `!` re-includes, `.ignore` overrides `.gitignore`, which overrides `.git/info/exclude`), also outside a Git checkout. |
+| `--respect-ignore` | `respect_ignore: true` | Honour `.gitignore`, `.ignore`, and repository `.git/info/exclude` files at or below the root. Git syntax applies even outside a checkout. Deeper files override shallower ones and `!` re-includes entries. `.ignore` overrides `.gitignore`, and `.gitignore` overrides `.git/info/exclude`. |
 | `--exclude PATTERN` | `exclude` | A file or directory matching a pattern is not indexed (a directory is not entered). |
 | `--include PATTERN` | `include` | When given, only files matching a pattern, directly or through one of their directories, are indexed. A pattern that matches a `CACHEDIR.TAG` directory itself brings it back. |
 | `--report FILE` | (returned) | Also write the full report as JSON to `FILE`. |
 
-Patterns use gitignore syntax relative to the root, such as `vendor/` (any directory named
-`vendor`), `/build/` (only at the root), `*.min.js`, `docs/**/*.svg`, and `!keep.md`
-to re-include within the same list. An `--exclude` always wins. An `--include`
-pattern that matches a tagged directory itself (`target/`, `/build/cache/`, or a
-catch-all such as `*`) brings that directory back, while one that only matches files
-inside it (`*.rs`) does not. `.git` and the state directories always stay excluded. An
-invalid pattern is an error before any work. `--opt=value` works too, and `--` ends
-the options. In Rust:
+Patterns use gitignore syntax relative to the root. For example, `vendor/` matches any
+directory named `vendor` and `/build/` matches only at the root. Other examples include
+`*.min.js`, `docs/**/*.svg`, and `!keep.md` to re-include within the same list. An
+invalid pattern fails before any work starts.
+
+`--exclude` always wins. To include a tagged directory, match the directory itself with
+`--include` (`target/`, `/build/cache/`, or even `*`). A pattern like `*.rs` that
+matches only files inside it won't work. `.git` and state directories stay excluded.
+
+The CLI also accepts `--opt=value`. Use `--` to end the options. In Rust, set the
+fields on `FileRules` directly:
 
 ```rust
 use arko_index::bench_v1::{chunk_dir_with, FileRules, Options};
@@ -238,58 +262,66 @@ let (chunks, report) = chunk_dir_with(std::path::Path::new("."), &Options::defau
 eprintln!("{}", report.summary());
 ```
 
-*Which ignore files apply with `--respect-ignore`.* `.gitignore` and `.ignore` files in
-the root and below, and `.git/info/exclude` of every repository whose `.git` directory
-is at or below the root (it applies to everything under that repository's directory,
-nested repositories included). They never include ignore files above the root (indexing
-a subdirectory of a repository doesn't apply the repository's top-level `.gitignore`:
-index the repository root, or repeat those patterns with `--exclude`), the global Git
-excludes file (`core.excludesFile`, `~/.config/git/ignore`), or the `info/exclude` of a
-repository whose `.git` is a file (a submodule or linked worktree), which lives in a git
-directory elsewhere.
+`--respect-ignore` reads `.gitignore` and `.ignore` files at or below the root. It also
+reads `.git/info/exclude` for every repository with a `.git` directory in the tree.
+Those exclusions apply to everything under that repository, including nested
+repositories.
 
-An entry is attributed to the first rule that removes it, in this order. Ignore files
-(when honoured), symlink, special file, `.git` (directory or file), state directory,
-`--exclude`, `--include` (files only), name not UTF-8, `CACHEDIR.TAG` (unless an
-`--include` pattern names the directory), then, when the file is read, `unreadable`,
-`binary`, `not-utf8`.
+The following files don't apply:
+
+* Ignore files above the root. If you index a subdirectory, the repository's top-level
+  `.gitignore` has no effect. Index the repository root or repeat those patterns with
+  `--exclude`.
+* Global Git excludes (`core.excludesFile`, `~/.config/git/ignore`).
+* `info/exclude` for a repository with a `.git` file rather than a directory.
+  Submodules and linked worktrees store that file in a separate Git directory.
+
+The first matching exclusion determines the reported reason. Checks run in this order:
+
+1. Ignore files if enabled, symlinks, special files, `.git` directories or files, then
+   state directories.
+2. `--exclude`, `--include` (files only), invalid UTF-8 names, then `CACHEDIR.TAG`
+   unless `--include` matches the directory.
+3. On reading the file, `unreadable`, `binary`, then `not-utf8`.
 
 ### The report
 
-Everything that is not indexed is listed in `skipped` with its reason,
-except what your own rules remove. Ignore-file removals are counted per source
-(`ignored_by_gitignore`, `ignored_by_ignore_file`, `ignored_by_git_info_exclude`, a
-directory counting once) and listed in `ignored` (sorted, at most 1,000 entries, while
-the counts are complete). `--exclude` and `--include` removals are counted
-(`excluded_by_pattern`, `not_included`).
+`skipped` lists every file omitted and why, except entries excluded by your rules.
+Ignore files have separate counters (`ignored_by_gitignore`, `ignored_by_ignore_file`,
+`ignored_by_git_info_exclude`). Each directory counts once. `ignored` lists up to 1,000
+entries in sorted order. The counts include all entries. `excluded_by_pattern` and
+`not_included` count exclusions by `--exclude` and `--include`.
 
-* `chunk` and `outline` print one summary line to stderr only when something other
-  than the built-in exclusions (`.git`, `CACHEDIR.TAG` directories, state directories)
-  was skipped, a warning occurred, or nothing was indexed. Then up to 20 entries per
-  reason for every reason except `binary`, `symlink`, `git-dir`, `git-file` and
-  `state-dir`, which are only counted, and each warning as `arko_index: warning: …`.
-  The summary line ends with `; N warnings` when there are any. `--report FILE` is
-  always written, complete:
+* `chunk` and `outline` print a summary to stderr only if nothing was indexed, a
+  warning occurred, or something beyond the built-in exclusions was skipped. Built-in
+  exclusions are `.git`, `CACHEDIR.TAG` directories, and state directories. The summary
+  ends in `; N warnings` if applicable. The CLI then prints up to 20 entries per reason
+  and each warning as `arko_index: warning: …`. It reports only counts for `binary`,
+  `symlink`, `git-dir`, `git-file`, and `state-dir`. `--report FILE` always writes the
+  full report:
 
   ```text
   arko_index: 90419 files indexed, 87 skipped (4 binary, 2 not-utf8, 81 symlink)
   arko_index: skipped (not-utf8): arch/m68k/hp300/hp300map.map
   arko_index: skipped (not-utf8): drivers/tty/vt/defkeymap.map
   ```
-* `index` and `index2` always print the summary line and those entries after their own
-  line, and write the full report to `STATE_DIR/report.json` after the index commits.
-* `watch` and `watch2` print it at start, print a new summary line whenever the counts
-  change, and keep `STATE_DIR/report.json` current (replaced atomically whenever the
-  report changes, by `watch2` right after the batch's delta is delivered, and not
-  fsynced, because every start rebuilds it).
-* `bench-scan` takes the rules but writes no report.
-* In the library, `chunk_dir_with` and `chunk_dir_each_with` return a `Report`,
-  `search::index_with` returns `(chunk count, Report)`, `index2::index_with` returns it in
-  `BuildStats::report`, and `Watcher::report()` / `Watcher2::report()` give the
-  current one. `Report::summary()` and `Report::notable(limit)` produce the CLI lines.
+* `index` and `index2` always print the summary and entries after their own status
+  line. They write the full report to `STATE_DIR/report.json` after committing the
+  index.
+* `watch` and `watch2` print the report at startup and a new summary when counts
+  change. They replace `STATE_DIR/report.json` atomically whenever the report changes.
+  `watch2` does this immediately after delivering the batch's delta. Watchers rebuild
+  the report at startup, so they skip `fsync` for it.
+* `bench-scan` accepts the rules but writes no report.
 
-`report.json` (paths are relative and slash-separated, directories end with `/`, and
-bytes that are not UTF-8 appear as `\xHH`):
+In the library, `chunk_dir_with` and `chunk_dir_each_with` return a `Report`.
+`search::index_with` returns `(chunk count, Report)` and `index2::index_with` includes
+it in `BuildStats::report`. Read the current report with `Watcher::report()` or
+`Watcher2::report()`. `Report::summary()` and `Report::notable(limit)` produce the CLI
+lines.
+
+In `report.json`, paths are relative with slash separators. Directory paths end in `/`
+and invalid UTF-8 bytes appear as `\xHH`:
 
 ```json
 {
@@ -308,11 +340,13 @@ bytes that are not UTF-8 appear as `\xHH`):
 }
 ```
 
-With `--respect-ignore`, `ignored` lists entries such as
-`{ "path": "target/", "reason": "gitignore" }` (reasons `gitignore`, `ignore-file`,
-`git-info-exclude`). `warnings` (present only when non-empty) lists problems that
-skipped nothing, such as an invalid line in an ignore file, or a file whose parser failed and
-which was chunked as plain text:
+With `--respect-ignore`, `ignored` contains entries like
+`{ "path": "target/", "reason": "gitignore" }`. Possible reasons are `gitignore`,
+`ignore-file`, and `git-info-exclude`.
+
+`warnings` lists problems that didn't cause a skip. It's omitted when empty. Examples
+include invalid lines in ignore files and parser failures that caused a file to be
+chunked as plain text:
 
 ```text
 PATH: the LANG parser panicked (MESSAGE), chunked as plain text
@@ -320,48 +354,51 @@ PATH: the LANG parser stopped (a scanner never returned), chunked as plain text
 ```
 
 Parser warnings come from `chunk_dir*` walks, `index2` builds (`report.json` and
-`BuildStats::report`) and both watchers' `report()`. A watcher keeps one in memory
-only, while the file is unchanged in that process. `chunk_str`, `chunk_file` and
+`BuildStats::report`), and both watchers' `report()`. A watcher keeps one in memory
+only, while the file is unchanged in that process. `chunk_str`, `chunk_file`, and
 `search::index` chunk such a file as text without a warning.
 
 ### The API
 
-`FileRules` (`#[non_exhaustive]`, set fields on `FileRules::default()`):
-`respect_ignore` (default `false`), `exclude` and `include` (gitignore-syntax patterns,
-default empty). `FileRules::validate` rejects an invalid pattern before any work.
+`FileRules` is `#[non_exhaustive]`, so set fields on `FileRules::default()`.
+`respect_ignore` defaults to `false`. Both lists of gitignore patterns (`exclude` and
+`include`) start empty. `FileRules::validate` rejects invalid patterns before any work
+begins.
 
-`Report` (`#[non_exhaustive]`) has `rules`, `files` (indexed count), `counts` (per
-`SkipReason`), `skipped` (`Skipped { path, reason, detail }`), `ignored` (at most 1,000
-entries), `excluded_by_pattern`, `not_included`, `ignored_by_gitignore`,
-`ignored_by_ignore_file`, `ignored_by_git_info_exclude`, `warnings`. `summary()`,
-`notable(limit)`, `worth_printing()` and `ignored_total()` produce what the CLI prints.
+`Report` is also `#[non_exhaustive]`. Its fields are `rules`, `files` (number indexed),
+`counts` (per `SkipReason`), `skipped` (`Skipped { path, reason, detail }`), `ignored`
+(up to 1,000 entries), and `warnings`. The remaining counters are `excluded_by_pattern`,
+`not_included`, `ignored_by_gitignore`, `ignored_by_ignore_file`, and
+`ignored_by_git_info_exclude`. The CLI uses `summary()`, `notable(limit)`,
+`worth_printing()`, and `ignored_total()` for its output.
 
 `SkipReason` is one of `binary`, `not-utf8`, `name-not-utf8`, `unreadable`, `symlink`,
 `special`, `git-dir`, `git-file`, `cachedir-tag`, `state-dir`, and with
 `respect_ignore` `gitignore`, `ignore-file`, `git-info-exclude`.
-`is_default_exclusion()` is true for `git-dir`, `git-file`, `cachedir-tag` and
+`is_default_exclusion()` is true for `git-dir`, `git-file`, `cachedir-tag`, and
 `state-dir`.
 
 #### Watchers and rule changes
 
-* `watch` re-walks with the rules on every poll, so editing an ignore file or
-  `.git/info/exclude` (when honoured) or adding or removing a `CACHEDIR.TAG` produces
-  a delta like any other change.
-* `watch2` runs a full reconciliation on any event for a `CACHEDIR.TAG` and, when
-  ignore files are honoured, for a `.gitignore` or `.ignore`, or for `exclude` in a
-  repository's `.git/info` (watched for that file only. A `.git/info` directory created
-  inside an existing `.git` is picked up by the next full reconciliation). An
-  excluded, tagged directory keeps a watch on itself only, to see its tag disappear.
-  File events re-list the affected directories by walking from the root along their
-  path, so every rule (including ignore files on the way down) applies exactly as in a
-  full walk. Its `excluded_by_pattern`, `not_included`, `ignored_by_*` counts and the
-  `ignored` list are refreshed by full reconciliations.
-* Restarting with different rules reconciles. Both watchers record the rules in
-  their state. When a state was written with different rules, the reconciliation at
-  open applies the new rules like any change made while the watcher was down. The
-  first delta removes the chunks of files the new rules exclude and adds those they
-  include. `rules_changed()` reports it, and the CLI prints a note. Pass the same
-  options on every start to avoid this.
+`watch` reapplies the rules on every poll. Adding or removing a `CACHEDIR.TAG` or
+editing an active ignore file (including `.git/info/exclude`) produces a delta like any
+other change.
+
+`watch2` runs a full reconciliation for any `CACHEDIR.TAG` event. If ignore files are
+enabled, it does the same for `.gitignore`, `.ignore`, and `.git/info/exclude`. It
+watches `.git/info` only for `exclude`. A newly created `.git/info` under an existing
+`.git` is detected at the next full reconciliation. An excluded tagged directory keeps
+a watch only on itself to detect tag removal.
+
+For other file events, `watch2` walks from the root to each affected directory and
+lists it again. This applies all rules along the path just as in a full walk. Full
+reconciliations refresh the `excluded_by_pattern`, `not_included`, and `ignored_by_*`
+counts and the `ignored` list.
+
+Both watchers save their rules. On restart, they reconcile changed rules just like
+changes made while offline. The first delta removes chunks for newly excluded files and
+adds chunks for newly included files. `rules_changed()` reports the change and the CLI
+prints a note. To avoid this, use the same options on every start.
 
 ## Search
 
@@ -371,52 +408,61 @@ entries), `excluded_by_pattern`, `not_included`, `ignored_by_gitignore`,
 | `search::search(state_dir, query)` | Loads `index.json`. Returns up to ten chunks, best first. |
 | `search::outline(chunks)` | Groups chunks by path for a human-readable outline. |
 | `index2::index[_with](root, state_dir, options, threads, mem_budget, [rules])` | Builds a new generation with postings memory bounded by `mem_budget` bytes, lexical only. Returns `BuildStats { docs, terms, runs, report, dense }`. |
-| `index2::build(root, state_dir, options, &BuildOptions)` | The same with `BuildOptions { threads, mem_budget, rules, lexical_scope, dense }` (`#[non_exhaustive]`, `Default`, `with_*`). `lexical_scope` (default `false`) also indexes the words of each chunk's scope for lexical search. With `dense: Some(DenseBuild)` the generation is published for lexical search first, and its chunks are then embedded (below), before `build` returns or later by `index2::embed` with `DenseBuild::embed_later`. |
-| `index2::embed(state_dir, &DenseBuild)` | An embedding run, which embeds what the current generation lacks and stores the vectors request by request, with the generation's model and settings. Returns its `EmbedStats`. |
+| `index2::build(root, state_dir, options, &BuildOptions)` | Uses `BuildOptions { threads, mem_budget, rules, lexical_scope, dense }` (`#[non_exhaustive]`, `Default`, `with_*`). Enable `lexical_scope` (default `false`) to index words in the scope too. With `dense: Some(DenseBuild)`, `build` publishes the generation for lexical search before embedding. It embeds before returning unless you set `DenseBuild::embed_later` and call `index2::embed` separately. |
+| `index2::embed(state_dir, &DenseBuild)` | Embeds missing texts with the current generation's model and settings. Stores vectors after each request and returns `EmbedStats`. |
 | `index2::search(state_dir, query)` | Reads only the query terms' postings of the current generation. Same results as `search::search` on the same tree (unless the index was built with `lexical_scope`). |
-| `index2::dense_info(state_dir)` | The current generation's `DenseIndexInfo` (format version, model, render version, embedded text, quantization, vector index, vector store directory, chunks, chunks with vectors so far, `state`, and `store_config()`), or `None`. Like `hybrid::search`, it starts over when a build switches generations during the read, so the CLI's `search2` picks its default mode from the current generation. |
-| `index2::status(state_dir)` | `IndexStatus { generation, docs, dense, embedding, progress, stopped }`, with the current generation, its chunks, its `DenseIndexInfo`, whether an embedding run is working now, the latest run's `EmbedProgress` on this generation, and why that run was stopped, when its stop signal ended it. |
+| `index2::dense_info(state_dir)` | Returns `DenseIndexInfo` for the current generation or `None`. It reports the format version, model, render version, embedded text, quantization, vector index, vector store directory, chunk count, chunks with vectors, and `state`. It also provides `store_config()`. Like `hybrid::search`, it retries if the generation changes mid-read so `search2` can choose its default mode from the current generation. |
+| `index2::status(state_dir)` | Returns `IndexStatus { generation, docs, dense, embedding, progress, stopped }`. This includes the current generation, chunk count, `DenseIndexInfo`, whether embedding is active, and the latest `EmbedProgress` for this generation. If a stop signal ended the run, `stopped` gives the reason. |
 
 `search` and `search2` score with BM25 (k1 = 1.2, b = 0.75) over lowercase words plus
 identifier components (snake_case parts and camelCase humps), so `retryPolicy` matches
 `retry policy`. Ties break by path, then start byte. At most ten hits are returned
 (`search2 --limit` and the library's `hybrid::search` choose another number).
 
-`index2` writes a new generation directory and publishes it by atomically rewriting
-`CURRENT2`, so readers keep the previous generation until the switch. A build that fails
-before publishing removes the directory it was writing. Its build memory is bounded:
-postings accumulate up to a budget (the CLI's default is 256 MB,
-`ARKO_INDEX_INDEX_MEM_MB`) and then spill to sorted runs that are merged. A build with
-embeddings reads the vector store to count the vectors its generation already has, and
-an embedding run opens it for writing. Each loads its codes (1 KB per chunk with int8
-codes at 1,024 dimensions, 4 KB with f32). The watchers maintain chunk snapshots, so rerun
-`index2` to refresh search (with embeddings, the run embeds only the chunks whose text
-changed), or give the CLI's watchers `--index` to rebuild an index as the tree changes.
+`index2` writes each generation to a new directory and atomically replaces `CURRENT2`
+to publish it. Readers use the previous generation until the switch. If a build fails
+before publication, it removes the new directory.
+
+The build accumulates postings in memory up to a budget (CLI default 256 MB,
+`ARKO_INDEX_INDEX_MEM_MB`), then spills them into sorted runs for merging. With
+embeddings enabled, the build opens the vector store to count existing vectors for this
+generation. The embedding run opens the store for writing. Both load the codes (1 KB
+per chunk at 1,024 dimensions with int8, 4 KB with f32).
+
+Watchers maintain chunk snapshots. Rerun `index2` to refresh search or pass `--index`
+to a CLI watcher to rebuild automatically as the tree changes. Only chunks with changed
+text need embedding again.
 
 ## Dense and hybrid search
 
-Dense search finds chunks by the similarity of embeddings, so a question in words finds
-code that uses other words. Hybrid search fuses both. Dense search is opt-in. An index
-is lexical unless a build is asked to embed, and embedding calls a provider that bills for
-it. A build publishes its generation for lexical search before anything is embedded, and
-dense coverage fills in while an embedding run works ([Embedding
-runs](#embedding-runs)). The [retrieval evaluation](arko_index-evaluation.md#retrieval-evaluation)
-compares the three modes.
+Dense search compares embeddings to find code even when the query uses different words.
+Hybrid search combines dense and lexical results. Indexes support only lexical search
+unless you enable embeddings at build time. Providers may bill for embeddings.
+
+Lexical search is available as soon as the build publishes a generation. Dense coverage
+increases as the [embedding run](#embedding-runs) progresses. See the
+[retrieval evaluation](arko_index-evaluation.md#retrieval-evaluation) for a comparison
+of all three modes.
 
 ### Embedders
 
-The library defines the interface, `dense::Embedder`:
-`descriptor()` names the vectors (provider, model, dimensions, whether documents and
-queries use different input types, an optional revision), `limits()` gives the request
-limits, `count_tokens()` counts (or bounds) tokens, and `embed(texts, Document | Query)`
-returns the vectors and the tokens billed. Local models (`dense::local::LocalEmbedder`) implement the same trait.
-The crate ships `dense::HashEmbedder`, an offline, deterministic feature-hashing embedder
-for tests and trying things out (it knows nothing of meaning). The examples'
-`support/voyage.rs` adapts arko_ai's Voyage client (its HTTP, error classification and
-tokenizer). Documents are embedded with `input_type: document`, queries with `query`,
-the dimensions always sent, `truncation: false`, requests packed to at most 1,000 texts
-and 320,000 tokens (voyage-code-4's measured limit), and transient failures retried four
-times with backoff.
+Implement `dense::Embedder` to supply a provider:
+
+* `descriptor()` identifies the provider, model, dimensions, and optional revision. It
+  also specifies whether documents and queries use different input types.
+* `limits()` returns the request limits.
+* `count_tokens()` counts tokens or estimates an upper bound.
+* `embed(texts, Document | Query)` returns vectors and the number of tokens billed.
+
+Local models (`dense::local::LocalEmbedder`) implement this trait too. For offline
+tests and experiments, `dense::HashEmbedder` uses deterministic feature hashing without
+modelling meaning.
+
+The examples adapt arko_ai's Voyage client in `support/voyage.rs` for HTTP, error
+classification, and tokenization. The adapter sets `input_type` to `document` or `query`
+and always sends the dimensions and `truncation: false`. Each request contains up to
+1,000 texts and 320,000 tokens (the measured limit for voyage-code-4). The adapter
+retries transient failures four times with backoff.
 
 ### What is embedded
 
@@ -428,88 +474,105 @@ source (`dense::EmbedText`, saved in `dense.json`).
 
 ### The model is chosen per index and saved
 
-A build with embeddings writes
-`STATE_DIR/dense.json` (`dense::DenseConfig`) with the provider, model, dimensions,
-input-type use, render version, vector codes and index, the token cap and the embedded text.
-The CLI's later builds follow it when no `--embed` is given (a library caller passes
-`DenseBuild::from_config` with `DenseConfig::load`), so a rebuild after a watcher reported
-changes uses the same model unasked. `--no-embed` (or `DenseConfig::remove`) turns
-embeddings off for the index. Each generation records the model and the coverage of its
-own vectors (`dense.json` in the generation), and dense search embeds the query with that
-model and refuses an embedder of another.
+Each build with embeddings saves its settings in `STATE_DIR/dense.json`
+(`dense::DenseConfig`). This includes the provider, model, dimensions, input types,
+render version, vector codes and index, token cap, and embedded text.
+
+Later CLI builds reuse these settings unless you specify `--embed`. For example, a
+rebuild after a watcher reports changes automatically uses the same model. Library
+callers use `DenseConfig::load` with `DenseBuild::from_config`. To turn off embeddings
+for the index, use `--no-embed` or `DenseConfig::remove`.
+
+Each generation's own `dense.json` records its model and vector coverage. Dense search
+uses that model for queries and rejects an embedder for a different model.
 
 ### Embeddings are cached
 
-Embeddings are cached by (model descriptor, SHA-256 of the rendered text) in
-`STATE_DIR/embed-cache/<model key>/`, across generations. A run embeds only the
-texts the cache lacks, each distinct text once, and a model change (another model, other
-dimensions or input types) embeds everything with the new model in its own cache
-directory, so switching back costs nothing. Vectors are appended and fsynced after
-every request, so tokens paid for are kept even when a run fails, stops or is killed.
-When the model's cache holds more than twice as many records as the index has distinct
-texts, plus 1,024, a build compacts the model's cache after publishing, unless a run is
-embedding then (a later build does it). Other models' caches stay until their
-directories are deleted.
+The cache in `STATE_DIR/embed-cache/<model key>/` spans generations. Its keys combine
+the model descriptor with the SHA-256 of the rendered text. A run embeds each distinct
+missing text once. Set `DenseBuild::borrow_caches` to copy matching vectors from other
+index state directories before embedding.
+
+Changing the model, dimensions, or input types requires new embeddings in a separate
+cache directory. Switching back reuses the original cache at no cost. Each request
+appends vectors to the cache and calls `fsync`, so completed requests stay cached if
+the run fails, stops, or is killed.
+
+After publishing, a build compacts the model's cache if it contains more records than
+twice the number of distinct texts in the index plus 1,024. If embedding is in
+progress, a later build handles compaction. Other models' caches remain until you
+delete their directories.
 
 ### Token accounting and the cap
 
-A run reports, in `dense::EmbedStats` (returned by
-`index2::embed`, and in `BuildStats::dense` by a build that embeds before it returns,
-printed by the CLI), the chunks, distinct texts, cache hits, texts embedded, requests and
-tokens billed (Voyage's figure). A per-run cap (`DenseBuild::max_tokens`,
-`--max-embed-tokens N`, saved with the index, no cap by default) stops embedding before
-a request would take the run's billed tokens past it. The generation stays searchable,
-the chunks without vectors are found by lexical search only, and `EmbedStats` counts
-them and their tokens (`not_embedded`, `not_embedded_tokens`), what finishing would
-take. A later run with a higher cap embeds only those. Every run has a cap of its own,
-the runs that take over a newer generation included. `--max-embed-tokens 0` sends
-nothing and reports the full count. A search reports `SearchResults::query_tokens`, the
-tokens billed to embed its query (0 for lexical search, or when the caller passes a
-vector it embedded with `dense::embed_query`), for callers that charge queries to a
-budget.
+`index2::embed` returns `dense::EmbedStats`. Builds that embed before returning include
+the same statistics in `BuildStats::dense`. The CLI prints the statistics for chunks,
+distinct texts, cache hits, borrowed vectors, texts embedded, requests, and tokens
+billed (as reported by Voyage for Voyage requests).
+
+Set `DenseBuild::max_tokens` (`--max-embed-tokens N`) to limit billed tokens. The index
+saves the cap. There's no limit by default. Each run gets its own allowance, including
+a run taking over a newer generation. Use `--max-embed-tokens 0` to report the full
+count without sending requests.
+
+The run stops before a request would exceed the cap. The generation stays searchable.
+Chunks without vectors can still match lexical queries, including the lexical part of
+a hybrid search. `not_embedded` counts the remaining texts and `not_embedded_tokens`
+estimates the tokens needed to finish. A later run with a higher cap embeds only
+those texts.
+
+For query budgets, `SearchResults::query_tokens` reports tokens billed for the query.
+It returns 0 for lexical search or if the caller supplies a vector already embedded
+with `dense::embed_query`.
 
 ### Vectors
 
-Vectors are kept by [Caprock](https://github.com/mesa-hills-research/caprock),
-a pure, safe Rust vector store, in `STATE_DIR/vectors-<digest>/`, one store per model and
-settings (`vector::StoreConfig::dir_name`). Embedding runs update it in place. A chunk's
-vector id is a digest of its path, its embedded text's hash and its rank among the file's
-chunks with the same text, so an unchanged chunk keeps its vector whatever its document
-id, and the run after a rebuild adds the vectors of new and edited chunks, removes those
-of chunks that are gone, and leaves the rest (`EmbedStats::vectors_added`,
-`vectors_removed`). Each update commits atomically, and a crash keeps the last commit. A dense search scans the int8
-codes of every vector (1 byte per dimension, held in memory) and rescores each
-segment's best `max(4 × k, 40)` candidates with the full-precision vectors on disk, so
-scores are exact cosine similarities (measurements below). `--quantize f32`
-(`Quantization::F32`) keeps exact f32 codes instead, at 4 bytes per dimension.
-`--vector-index graph` (`VectorIndex::Graph`) adds a Vamana graph to each segment of
-20,000 vectors or more, which answers in about a millisecond at some cost in recall and
-build time, for very large indexes or high query rates. Equal similarities order by
-vector id.
+[Caprock](https://github.com/mesa-hills-research/caprock) stores vectors in
+`STATE_DIR/vectors-<digest>/`. This pure, safe Rust library uses one store per model
+and settings combination (`vector::StoreConfig::dir_name`). Embedding runs update it in
+place. Each update commits atomically. A crash preserves the last commit.
 
-The store can hold vectors the current generation lacks, those of chunks an older
-generation had, until the run for the current one removes them, which is the first thing
-it does. A search skips them, fetching as many more as the store holds beyond the
-generation's, and starts over when a build switched generations under it. Stores of
-other models or settings are removed by the run for a generation of another model, and
-by a build without embeddings (renamed to `vectors-removed-...` first, so a removal that
-stops halfway leaves nothing a run opens). A run replaces a store it cannot use (damaged,
-missing a file, or in a format this version cannot read) with a new one and fills it
-from the embedding cache. A search refuses a store that holds fewer vectors than the
-coverage recorded for its generation (a replacement made outside a run, or one a run
-stopped filling before it recorded the new coverage) and asks for a rebuild.
+A vector ID hashes the chunk's path, the hash of its embedded text, and its rank among
+chunks with identical text in that file. An unchanged chunk keeps its vector even if
+the document ID changes. After a rebuild, the run adds vectors for new or edited chunks
+and removes obsolete vectors (`EmbedStats::vectors_added`, `vectors_removed`).
+
+* Dense search scans the int8 codes of every vector in memory (1 byte per dimension).
+  It rescores each segment's best `max(4 × k, 40)` candidates with full-precision
+  vectors on disk for exact cosine similarities. Equal scores are ordered by vector ID.
+* `--quantize f32` (`Quantization::F32`) stores exact f32 codes at 4 bytes per
+  dimension.
+* `--vector-index graph` (`VectorIndex::Graph`) adds a Vamana graph to each segment of
+  at least 20,000 vectors. For very large indexes or high query rates, this trades some
+  recall and build time for searches that take about a millisecond. See the
+  [measurements](#vector-store-measurements) below.
+
+The first step of an embedding run removes vectors from older generations that the
+current generation no longer needs. Until then, searches skip those vectors and request
+as many extra candidates as there are excess vectors. If a build switches generations
+during a search, the search starts over.
+
+A run for a new model or settings and a build without embeddings both remove obsolete
+stores. They first rename the directories to `vectors-removed-...` so an interrupted
+removal can't leave a store another run might open.
+
+If the store is damaged, missing a file, or in an unreadable format, the run replaces it
+and restores vectors from the embedding cache. A search requests a rebuild if the store
+has fewer vectors than the recorded coverage. This can happen after an external
+replacement or if a run stops before updating coverage for the replacement.
 
 ### Hybrid fusion
 
-`hybrid::search` takes the best 50 chunks (`candidates`) from each
-side and fuses the rankings with reciprocal rank fusion by default. A chunk scores
-`Σ weight / (60 + rank)` over the lists that contain it, ranks from 1, both weights 1,
-so a chunk both sides rank well comes first and neither score scale matters.
-`Fusion::Linear` (`--fusion linear --lexical-weight W`) instead adds `W` times the
-min-max normalized BM25 score and `1 − W` times the normalized similarity. Ties order
-by document id. Path-prefix and language filters (`--path-prefix`, `--language`)
-apply to both sides. A path prefix names a folder or a file and matches whole path
-components, so `src/net` finds `src/net/retry.rs` and `src/net`, but not `src/network.rs`.
+By default, `hybrid::search` uses reciprocal rank fusion on the top 50 chunks
+(`candidates`) from each side. A chunk scores `Σ weight / (60 + rank)` across the lists
+containing it. Ranks start at 1 and both weights default to 1. This favours chunks that
+rank high on both lists regardless of the raw score scales.
+
+`Fusion::Linear` (`--fusion linear --lexical-weight W`) adds `W` times the min-max
+normalized BM25 score to `1 − W` times the normalized similarity. Document IDs break
+ties. Path and language filters (`--path-prefix`, `--language`) apply to both sides. A
+path prefix matches whole components of a file or directory path. For example,
+`src/net` matches `src/net/retry.rs` and `src/net` but not `src/network.rs`.
 
 | Item | What it does |
 |---|---|
@@ -517,28 +580,31 @@ components, so `src/net` finds `src/net/retry.rs` and `src/net`, but not `src/ne
 | `dense::ModelDescriptor` | `provider`, `model`, `dimensions`, `input_types`, `revision` (optional), with `new`, `with_input_types`, `with_revision`, `key()` (16 hex digits naming the cache directory), `display()`. Part of the embedding cache key. |
 | `dense::EmbedLimits::new(max_items, max_request_tokens, max_input_tokens)` | Batching limits. A text over `max_input_tokens` is not embedded (`EmbedStats::too_long`), and one over `max_request_tokens` alone goes in a request of its own. |
 | `dense::HashEmbedder::new(dimensions)` | Offline, deterministic, non-semantic feature hashing of the lexical terms (provider `hash`, model `hash-v1`), for tests and examples. |
-| `dense::render(chunk, chunk_text)`, `RENDER_VERSION` | The embedded text, version 1, with `path`, `\n`, the scope and `\n` when there is one, the source trimmed. |
-| `dense::render_with(chunk, chunk_text, EmbedText)`, `EmbedText` | The embedded text with the parts `EmbedText` names, `Source` (the trimmed source alone), `PathSource` (path line and source) or `PathScopeSource` (the default, `render`'s text). `as_str` and `FromStr` use `source`, `path-source`, `path-scope-source`. |
+| `dense::render(chunk, chunk_text)`, `RENDER_VERSION` | Returns the text to embed. Version 1 starts with `path` and `\n`, adds the scope followed by `\n` if present, and ends with the trimmed source. |
+| `dense::render_with(chunk, chunk_text, EmbedText)`, `EmbedText` | Selects which parts to embed. `Source` includes only the trimmed source. `PathSource` adds the path on the first line. `PathScopeSource` (default) gives the same result as `render`. `as_str` and `FromStr` use `source`, `path-source`, and `path-scope-source`. |
 | `dense::embed_query(embedder, query)` | The query's vector and billed tokens, for `SearchRequest::query_vector`. |
-| `dense::DenseConfig` | The per-index settings in `STATE_DIR/dense.json`, with `version` (1), `embedder` (a `ModelDescriptor`), `render_version`, `quantization`, `vector_index` (`Flat` when absent), `max_tokens_per_run`, `embed_text` (`PathScopeSource` when absent), with `new`, `with_*`, `load(state_dir)`, `read(path)`, `save(state_dir)`, `remove(state_dir)`. Saved by every build with embeddings. |
-| `dense::DenseBuild` | One build's or run's embedding, with `embedder`, `quantization` (`Int8`), `vector_index` (`Flat`), `max_tokens` (`None`), `embed_text` (`PathScopeSource`), `progress` (called after each request with `EmbedProgress { texts, total, tokens, requests, embedded_docs, docs }`), `embed_later` (`false`, so `build` embeds before it returns), `stop` (`None`, or a `StopSignal` that, once stopped, makes the run stop before its next request, so a run with nothing left to send finishes), with `new`, `from_config`, `with_*`. `index2::embed` uses the embedder, the cap, `progress` and `stop`, and takes the other settings from the generation. |
-| `dense::EmbedStats` | `BuildStats::dense` and `index2::embed`'s result, with `embedder`, `render_version`, `embed_text`, `docs`, `embedded_docs`, `texts` (distinct), `cached`, `new`, `requests`, `tokens` (billed), `max_tokens`, `cap_reached`, `not_embedded`, `not_embedded_tokens` (counted), `too_long`, `cache_records`, `vectors_added`, `vectors_removed` (the vector store's update), `store_created`, `superseded` (a newer generation was published), `stopped`. A build with `embed_later` reports what it published, `embedded_docs` chunks with a vector already, and `texts - cached` texts to embed. |
-| `dense::local::LocalEmbedder::load(model, dir)` | Feature `local-embed`. Loads a `LocalModel` from `dir` (`config.json`, `tokenizer.json`, `model.safetensors`), each file checked by size and SHA-256, in the default precision (int8). `load_with_precision(model, dir, precision)` picks it. `load_on(model, dir, precision, device)` runs it on a `Device`, and `load_placed(model, dir, precision, &placement)` on a device found before. `with_threads(n)` (default `threads()`), `with_batch_tokens(n)` (tokens per forward pass, 8,192 on the CPU and 4,096 with padding on a GPU), `model()`, `precision()`, `threads()`, `batch_tokens()`, `device()` (`CPU`, `CUDA: NAME` or `wgpu: NAME (API, type)`), `on_gpu()`, `batch_stats()` (forward passes, sequences, tokens and padded tokens since loading). Implements `Embedder`, with 256 texts and 8,192 tokens per request on the CPU, 1,024 texts and eight passes of tokens on a GPU, a longer text alone, whole texts (one longer than the model's `max_tokens` is embedded in windows of that many tokens, each with the special tokens and the query prefix, and its vector is their mean weighted by text tokens, at unit length), query and document prefixes, unit vectors, `tokens` = tokens processed. `LocalModel::limits()` gives the limits without loading. |
-| `dense::local::Precision` | The arithmetic a model runs in, on the CPU `Int8` (the default, with the linear layers after attention on 7-bit weights per output channel, 8-bit activations per token, exact integer sums) or `F32`, on a GPU `F32`, `F16` or `Bf16` (CUDA only), where every matrix product takes the 16-bit type. `as_str` and `FromStr` use `int8`, `f32`, `f16` and `bf16`, and `runs_on_cpu`, `runs_on_gpu` say where it runs. Part of the model descriptor. |
-| `dense::local::Device` | Where a model runs, with `Auto` (the default, which takes the CPU for int8, CUDA or a discrete wgpu GPU for f32 when the build and machine have one, else the CPU, and a GPU for f16 and bf16), `Cpu`, `Gpu` (CUDA, else any wgpu GPU), `Cuda`, `Wgpu`. `as_str` and `FromStr` use `auto`, `cpu`, `gpu`, `cuda`, `wgpu`. `default_precision()` is int8 for `Auto` and `Cpu`, and f32 on a GPU. |
-| `dense::local::Placement` | The device a `Device` and precision come to on this machine, found without loading the model, with `find(device, precision)` (an error when the named device can't run it), `cpu()`, `on_gpu()`, `name()`, `limits(model)` (the request limits the model will report there). |
-| `dense::local::LocalModel` | A pinned model, with `name`, `repo`, `revision` (a commit), `dimensions`, `max_tokens`, `query_prefix`, `document_prefix`, `licence`, `architecture` (`JinaBert`, `NomicBert`), `pooling` (`Mean`, `Cls`), `files`, with `descriptor(precision)` (provider `local`, the repository as model, the commit as revision with `+int8`, `+f16` or `+bf16` appended for those precisions, input types when the prefixes differ), `for_descriptor` (the model and precision), `download_size`. `MODELS` lists `CODE_RANK_EMBED` (the `DEFAULT_MODEL`) and `JINA_CODE_V2`, and `find(name)` matches a name or repository. |
-| `dense::StopSignal` | Asks a run to stop before its next request, with `new`, `stop(reason)` (the first reason is kept, and it returns whether this call stopped it), `is_stopped`, `reason`. Shared between threads. |
-| `dense::EmbedState` | How far a generation's embedding has come (`DenseIndexInfo::state`), with `Embedding`, `Complete` (the default, and what a generation written before runs existed reads as), `CapReached`. |
-| `vector::VectorStore` | `dimensions`, `len`, `is_empty`, `upsert(&[VectorRecord { id, vector, meta: VectorMeta { path, language } }])` (replaces, a batch all or nothing), `delete(&[id])`, `ids()` (ascending), `search(query, k, &Filter) -> Vec<VectorHit { id, score }>` (cosine, best first, then id ascending), `persist` (atomic). Ids are `VectorId` (`u128`). |
-| `vector::CaprockStore` | The store, on Caprock, with `create(dir, &StoreConfig)`, `open_for(dir, &StoreConfig)` (for writing, an error for another model or settings), `open(dir)` (read-only, the last persisted state), `matches(&StoreConfig)`, `compact()`. One writer per directory, any number of readers. A search returns at most 1,000 hits (Caprock's limit). |
-| `vector::StoreConfig` | `model` (a `ModelDescriptor`), `text_format` (how the texts were rendered), `quantization`, `index`, with `new`, `with_quantization`, `with_index`, `dir_name()` (`vectors-` and 16 hex digits of a digest of the model and settings). |
-| `vector::Quantization` | The codes kept in memory, with `Int8` (default, 1 byte per dimension, each segment's best `max(4k, 40)` candidates rescored with the full-precision vectors) or `F32` (exact). |
-| `vector::VectorIndex` | `Flat` (default, a scan of every code) or `Graph` (a Vamana graph on each segment of 20,000 vectors or more, searched approximately). |
-| `vector::Filter` | `path_prefix` (a folder or file, matched by whole path components, so `src/net` matches `src/net/retry.rs`, not `src/network.rs`), `language` (the chunk's `language`), with `with_path_prefix`, `with_language`, `matches`, `is_empty`. |
+| `dense::DenseConfig` | Every build with embeddings saves `STATE_DIR/dense.json`. Fields are `version` (1), `embedder` (`ModelDescriptor`), `render_version`, `quantization`, `vector_index` (`Flat` if absent), `max_tokens_per_run`, `embed_text` (`PathScopeSource` if absent). Methods include `new`, `with_*`, `load(state_dir)`, `read(path)`, `save(state_dir)`, `remove(state_dir)`. |
+| `dense::DenseBuild` | Per-build or per-run settings (`new`, `from_config`, `with_*`). Supply an `embedder`. Defaults are `quantization: Int8`, `vector_index: Flat`, `max_tokens: None`, `embed_text: PathScopeSource`, `embed_later: false` (embed before returning), `stop: None`, and empty `borrow_caches`. The optional `progress` callback receives `EmbedProgress { texts, total, tokens, requests, embedded_docs, docs }` after each request. A `StopSignal` stops the run before its next request. A run with nothing left to send finishes normally. `index2::embed` uses the embedder, cap, `progress`, `stop`, and `borrow_caches`. Other settings come from the generation. |
+| `dense::EmbedStats` | Returned by `index2::embed` and in `BuildStats::dense`. Identifies the `embedder`, `render_version`, and `embed_text`. Counts include `docs`, `embedded_docs`, `texts` (distinct), `cached`, `borrowed`, `new`, `requests`, `tokens` (billed), `not_embedded`, `not_embedded_tokens` (counted), `too_long`, and `cache_records`. It also reports `max_tokens`, `cap_reached`, `vectors_added`, `vectors_removed`, `store_created`, `superseded` (newer generation published), and `stopped`. With `embed_later`, the published generation already has vectors for `embedded_docs` chunks and needs to embed `texts - cached - borrowed` texts. |
+| `dense::local::LocalEmbedder::load(model, dir)` | Requires `local-embed`. Checks the size and SHA-256 of `config.json`, `tokenizer.json`, and `model.safetensors` in `dir` and loads a `LocalModel` in int8. Choose another precision with `load_with_precision(model, dir, precision)`, a `Device` with `load_on(model, dir, precision, device)`, or a previously selected device with `load_placed(model, dir, precision, &placement)`. |
+| `LocalEmbedder` settings | `with_threads(n)` defaults to `threads()`. `with_batch_tokens(n)` limits tokens per forward pass (8,192 on CPU and 4,096 including padding on GPU). Inspect settings with `model()`, `precision()`, `threads()`, `batch_tokens()`, `device()` (`CPU`, `CUDA: NAME`, or `wgpu: NAME (API, type)`), and `on_gpu()`. `batch_stats()` counts forward passes, sequences, tokens, and padded tokens since loading. |
+| `LocalEmbedder` requests | Implements `Embedder`. CPU requests hold up to 256 texts and 8,192 tokens. GPU requests hold up to 1,024 texts and eight passes of tokens. A longer text runs alone. `LocalModel::limits()` returns limits without loading. |
+| `LocalEmbedder` output | Embeds whole texts with query and document prefixes. Texts exceeding `max_tokens` run in windows of that size including special tokens and the query prefix. Window vectors are averaged by text token count and normalized. Outputs are unit vectors and `tokens` counts processed tokens. |
+| `dense::local::Precision` | The model descriptor includes the arithmetic precision. CPUs support `Int8` (default) and `F32`. In int8 the linear layers after attention use 7-bit weights per output channel, 8-bit activations per token, and exact integer sums. GPUs support `F32`, `F16`, and `Bf16` (CUDA only). The latter two use 16-bit inputs for all matrix products. `as_str` and `FromStr` use `int8`, `f32`, `f16`, and `bf16`. Check support with `runs_on_cpu` and `runs_on_gpu`. |
+| `dense::local::Device` | `Auto` (default) runs int8 on CPU and f16 or bf16 on GPU. For f32 it prefers CUDA, then a discrete wgpu GPU if supported by the build and machine, then CPU. `Gpu` prefers CUDA over any wgpu GPU. Other options are `Cpu`, `Cuda`, and `Wgpu`. `as_str` and `FromStr` use `auto`, `cpu`, `gpu`, `cuda`, and `wgpu`. `default_precision()` returns int8 for `Auto` and `Cpu`, f32 for GPU selections. |
+| `dense::local::Placement` | `find(device, precision)` selects a device on this machine without loading the model. It fails if the requested device doesn't support the precision. Methods include `cpu()`, `on_gpu()`, `name()`, and `limits(model)` for request limits on that device. |
+| `dense::local::LocalModel` | A pinned model with `name`, `repo`, `revision` (commit), `dimensions`, `max_tokens`, `query_prefix`, `document_prefix`, `licence`, `architecture` (`JinaBert`, `NomicBert`), `pooling` (`Mean`, `Cls`), and `files`. `descriptor(precision)` uses provider `local`, the repository as model, and the commit as revision. It appends `+int8`, `+f16`, or `+bf16` for those precisions and uses input types when the prefixes differ. `for_descriptor` returns the model and precision. See also `download_size`. `MODELS` lists `CODE_RANK_EMBED` (`DEFAULT_MODEL`) and `JINA_CODE_V2`. `find(name)` matches a name or repository. |
+| `dense::StopSignal` | Share a signal across threads to stop a run before its next request. Use `new` or `linked` to check another stop source too. `stop(reason)` keeps the first reason and returns whether this call stopped the run. Inspect it with `is_stopped` and `reason`. |
+| `dense::EmbedState` | `DenseIndexInfo::state` reports `Embedding`, `Complete`, or `CapReached`. `Complete` is the default, including for generations saved before embedding runs existed. |
+| `vector::VectorStore` | Inspect the store with `dimensions`, `len`, and `is_empty`. `upsert(&[VectorRecord { id, vector, meta: VectorMeta { path, language } }])` inserts or replaces vectors as a single batch. Either all changes apply or none do. `delete(&[id])` removes vectors and `persist` saves changes atomically. `ids()` returns `VectorId` values (`u128`) in ascending order. `search(query, k, &Filter) -> Vec<VectorHit { id, score }>` ranks by descending cosine similarity and breaks ties by ascending ID. |
+| `vector::CaprockStore` | `create(dir, &StoreConfig)` creates a store. `open_for(dir, &StoreConfig)` opens it for writing and fails if the model or settings differ. `open(dir)` gives read-only access to the last persisted state. Each directory allows one writer and any number of readers. Caprock limits searches to 1,000 hits. See also `matches(&StoreConfig)` and `compact()`. |
+| `vector::StoreConfig` | Holds `model` (a `ModelDescriptor`), `text_format` (how the texts were rendered), `quantization`, and `index`. Configure it with `new`, `with_quantization`, and `with_index`. `dir_name()` returns `vectors-` followed by 16 hex digits from a digest of the model and settings. |
+| `vector::Quantization` | `Int8` (default) keeps 1 byte per dimension in memory. Search rescores the best `max(4k, 40)` candidates in each segment using full-precision vectors. `F32` keeps exact values in memory. |
+| `vector::VectorIndex` | `Flat` (default) scans every code. `Graph` uses approximate search on a Vamana graph for each segment with at least 20,000 vectors. |
+| `vector::Filter` | Filters by `path_prefix` (a file or folder) and `language` (the chunk's `language`). Paths match on whole components, so `src/net` matches `src/net/retry.rs` but not `src/network.rs`. Methods include `with_path_prefix`, `with_language`, `matches`, and `is_empty`. |
 | `hybrid::search(state_dir, &SearchRequest, Option<&dyn Embedder>)` | One generation, read consistently. Returns `SearchResults { hits, mode, query_tokens, dense }`, where `dense` holds the generation's coverage. A search that loses a race with a build's switch starts over on the new generation, embedding the query once. |
 | `hybrid::SearchRequest::new(query)` | `mode` (`Lexical`), `limit` (10), `candidates` (50, hybrid), `fusion` (RRF), `filter` (none), `query_vector` (none), with `with_*`. |
-| `hybrid::SearchHit` | The chunk (flattened in JSON), `header`, `score` (BM25, cosine or fused), `lexical_rank`, `dense_rank` (1-based). |
+| `hybrid::SearchHit` | The chunk (flattened in JSON), `header`, `score` (BM25, cosine, or fused), `lexical_rank`, `dense_rank` (1-based). |
 | `hybrid::Fusion` | `Rrf { k: 60, lexical_weight: 1, dense_weight: 1 }` (the default) scores `Σ weight / (k + rank)`. `Linear { lexical_weight }` scores `w · minmax(lexical) + (1 − w) · minmax(dense)`. Ties by document id. |
 | `hybrid::fuse(lexical, dense, &Fusion, limit)` | The fusion on its own, over `(id, score)` lists. |
 
@@ -549,70 +615,85 @@ hybrid `candidates` above 1,000 are capped there.
 
 ### Embedding runs
 
-A build with embeddings writes and publishes its lexical generation first, so lexical
-search works as soon as the tree is chunked, and records each chunk's vector id and
-text hash with it. The vectors come from an embedding run. `index2::build` runs one
-after publishing and returns when it ends, and with `DenseBuild::embed_later` it returns
-at once and leaves the run to `index2::embed`, called on any thread or in another
-process (the CLI's `index2` starts one in the background). A run works on the
-current generation:
+A build publishes its lexical generation as soon as the tree is chunked. It records the
+vector ID and text hash of each chunk. By default `index2::build` embeds after
+publishing and waits for the run to finish. Set `DenseBuild::embed_later` to return
+immediately and call `index2::embed` on any thread or in another process. The CLI's
+`index2` starts a background process.
 
-1. It removes the store's vectors of chunks the generation lacks (the old texts of
-   edited chunks, deleted files) and the stores of other models or settings.
-2. It adds the vectors the embedding cache holds for chunks without one, committing
-   every 16,384 vectors.
-3. It embeds the remaining texts, request by request, from the texts the build spooled
-   (`embed.spool` in the generation). Each request's vectors are appended to the cache,
-   added to the store and committed, and then the coverage is recorded in
-   `STATE_DIR/embed-progress.json`.
+Each run works on the current generation:
 
-A run ends when every chunk has a vector (texts over the model's input limit stay
-without one), at its token cap, when its `DenseBuild::stop` signal (`dense::StopSignal`)
-is stopped (`EmbedStats::stopped`, with the reason recorded for `index2::status`), on an
-error, or when a newer generation is published (`EmbedStats::superseded`). It checks the
-last two after every request and while it adds vectors from the cache, and a run that
-finds its generation removed by a newer build before it has read it is superseded too. What it embedded stays in the cache, so the next run, for
-the newer generation or after a crash, a stop or an error, embeds only the texts left and
-pays for none twice. One run works at a time, under `STATE_DIR/.embed.lock`, and a run waits
-for the one in progress to end, which a newer generation makes it do after its current
-request. Builds take `.index.lock` and don't wait for runs, except a build without
-embeddings, which removes the vector stores once a run in progress has stopped.
+1. Remove obsolete vectors for edited chunks and deleted files. Remove stores for other
+   models or settings.
+2. Restore missing vectors from the embedding cache and commit every 16,384 vectors.
+3. Embed the remaining texts from the generation's `embed.spool` file. After each
+   request, append the vectors to the cache, add them to the store, commit, and record
+   coverage in `STATE_DIR/embed-progress.json`.
 
-When the run of `index2::build` fails (the provider is down, say), `build` returns the
-error, and the generation it published stays searchable with the vectors stored so far.
-A host that rebuilds as a watcher reports changes starts a run after each rebuild, since
-a generation published after a run's last check, or after it returned, doesn't supersede
-it, and starts another whenever a run returns `superseded`. The CLI's watchers do both
-with `--index`.
+The run finishes when every eligible chunk has a vector. Texts over the model's input
+limit stay unembedded. A run can also end at its token cap, on a stop signal, on error,
+or when a newer generation is published.
+
+* `DenseBuild::stop` accepts a `dense::StopSignal`. A stopped run sets
+  `EmbedStats::stopped` and records the reason for `index2::status`.
+* The run checks for errors and a newer generation after each request and while adding
+  cached vectors. A newer generation sets `EmbedStats::superseded` even if the build
+  removes the old generation before the run reads it.
+
+After a new build, crash, stop, or error, the next run uses cached results so it only
+pays for remaining texts. `STATE_DIR/.embed.lock` allows one run at a time. A new run
+waits for the current run to finish. Publishing a newer generation ends the old run
+after its current request. Builds use `.index.lock` and needn't wait for embedding
+runs. The exception is a build without embeddings. It waits for the current run to stop
+before removing the vector stores.
+
+If embedding fails (for instance, during a provider outage), `index2::build` returns
+the error. The published generation remains searchable with the available vectors.
+
+A watcher-driven host should start a run after each rebuild and whenever a run returns
+`superseded`. A generation published after the previous run's last check or return
+won't mark that run as superseded. Both CLI watchers handle these cases with `--index`.
 
 #### Searching during a run
 
-Dense and hybrid search use the vectors stored so far, with
-exact scores, and find the other chunks by lexical search only. `--mode dense` searches
-those vectors too, and finds nothing before the first request's vectors are stored (the
-query is not embedded then). `SearchResults::dense` (`DenseIndexInfo`) tells how far the
-coverage goes, with `embedded` of `docs` chunks having a vector (at least, since the run records it
-after each commit), and `state` is `Embedding` while a run adds vectors or after one
-stopped before finishing, `CapReached` after a run stopped at its cap, or `Complete`. The
-CLI's `search2` prints it under the results, as in
-`arko_index: dense: 4210 of 20000 chunks embedded (embedding continues in the background)`.
-A search maps the store's ids through its own generation's vector keys, and an id names
-a path and an embedded text, so a vector is only ever returned for the text it embeds:
-an edited chunk is found densely again once its new text is embedded. `index2::status`
-gives the current generation with its coverage, the latest run's `EmbedProgress` (texts
-embedded and to embed, tokens billed, requests) and whether a run is working now.
+Dense and hybrid search compute exact similarity scores for the vectors they return.
+Hybrid search can also return lexical matches for chunks without vectors. Before the
+first vectors are stored, `--mode dense` returns no hits and skips embedding the query.
+
+`SearchResults::dense` (`DenseIndexInfo`) reports at least `embedded` of `docs` chunks
+with vectors. Coverage is recorded after each commit. The `state` field indicates
+progress:
+
+* `Embedding` while the run adds vectors or after it stops early.
+* `CapReached` after the run reaches its token cap.
+* `Complete` when finished.
+
+For dense or hybrid queries with partial coverage, `search2` prints the number of
+chunks with vectors and the total number of chunks to stderr.
+
+Each search maps vector IDs to keys in its own generation. An ID identifies a path and
+embedded text, so dense results include an edited chunk only after its new text is
+embedded.
+
+`index2::status` reports the current generation, coverage, and whether embedding is
+active. It also returns the latest `EmbedProgress` with texts embedded and remaining,
+tokens billed, and request count.
 
 ## Vector store measurements
 
-Measured through `vector::CaprockStore` on mhr_vector d7eb201, Caprock's earlier name,
-whose search kernels are those of the pinned Caprock commit. One thread, a warm page
-cache, a VMware VM with 6 cores of an Intel i9-13980HX (AVX2) and 22 GB of RAM.
-Each store was built from vectors in memory (upserts in batches of 1,024, then
-`compact` and `persist`, as a build does for a new store), reopened read-only, and
-searched for the top 10 with no filter. Recall@10 is against an exact f64 cosine
-ranking of every vector. Latencies are the medians of three runs (2,000, 1,000 and
-1,000 queries on the Voyage sets, 500, 300 and 300 on the synthetic set). Memory is
-the resident memory the open store added, disk is the store's directory.
+The measurements used `vector::CaprockStore` with mhr_vector d7eb201. Caprock was then
+called mhr_vector. That revision used the same search kernels as Caprock 5ec18cc.
+Searches ran on one thread with a warm page cache in a
+VMware VM with 6 Intel i9-13980HX cores (AVX2) and 22 GB of RAM.
+
+Each store started with vectors in memory. The build upserted batches of 1,024 vectors,
+then called `compact` and `persist` as for a new store. Searches reopened the store
+read-only and requested the top 10 without filters. Recall@10 uses an exact f64 cosine
+ranking of all vectors as the reference.
+
+Latencies are medians of three runs. Each Voyage set used 2,000, 1,000, and 1,000
+queries. The synthetic set used 500, 300, and 300. Memory measures the increase in
+resident memory after opening the store. Disk measures its directory size.
 
 | Vectors (1,024 dimensions) | Store | Build | Disk | Memory | Open | Median | p99 | Recall@10 |
 |---|---|---|---|---|---|---|---|---|
@@ -624,27 +705,28 @@ the resident memory the open store added, disk is the store's directory.
 | | int8, graph | 192 s | 1,035 MB | 256 MB | 0.24 s | 1.6 ms | 3.0 ms | 0.973 |
 | 1,000,000 synthetic | int8, flat (default) | 130 s | 4,933 MB | 1,033 MB | 0.65 s | 67.0 ms | 87.0 ms | 1.000 |
 
-The recall of the Voyage sets is over 2,000 queries each (doc-comment sentences for
-code, the Cloudflare evaluation questions and page headings for documentation), that
-of the synthetic set over 500. The sets are Caprock's `docs-voyage4-200k` and
-`code-voyagecode4-200k` (see its [benchmarks](https://github.com/mesa-hills-research/caprock/blob/main/docs/benchmarks.md)) and
-its clustered generator (1,000 clusters, spread 0.35, seed 1). Builds write the whole store and
-are bound by the disk, so their times vary with other work on the machine, and earlier
-builds of the code set's int8 store took from 6 to 37 s. The synthetic build includes
-generating the vectors.
+Recall used 2,000 queries per Voyage set. Code queries were doc-comment sentences.
+Documentation queries were Cloudflare evaluation questions and page headings. See the
+[Caprock benchmarks](https://github.com/mesa-hills-research/caprock/blob/main/docs/benchmarks.md)
+for `docs-voyage4-200k` and `code-voyagecode4-200k`. The synthetic set used 500 queries
+and Caprock's clustered generator (1,000 clusters, spread 0.35, seed 1).
 
-Int8 rescoring depth, recall@10 over the same 2,000 queries of each set (the default
-is `max(4k, 40)`, so 40 at k = 10):
+Builds write the whole store and are disk-bound, so other work on the machine affects
+timings. Earlier int8 builds of the code set took 6 to 37 s. The synthetic build
+includes vector generation.
+
+The table shows how int8 rescoring depth affects recall@10 for the same 2,000 queries
+per Voyage set. The default is `max(4k, 40)`, or 40 at k = 10.
 
 | Candidates rescored per segment | 10 | 20 | 32 | 40 | 64 | 100 |
 |---|---|---|---|---|---|---|
 | Documentation chunks | 0.99665 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
 | Code chunks | 0.9954 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
 
-Updating the 199,999-vector store as a build does (open it for writing, upsert 1,000
-vectors, delete 1,000, persist) took 0.13 s to open (it loads the codes), 6 ms to
-apply and 17 ms to persist. A search runs on one thread, and a one-off search (the
-CLI's `search2`) pays the open time first.
+Opening the 199,999-vector store for a build update took 0.13 s including loading
+codes. Upserting 1,000 vectors and deleting 1,000 took 6 ms. Persisting the changes
+took 17 ms. A search runs on one thread. A one-off search like `search2` also incurs
+the opening time.
 
 ## Watchers
 
@@ -653,39 +735,43 @@ CLI's `search2`) pays the open time first.
 | `open_watch[_with](root, state_dir, options, [rules])` | Opens (or creates) a polling watcher's state and reconciles with the tree. Any platform. |
 | `Watcher::next_change(timeout)` | The next pending delta, or `None` when the tree is quiet. |
 | `Watcher::ack(sequence)` | Durable, cumulative acknowledgement. A future sequence is rejected. |
-| `Watcher::snapshot()`, `flush()`, `report()`, `rules_changed()` | The current chunks, persisting the state, the current `Report`, and whether the open applied changed rules. |
+| `Watcher::snapshot()`, `flush()`, `report()`, `rules_changed()` | Get the current chunks, save state, get the current `Report`, or check whether the watcher applied new rules on open. |
 | `watch2::Watcher2::open[_with](root, state_dir, options, [rules])` | The inotify watcher, on Linux. `next_change`, `next_change_to(timeout, writer)` (streams the delta's JSON line), `ack`, `report`, `rules_changed`, `file_count`, and `stats` (timings). |
 
 `open_watch(ROOT, STATE, &options)` holds an OS advisory single-writer lock. State
 contains the complete snapshot, exact per-chunk fingerprints, a monotone sequence, the
-cumulative acknowledgement and pending deltas. A transaction writes a temporary file
-through a buffered writer, flushes, fsyncs, atomically renames and fsyncs the
+cumulative acknowledgement, and pending deltas. A transaction writes a temporary file
+through a buffered writer, flushes, fsyncs, atomically renames, and fsyncs the
 directory. Snapshot and outbox commit together **before** delivery. Pre-rename
 failures do not advance in-memory state and can be retried. If the rename succeeds but
 the directory sync fails, the on-disk outcome is uncertain, and all further operations on
 that `Watcher` return an error. **Drop and reopen it** to recover the actual journal
 before proceeding. A killed writer releases the OS lock automatically.
 
-Reconciliation on open detects changes made while the watcher was down. Polling hashes
-file contents, so same-mtime and same-size edits are not missed, and unchanged files
-reuse cached chunks and exact-byte fingerprints. Reopening reuses this cache only when
-the source SHA-256, the options and an engine digest (the crate version, the chunking
-source files and the locked tree-sitter versions) match. A 75 ms stable-inventory
-debounce survives short `next_change` calls. Each pending delta is returned once per open
-instance, and unacknowledged deltas replay in order after a restart. `ack(sequence)` is
-durable and cumulative, and a future sequence is rejected. `next_change(timeout)` returns
-`None` when quiet. `flush` persists the committed snapshot and journal.
+On open, the watcher reconciles changes made while it was offline. Polling hashes file
+contents to detect edits even if size and mtime stay the same. It reuses cached chunks
+and exact-byte fingerprints for unchanged files. After reopening, reuse requires
+a matching source SHA-256, options, and [engine digest](#compatibility).
 
-`watch2` (`Watcher2`, Linux) keeps the same guarantees with different storage, a
-checkpoint (`watch2.snap`) holding the file table and undelivered deltas, an
-append-only record store with each file version's chunks, and a write-ahead journal
-(`watch2.wal`) appended and fdatasync'ed before a delta is delivered. inotify events
-and metadata reconciliation (size, mtime, ctime, inode, device, with the racy-git rule)
-decide which files to read, so a commit costs in proportion to the change, not the
-repository. A pass that fails leaves its changes for the next call, which reconciles
-the whole tree. A delta that `next_change_to` fails to write stays undelivered, and the
-next call writes it again in full, so a stream whose write failed may hold part of a
-line before it.
+The watcher waits for the inventory to remain stable for 75 ms. This debounce spans
+short `next_change` calls. Each open instance delivers a pending delta once.
+Unacknowledged deltas replay in order after restart. `ack(sequence)` is durable and
+cumulative and rejects future sequences. `next_change(timeout)` returns `None` when
+quiet. `flush` persists the committed snapshot and journal.
+
+On Linux, `watch2` (`Watcher2`) provides the same guarantees using three stores:
+
+* A checkpoint (`watch2.snap`) contains the file table and undelivered deltas.
+* An append-only store keeps chunks for each file version.
+* Before delivering a delta, the watcher appends to the write-ahead journal
+  (`watch2.wal`) and calls `fdatasync`.
+
+`watch2` selects files using inotify events and metadata reconciliation (size, mtime,
+ctime, inode, device, and the racy-git rule). Commit cost scales with the change rather
+than the repository. After a failed pass, the next call reconciles the entire tree
+including pending changes. If `next_change_to` fails to write a delta, it remains
+undelivered. The next call writes it in full, possibly after a partial line in the
+stream.
 
 A change that keeps a chunk's ID but alters its bytes or any other field (range, lines,
 scope, symbol path) emits `changed`, and a content-ID change emits remove plus add. Exact
@@ -702,93 +788,99 @@ processing and deduplicate by sequence, because delivery is at-least-once across
 
 ## Command line
 
-`arko_index_cli` is an example of the crate:
+Run the `arko_index_cli` example with
 `cargo run --release -p arko_index --example arko_index_cli -- COMMAND ...`.
 
 | Command | What it does and prints |
 |---|---|
 | `chunk ROOT` (directory or file) | Every chunk of a directory (or of one file) as one JSON line, in path order, and a `FileMetadata` line before a Markdown file's chunks when it has front matter. |
 | `outline ROOT` | The same partition as `path:start-end<TAB>kind<TAB>symbol_path` lines. A metadata region is `path:start-end<TAB>metadata<TAB>title`. |
-| `index2 ROOT STATE_DIR` | Builds and publishes the disk-resident BM25 index. stderr gets `indexed N chunks, T terms, R runs` and the report summary. With embeddings (`--embed`, or the saved `dense.json` when no `--embed`, `--embed-config` or `--no-embed` is given), it then says how many chunks have vectors and how many texts are left to embed, starts `embed STATE_DIR` as a detached process of the same executable (its output in `STATE_DIR/embed.log`), and returns. Lexical search works at once, and dense coverage fills in. The background run ends with the program that ran `index2` ([The background run](#the-background-run)). `--wait-embeddings` embeds in this process instead, printing a progress line per request, the token summary and the vector store's update, and returns when the run ends. Flags below. |
-| `embed STATE_DIR` | An embedding run in this process, which embeds what the current generation lacks, with the model saved with the index, printing a progress line per request and the summary. `--max-embed-tokens N\|none` replaces the saved cap for this run. SIGINT or SIGTERM stops it after the current request (a second signal at once), and so does the end of the process `--owner-pid PID` (or `ARKO_INDEX_OWNER_PID`) names. It waits for a run in progress to end first. |
-| `status STATE_DIR` | One JSON line, `index2::status`, with the current generation, its chunks, its embeddings with their coverage and `state`, whether a run is embedding (`embedding`), the latest run's progress, and why it was stopped (`stopped`), when it was. stderr gets a summary. |
-| `search2 STATE_DIR QUERY...` | The best hits, up to `--limit` (10), as JSON lines, with the chunk's fields plus `header`, `score`, `lexical_rank`, `dense_rank`. `--text` prints one line per hit, `rank. header  [mode score; ranks]`. A lexical search reads only the postings of the query's terms. Dense and hybrid print the query's tokens on stderr, and the coverage while some chunks have no vector. Flags below. |
-| `index ROOT STATE_DIR` | The first index format, one JSON file that a search loads whole. stderr gets `indexed N chunks` and the report summary. |
-| `search STATE_DIR QUERY...` | Up to ten chunk JSON lines from `index`'s file (the words are joined with spaces). Same tokens, scores and ranking as a lexical `search2` of an `index2` built without `--lexical-scope`. |
-| `watch ROOT STATE_DIR` | A polling watcher on any platform, which hashes the whole tree on every poll. Streams deltas as JSON lines, each acknowledged after it is flushed. Stops after the current batch on SIGINT or SIGTERM, and at once on a second signal (status 130). `--index INDEX_STATE_DIR` also keeps that index current (below). |
+| `index2 ROOT STATE_DIR` | Builds and publishes the disk-resident BM25 index. Prints `indexed N chunks, T terms, R runs` and the report summary to stderr. With embeddings (`--embed` or the saved `dense.json` unless `--embed-config` or `--no-embed` overrides it), also reports chunks with vectors and texts left to embed. It starts `embed STATE_DIR` in a detached copy of the executable and returns. Lexical search works immediately. [The background run](#the-background-run) logs to `STATE_DIR/embed.log` and stops when its owner exits. Use `--wait-embeddings` to embed in this process and wait for completion. It prints progress per request, the token summary, and the vector store update. |
+| `embed STATE_DIR` | Waits for any active run and embeds missing texts in this process using the saved model. Prints progress per request and a summary. `--max-embed-tokens N\|none` overrides the saved cap for this run. SIGINT, SIGTERM, or the exit of the owner specified by `--owner-pid PID` or `ARKO_INDEX_OWNER_PID` stops the run after its current request. A second signal stops it immediately. |
+| `status STATE_DIR` | Prints `index2::status` as one JSON line and a summary to stderr. Includes the current generation, chunks, embeddings, coverage, and `state`. `embedding` indicates an active run. Also reports the latest progress and any stop reason (`stopped`). |
+| `search2 STATE_DIR QUERY...` | Prints up to `--limit` hits (default 10) as JSON lines. Each includes the chunk's fields plus `header`, `score`, `lexical_rank`, and `dense_rank`. `--text` prints `rank. header  [mode score; ranks]` per hit. Lexical search reads only the postings for the query terms. Dense and hybrid searches print the query token count to stderr if the index has any vectors. They also report coverage if any chunks lack vectors. See flags below. |
+| `index ROOT STATE_DIR` | Writes the original index format. Each search loads the entire JSON file. Prints `indexed N chunks` and the report summary to stderr. |
+| `search STATE_DIR QUERY...` | Joins the query words with spaces and returns up to ten chunks from `index` as JSON lines. Tokens, scores, and ranking match a lexical `search2` on an `index2` built without `--lexical-scope`. |
+| `watch ROOT STATE_DIR` | Polls on any platform and hashes the whole tree on each poll. Streams deltas as JSON lines and acknowledges each delta after flushing it. SIGINT or SIGTERM stops the watcher after the current batch. A second signal stops it immediately (status 130). `--index INDEX_STATE_DIR` also keeps that index current (see below). |
 | `watch2 ROOT STATE_DIR` | Inotify plus metadata reconciliation on Linux, otherwise as `watch`. stderr also gets a JSON line with the file count and timings at start, and one with the sequence and timings per delta. |
 | `bench-scan ROOT` | On Unix, one JSON line of timings of the scan primitives a watcher pass needs. |
 | `--help`, `-h` | Usage on stderr. |
 
-`chunk`, `outline`, `index`, `index2`, `watch`, `watch2` and `bench-scan` take the file
-selection flags, `--respect-ignore`, `--exclude PATTERN`, `--include PATTERN`
-(repeatable) and `--report FILE` (which `bench-scan` ignores). `--opt=value` works, and
-`--` ends the flags. Those commands also take `--front-matter-description`
-(`Options::front_matter_description`). `index2` and `search2` also take the flags below.
+`chunk`, `outline`, `index`, `index2`, `watch`, `watch2`, and `bench-scan` accept
+`--respect-ignore`, `--exclude PATTERN`, `--include PATTERN`, and `--report FILE`. You
+can repeat pattern flags. `bench-scan` ignores `--report FILE`. These commands also
+take `--front-matter-description` (`Options::front_matter_description`). Use
+`--opt=value` or separate arguments and `--` to end the options. Additional `index2`
+and `search2` flags appear below.
 
-`watch` and `watch2` take `--index INDEX_STATE_DIR`, and they then also keep that index2
-state current. When a poll finds the tree quiet after deltas, they rebuild it with their
-file selection flags, `--lexical-scope` when given (pass it when the index was built
-with it), and the embedding model saved there (choose one with `index2 --embed` first),
-and a thread of the watcher embeds each new generation, a run after each rebuild,
-continuing a run a rebuild superseded. stderr gets a line per rebuild,
-`arko_index: index rebuilt: N chunks; dense: E have vectors, T distinct texts to embed`,
-and a progress line per embedding request. A rebuild that fails prints
-`arko_index: index rebuild: <error>` and is tried again at the first quiet poll five
-seconds later. On a start with an existing index the thread continues its embedding,
-and the index is rebuilt at the first quiet poll, because a change acknowledged before
-the last process rebuilt for it isn't delivered again. A signal, or an error that ends
-the watcher, stops the embedding after its current request.
+Use `--index INDEX_STATE_DIR` with `watch` or `watch2` to keep an `index2` index
+current. After deltas, the first quiet poll triggers a rebuild with the watcher's file
+selection flags. Pass `--lexical-scope` if the index uses it. Set a model with
+`index2 --embed` first to reuse it during rebuilds. A watcher thread embeds each new
+generation after rebuilding and continues any superseded run.
+
+Each rebuild prints
+`arko_index: index rebuilt: N chunks; dense: E have vectors, T distinct texts to embed`
+to stderr followed by progress per embedding request. A failed rebuild prints
+`arko_index: index rebuild: <error>`. The watcher retries at the first quiet poll after
+five seconds.
+
+On startup with an existing index, the thread continues embedding and the watcher
+rebuilds on the first quiet poll. This covers changes acknowledged before the previous
+process could rebuild because those deltas won't replay. A signal or an error that ends
+the watcher stops embedding after the current request.
 
 ### The background run
 
-The `embed` process that `index2` starts belongs to an owner, the program that ran
-`index2`. On Unix that is the leader of `index2`'s session (the terminal's shell, or the
-harness that started the session), so the `sh -c` that tools and harnesses often run a
-command through, which exits with `index2`, doesn't end it. When the session leader is
-init or `index2` itself, it is `index2`'s parent. On Windows it is the parent process.
-`--owner-pid PID` on `index2` (or `ARKO_INDEX_OWNER_PID`) names another owner, and
-`--owner-pid 0` names none, and the run then goes on to the end. `embed` and
-`index2 --wait-embeddings` have no owner unless one is given.
+The `embed` process started by `index2` normally runs until the program that launched
+`index2` exits. Use `--owner-pid PID` on `index2` or `ARKO_INDEX_OWNER_PID` to choose
+the owner. `--owner-pid 0` removes ownership so the run can continue to completion.
+`embed` and `index2 --wait-embeddings` have no default owner.
 
-The run checks its owner every second. When the owner has ended, the run stops after
-its current request, as on a signal, and logs the reason to `embed.log`, and `status`
-reports it. If that request is still running 30 s later, the process exits without it.
-What earlier requests embedded is in the cache and the store either way, and the next
-run continues from it. An owner is recognized by its process id and start time on Linux
-and macOS (other Unix systems check the id only), so a process that later gets the same
-id isn't taken for it, and on Windows by a handle held to it.
+* Unix defaults to the session leader (usually the terminal shell or the harness that
+  started the session). A short-lived `sh -c` wrapper can exit with `index2` without
+  stopping the run. If the session leader is init or `index2` itself, the parent of
+  `index2` becomes the owner.
+* Windows defaults to the parent process.
 
-The process runs in a session of its own (on Windows, detached in a new process group),
-in the state directory, with its standard input and output on `/dev/null` and its errors
-in `embed.log`. On Unix every other descriptor it would inherit from `index2` is closed
-when it starts, so a lock or pipe the caller passed to `index2` is released when `index2`
-exits. On Windows `index2`'s standard handles aren't inherited, so a caller reading
-`index2`'s output sees it end, but other inheritable handles `index2` received from its
-caller still pass to the run until it ends.
+The run checks its owner every second. Linux and macOS compare both PID and start time
+to detect PID reuse. Other Unix systems check only the PID. Windows holds a handle to
+the owner.
 
-The stdout of `chunk`, `search`, `search2` (without `--text`), `watch` and `watch2`
-carries only JSON lines, and diagnostics, token counts included, go to stderr. Errors
-print `arko_index: <message>` and exit with status 1. stderr lines from the report start
-with `arko_index: `. Index files are durable and can be searched after a restart without
-the source tree. An index writer takes an advisory lock, so a concurrent writer fails
-fast while readers keep using the last published snapshot. The state directory must not
-equal or contain the source root. Putting it inside the root is supported, and the walk
-skips it.
+If the owner exits, the run stops after its current request just as on a signal. It
+logs the reason to `embed.log` and `status` reports it. If the request is still running
+after 30 s, the process exits without waiting for it. Earlier results stay in the cache
+and store for the next run.
 
-Worker threads default to the CPUs the process may use (`ARKO_INDEX_THREADS`
-overrides), and chunk output is identical at any thread count. The CLI (not the library)
-sets glibc's mmap threshold to 1 MB unless `MALLOC_MMAP_THRESHOLD_` is set, which lowers
-peak memory.
+The process runs in its own session in the state directory (detached in a new process
+group on Windows). It redirects stdin and stdout to `/dev/null` and stderr to
+`embed.log`. Unix closes all other inherited descriptors on startup, so locks and pipes
+passed to `index2` are released when it exits. Windows doesn't inherit standard
+handles, so readers see the end of `index2` output. Other inheritable handles from the
+caller stay open until the run ends.
+
+`chunk`, `search`, `search2` without `--text`, `watch`, and `watch2` write only JSON
+lines to stdout. Diagnostics and token counts go to stderr. Report lines start with
+`arko_index: `. Errors print `arko_index: <message>` and exit with status 1.
+
+After restarting, you can search a saved index without the source tree. An advisory
+lock makes concurrent writers fail immediately while readers keep using the last
+published snapshot. The state directory can't equal or contain the source root. It can
+be inside the root because the walk skips it.
+
+The worker count defaults to all CPUs available to the process. Override it with
+`ARKO_INDEX_THREADS`. Chunk output is identical at any thread count. To reduce peak
+memory, the CLI sets glibc's mmap threshold to 1 MB unless `MALLOC_MMAP_THRESHOLD_` is
+set. The library doesn't change it.
 
 | `index2` flag | Effect |
 |---|---|
-| `--embed MODEL` | Embed with `MODEL`, a Voyage model (`voyage-code-4`), `voyage:MODEL`, `local`, `local:NAME`, `local:PRECISION` or `local:NAME:PRECISION` (a [local model](arko_index-local-embeddings.md) in `int8`, the default, or `f32`, with `--features local-embed`), each optionally followed by `:DEVICE` (`auto`, `cpu`, `gpu`, `cuda` or `wgpu`, for this command and its background embedding, with a GPU running `f32` by default, `f16` or `bf16`, with `local-embed-cuda` or `local-embed-gpu`), or `hash` (offline, for trying things out). Saved in `dense.json`. Needs `VOYAGE_API_KEY` for Voyage. |
+| `--embed MODEL` | Saves the model in `dense.json`. For Voyage, use a model name like `voyage-code-4` or `voyage:MODEL` and set `VOYAGE_API_KEY`. For a [local model](arko_index-local-embeddings.md), use `local`, `local:NAME`, `local:PRECISION`, or `local:NAME:PRECISION` with `--features local-embed`. CPU precision is `int8` by default or `f32`. Append `:DEVICE` (`auto`, `cpu`, `gpu`, `cuda`, or `wgpu`) for this command and its background process. GPU support requires `local-embed-cuda` or `local-embed-gpu`. GPUs default to `f32` and support `f16` or, on CUDA, `bf16`. Use `hash` for offline experiments. |
 | `--dimensions N` | Vector dimensions (256, 512, 1024 by default, or 2048 for voyage-code-4, and only 768 for local models). |
 | `--embed-text source\|path-source\|path-scope-source` | What each chunk's embedded text holds besides its source (default `path-scope-source`). Saved in `dense.json`. |
 | `--embed-config FILE` | Take the settings from a file in the format of `dense.json`. `--dimensions` applies after it, checked against the file's model. With `--embed` it is an error (`--embed and --embed-config both choose the model: give one`). |
-| `--quantize f32\|int8` | Vector codes held in memory, `int8` (the default) or `f32`, exact at 4 bytes per dimension. Saved in `dense.json`. |
-| `--vector-index flat\|graph` | How dense search finds candidates, `flat` (the default) or `graph`, which adds Vamana graphs for very large indexes. Saved in `dense.json`. |
+| `--quantize f32\|int8` | Keep vector codes in memory as `int8` (default) or `f32` (exact, 4 bytes per dimension). Saved in `dense.json`. |
+| `--vector-index flat\|graph` | Choose how dense search finds candidates. `flat` (default) scans the codes. `graph` adds Vamana graphs for very large indexes. Saved in `dense.json`. |
 | `--max-embed-tokens N\|none` | The token cap of each embedding run (default none). Saved in `dense.json`. |
 | `--no-embed` | Build lexically and remove `dense.json` (the cache stays). |
 | `--wait-embeddings` | Embed in this process after publishing, and return when the run ends (by default a background process embeds). |
@@ -836,7 +928,7 @@ now in 23 requests, 776862 tokens`.
 | `--limit N`, `--candidates N` | Results (10) and hybrid candidates per side (50). |
 | `--fusion rrf\|linear`, `--rrf-k K`, `--lexical-weight W`, `--dense-weight W` | Fusion (RRF, k 60, weights 1, linear weight 0.5). |
 | `--path-prefix P`, `--language L` | Filters. A path prefix is a folder or a file, matched by whole components. |
-| `--text` | One line per hit, with the rank, header, mode, score and ranks. |
+| `--text` | One line per hit, with the rank, header, mode, score, and ranks. |
 
 ```text
 $ $CLI search2 --text --limit 2 ./index-state effective_max_input_tokens input limit
@@ -845,60 +937,75 @@ $ $CLI search2 --text --limit 2 ./index-state effective_max_input_tokens input l
 arko_index: query embedded with hash/hash-v1 (256 dimensions): 7 tokens
 ```
 
-`dense_live_check` is a second example. It builds an index with Voyage embeddings of
-a small corpus and runs the retrieval evaluation in the three modes, printing ranks,
-scores and tokens (`--dry-run` only counts tokens). It spends Voyage tokens, unless
-`--model local` runs a local model. See the file's header and the
+`dense_live_check` builds an index with Voyage embeddings for a small corpus and
+evaluates all three modes. It prints ranks, scores, and token counts. Use `--dry-run` to
+count tokens only. The example spends Voyage tokens unless you run a local model with
+`--model local`. See the file header and
 [retrieval evaluation](arko_index-evaluation.md#retrieval-evaluation).
-`local_embed_bench` (feature `local-embed`) measures a local model's throughput on a
-tree at chosen thread counts and, with `--index STATE`, the size of an index built
-with it. `local_embed_device_bench` measures a device and precision (`--device`,
-`--precision`, `--batch-tokens`) over a fixed corpus of rendered chunks, and compares a
-sample's vectors with a saved reference run's.
+
+`local_embed_bench` (feature `local-embed`) measures local model throughput on a tree
+at selected thread counts. Add `--index STATE` to measure index size too.
+`local_embed_device_bench` measures a device and precision on a fixed corpus of
+rendered chunks (`--device`, `--precision`, `--batch-tokens`). It compares sample
+vectors with a saved reference run.
 
 ## Environment variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `ARKO_INDEX_THREADS` | The CPUs the process may use (`available_parallelism`, which honours affinity masks and cgroup quotas) | Worker threads for chunking, `index2` and `watch2`'s parallel passes (`threads()`). |
-| `ARKO_INDEX_WINDOW_MB` | 32 MB of source per thread | Reorder window of the ordered parallel map, how far workers may run ahead of the output. |
+| `ARKO_INDEX_THREADS` | Number of CPUs available to the process. `available_parallelism` honours affinity masks and cgroup quotas. | Worker count for chunking, `index2`, and parallel passes in `watch2` (`threads()`). |
+| `ARKO_INDEX_WINDOW_MB` | 32 MB of source per thread | Limits how far workers may run ahead of the output in the ordered parallel map. |
 | `ARKO_INDEX_INDEX_MEM_MB` | 256 | `index2`'s postings memory budget in the CLI before spilling to runs. |
 | `ARKO_INDEX_STATS` | Unset | When set, `index2` prints per-phase timings to stderr. |
 | `MALLOC_MMAP_THRESHOLD_` | Unset, and the CLI sets 1 MB | glibc's own variable. When it is set, the CLI leaves the threshold to glibc. |
 | `HF_HOME` | `~/.cache/huggingface` | Examples only (through hf-hub). Local models are downloaded into `$HF_HOME/hub`. |
 | `VOYAGE_API_KEY` | Unset | Examples only (through arko_ai's `EmbeddingClient::from_env`). The key for embedding with Voyage. The library reads no credentials. |
 | `ARKO_INDEX_OWNER_PID` | Unset | The owner of an embedding run in the CLI when no `--owner-pid` is given (`0` for none). |
-| `ARKO_INDEX_EMBED_DEVICE` | Unset (`auto`) | The device of local models in the CLI (`auto`, `cpu`, `gpu`, `cuda`, `wgpu`) when no `--embed` value names one. |
-| `CUDA_PATH` | Unset, which tries `/usr/local/cuda`, `/opt/cuda`, or `/usr` with `nvcc` | With `local-embed-cuda`, the CUDA toolkit folder whose `include/` the kernels compile against. |
+| `ARKO_INDEX_EMBED_DEVICE` | Unset (`auto`) | Selects the device for local models in the CLI (`auto`, `cpu`, `gpu`, `cuda`, or `wgpu`) unless `--embed` specifies one. |
+| `CUDA_PATH` | Unset. Tries `/usr/local/cuda`, `/opt/cuda`, or `/usr` with `nvcc`. | With `local-embed-cuda`, the CUDA toolkit folder. Kernels compile against headers in its `include/` directory. |
 | `ARKO_INDEX_HASH_DELAY_MS` | 0 | Examples only. The offline `hash` embedder waits this long per request, to try background embedding at the pace of a real model. |
 
 ## Parsing
 
-Parsing uses [Mesquite](https://github.com/mesa-hills-research/mesquite)
-(a Git dependency pinned to commit fef5b10 in `Cargo.toml`), a pure, safe Rust port of
-tree-sitter 0.25.10 and 58 grammars, so the library needs no C compiler. Its libraries keep
-tree-sitter's names (`tree_sitter`, `tree_sitter_rust`, ...). The port pins the grammar
-versions, since an upgrade changes chunk boundaries and IDs. The grammars of the original nine
-languages are the versions this crate used with the C library, tree-sitter-rust 0.24.2,
--python 0.25.0, -typescript 0.23.2 (TypeScript and TSX), -javascript 0.25.0, -go 0.25.0,
--java 0.23.5, -c 0.24.2 and -cpp 0.23.4. Mesquite fixes the Kotlin scanner's endless
-loop on an annotation at the end of a file and the Markdown scanner's overflow at 255
-nested blocks. Its `Parser::parse` returns no tree when a lexer or scanner keeps advancing
-at the end of the input (2^20 times in one token), a guard the C library lacks.
-[arko_index tests and evaluation](arko_index-evaluation.md#the-pure-rust-parser)
-has the checks of the switch.
+arko_index uses [Mesquite](https://github.com/mesa-hills-research/mesquite) 0.26.0 and
+its grammar crates from crates.io. Mesquite ports tree-sitter 0.25.10 and 58 grammars
+to pure, safe Rust. Its libraries keep tree-sitter's names (`tree_sitter`,
+`tree_sitter_rust`, ...). The library needs no C compiler.
 
-Dense search stores its vectors with [Caprock](https://github.com/mesa-hills-research/caprock) (a Git dependency pinned to
-commit 5ec18cc in `Cargo.toml`), also pure, safe Rust.
+Mesquite pins grammars because upgrades change chunk boundaries and IDs. The original
+nine languages use the same versions as the C library did:
 
-The `local-embed` feature (off by default) adds `dense::local`, embedding models run on
-the CPU, with gemm, rayon, tokenizers (fancy-regex engine) and libm, all pure Rust, so
-the library still needs no C compiler. `local-embed-gpu` and `local-embed-cuda` (off)
-add GPUs through burn 0.21, also pure Rust. CUDA loads the driver and NVRTC when it
-starts and compiles its kernels at run time, so building needs no CUDA toolkit. See
-[arko_index local embeddings](arko_index-local-embeddings.md). The examples use arko_ai
-for Voyage, a dev-dependency whose dependencies need a C compiler, so building the tests
-and examples needs one.
+| Grammar | Version |
+|---|---|
+| tree-sitter-rust | 0.24.2 |
+| tree-sitter-python | 0.25.0 |
+| tree-sitter-typescript (TypeScript and TSX) | 0.23.2 |
+| tree-sitter-javascript | 0.25.0 |
+| tree-sitter-go | 0.25.0 |
+| tree-sitter-java | 0.23.5 |
+| tree-sitter-c | 0.24.2 |
+| tree-sitter-cpp | 0.23.4 |
+
+Mesquite fixes an infinite loop in the Kotlin scanner on an annotation at end of file
+and an overflow in the Markdown scanner at 255 nested blocks. Unlike the C library,
+`Parser::parse` returns no tree if a lexer or scanner advances 2^20 times at end of
+input in a single token. See
+[arko_index tests and evaluation](arko_index-evaluation.md#the-pure-rust-parser) for
+the comparison with the C library.
+
+Dense search stores vectors with
+[Caprock](https://github.com/mesa-hills-research/caprock) 0.1.0 from crates.io. Caprock
+also uses pure, safe Rust.
+
+`local-embed` adds CPU embedding models in `dense::local` using gemm, rayon, tokenizers
+(fancy-regex engine), and libm. `local-embed-gpu` and `local-embed-cuda` add GPU support
+through burn 0.21. All three features are off by default and use pure Rust. The CUDA
+backend loads the driver and NVRTC at startup and compiles kernels at run time, so
+building needs no CUDA toolkit. See
+[arko_index local embeddings](arko_index-local-embeddings.md).
+
+The examples use arko_ai as a dev-dependency for Voyage. Its dependencies require a C
+compiler, so building the tests and examples requires one too.
 
 ## Defaults
 
@@ -930,7 +1037,7 @@ and examples needs one.
 | Render version (`RENDER_VERSION`) | 1: path, scope, trimmed source |
 | Embedding cache compaction | When the model's cache holds more than twice the index's distinct texts plus 1,024 records |
 | Local model (CLI `--embed local`) | `nomic-ai/CodeRankEmbed` at commit `3c4b608`, 768 dimensions, int8 |
-| Local embedder (`LocalEmbedder`) | Int8 (`Precision::Int8`) on the CPU (`Device::Auto`), `threads()` workers, 8,192 tokens per forward pass, 256 texts per request, longer texts in windows of 8,192 tokens. On a GPU, `f32`, 4,096 padded tokens per forward pass, 1,024 texts and eight passes per request |
+| Local embedder (`LocalEmbedder`) | Int8 (`Precision::Int8`) on the CPU (`Device::Auto`), `threads()` workers, 8,192 tokens per forward pass, 256 texts per request, longer texts in windows of 8,192 tokens. On a GPU, `f32`, 4,096 padded tokens per forward pass, 1,024 texts, and eight passes per request |
 | Voyage adapter (examples) | 1,000 texts and 320,000 tokens per request for voyage-code-4, and 4 retries of transient failures |
 
 ## On-disk state
@@ -941,8 +1048,12 @@ directory that holds it) and `report.json` (the last walk's report).
 | Writer | Files |
 |---|---|
 | `search::index` | `index.json` (version 1), `.index.lock` |
-| `index2::index`, `index2::build` | `CURRENT2` (the name of the current generation), `.index.lock`, `.embed.lock`, `index2-<stamp>-<pid>/` with `meta.json` (version 2, with `dense`, whether the generation has embeddings, `false` when absent), `lens.dat`, `docs.off`, `docs.dat`, `terms.dat`, `terms.idx`, `post.dat`, `files.dat` (each file's first document and path, for filters), and with embeddings also `dense.json` (`DenseIndexInfo`, version 2, naming the vector store, with the coverage when published), `vkeys.dat` (per document, by vector id, the 128-bit id big-endian, then the document as u32), `vhash.dat` (per document, in order, its embedded text's 32-byte hash) and `embed.spool` (the texts the cache lacked, removed when every one is embedded). Older generations are removed after a switch, or by a later build when one cannot be removed then. |
-| `index2::build` with embeddings, `index2::embed` | `vectors-<digest>/`, the vector store (Caprock's files, `CURRENT`, manifests, segments, tombstones, `LOCK`), updated in place by embedding runs and shared by the generations. Also `dense.json` (`DenseConfig`, version 1: the model and settings the CLI's later builds follow), `embed-cache/<model key>/` (`cache.json` with the full descriptor and the epoch, `keys.<epoch>` with 32-byte text hashes, `vectors.<epoch>` with the vectors as returned, appended and fsynced per request), and `embed-progress.json` (version 1: the generation the latest run embeds, its `state`, `EmbedProgress` and the reason it was stopped, replaced after each commit of the store). The CLI's background run writes `embed.log`. |
+| `index2::index`, `index2::build` | `CURRENT2` (current generation name), `.index.lock`, `.embed.lock`, and `index2-<stamp>-<pid>/`. The next rows list the files in each generation. Old generations are removed after switching or on a later build if removal fails. |
+| Each generation | `meta.json` (version 2, `dense` indicates embeddings and defaults to `false`), `lens.dat`, `docs.off`, `docs.dat`, `terms.dat`, `terms.idx`, `post.dat`, `files.dat` (first document and path per file for filtering). |
+| Generations with embeddings | `dense.json` (`DenseIndexInfo` version 2, vector store and coverage at publication). `vkeys.dat` lists documents by vector ID (big-endian 128-bit ID followed by a u32 document number). `vhash.dat` stores each document's 32-byte embedded text hash in document order. `embed.spool` contains texts missing from the cache until all have been embedded. |
+| `index2::build` with embeddings, `index2::embed` | `vectors-<digest>/` holds Caprock's `CURRENT`, manifests, segments, tombstones, and `LOCK`. Generations share the store and embedding runs update it in place. `dense.json` (`DenseConfig` version 1) saves the model and settings for later CLI builds. The CLI background process writes `embed.log`. |
+| Embedding cache | `embed-cache/<model key>/` holds `cache.json` (full descriptor and epoch), `keys.<epoch>` (32-byte text hashes), and `vectors.<epoch>` (vectors as returned). Each request appends vectors and calls `fsync`. |
+| Embedding progress | `embed-progress.json` (version 1) identifies the latest run's generation, `state`, `EmbedProgress`, and stop reason. The run replaces this file after every store commit. |
 | The examples' local models | Hugging Face cache, outside the state, in `$HF_HOME/hub/models--<org>--<name>/` with `snapshots/<commit>/` (the files) and `blobs/`. |
 | `open_watch` | `watch.json` (version 1: snapshot, fingerprints, sequence, acknowledgement, pending deltas, rules, and the engine-qualified parse cache) |
 | `Watcher2` | `watch2.snap` (version 3), `watch2.recs.N`, `watch2.wal` |
@@ -951,41 +1062,44 @@ Writers take an advisory lock on the state (the marker, or `.index.lock`), so a 
 writer fails fast with an error that downcasts to `arko_index::StateInUse`. Any other
 lock failure, such as a file system without working locks, is reported as it is. An
 embedding run takes `.embed.lock` and waits for one in progress.
-Commits write a temporary file, fsync it, rename it and fsync the directory (on Unix).
+Commits write a temporary file, fsync it, rename it, and fsync the directory (on Unix).
 
 ### Compatibility
 
-arko_index is unpublished, and its on-disk data has no compatibility
-guarantee between versions. An index or watcher state from an earlier build may be
-refused (`watch2` refuses a version 2 snapshot and asks for a rebuild) or rebuilt. A
-watcher's parse cache is reused only when the engine digest (the crate version, the
-chunking sources and the locked tree-sitter versions) and `max_bytes` match. Otherwise
-the files are parsed again, without spurious deltas, except once for chunk format 2:
-chunks that gain a `scope` are delivered as `changed`. The engine digest also changes
-with `Options::front_matter_description`, and with the Mesquite commit (the move
-to fef5b10 rebuilds the watchers' cached chunks once). An index2 generation from before
-this version loads and searches lexically, and filters need its `files.dat` (rebuild to
-filter). Saved files with embeddings carry versions (`dense.json` 1, the generation's
-`dense.json` 2, `cache.json` 1, and Caprock's own format versions) and new fields get
-serde defaults. A generation from before embedding runs (no `vhash.dat`) is searched as
-before, its `state` read as `Complete`, and `index2::embed` asks for a rebuild. A
-generation whose vectors an earlier version stored (its `dense.json` is version 1)
-searches lexically with `--mode lexical`, and dense and hybrid search
-(the CLI's default) ask for a rebuild before embedding the query. The rebuild takes the
-vectors from the embedding cache. A build replaces a vector store it cannot use
-(damaged, missing a file, or in a format this version cannot read) with a new one, from
-the embedding cache. The stores of arko_index versions that used mhr_vector, Caprock's
-earlier name, are in such a format. Dense search asks for a rebuild, and the first build
-replaces them. The SQLite
-databases of the earlier, model-chunked arko_index are not readable by this crate.
+arko_index doesn't guarantee on-disk compatibility between versions. An earlier index
+or watcher state may be rejected or rebuilt. For example, `watch2` rejects version 2
+snapshots and requests a rebuild.
+
+A watcher reuses cached parses only if `max_bytes` and the engine digest match. The
+digest includes the crate version, chunking sources, and locked Mesquite parser and
+grammar versions. It also changes with `Options::front_matter_description`.
+Reparsing doesn't cause spurious deltas. On the first upgrade to chunk format 2, chunks
+that gain a `scope` appear as `changed`.
+
+Older `index2` generations support lexical search. Filters require `files.dat`, so
+rebuild if it's missing. Saved embedding files carry format versions. The index uses
+`dense.json` version 1, the generation uses `dense.json` version 2, `cache.json` uses
+version 1, and Caprock versions its own files. New fields have serde defaults.
+
+* A generation from before embedding runs lacks `vhash.dat`. Searches still work and
+  treat `state` as `Complete`. `index2::embed` requests a rebuild.
+* If the generation's `dense.json` is version 1, use `--mode lexical`. Dense and hybrid
+  search (the CLI default with embeddings) request a rebuild before embedding the
+  query. Rebuilding reuses vectors from the embedding cache.
+* If the vector store is damaged, incomplete, or in an unreadable format, a build
+  replaces it from the embedding cache. This includes stores from versions that used
+  mhr_vector before it became Caprock. Dense search requests a rebuild and the first
+  build replaces the store.
+* This crate can't read SQLite databases from the earlier arko_index that used a model
+  for chunking.
 
 ## Platforms
 
-Linux is the primary platform, where every command and test runs. macOS has everything
-but `watch2` (inotify). On Windows the crate compiles, the watchers' directory fsync is
-skipped (Windows cannot open a directory as a file), and `bench-scan` and `watch2` are
-unavailable. The CI tests the crate on macOS and only compiles it on Windows. The
-identity checks and measurements behind these docs were made on Linux.
+Linux is the primary platform. All commands and tests run there, including the identity
+checks and measurements reported here. macOS supports everything except `watch2`
+(inotify). Windows lacks `bench-scan` and `watch2`. Watchers skip directory `fsync` on
+Windows because directories can't be opened as files. CI runs the crate tests on macOS.
+On Windows it compiles the crate and runs only the local model tests.
 
 ## Trade-offs
 
@@ -993,18 +1107,18 @@ identity checks and measurements behind these docs were made on Linux.
   filesystem I/O), and `watch2` is the incremental alternative on Linux.
 * `search` loads the entire JSON index, and `search2` reads only the query terms'
   postings.
-* Dense search is opt-in and costs tokens to build and per query. A search holds every
-  vector's int8 codes in memory (1 KB per chunk at 1,024 dimensions) and scans them
-  all on one thread, so its time grows with the index, and `--vector-index graph` is the
-  alternative for millions of chunks. A one-off search (the CLI's `search2`) also
-  loads the codes first. An embedding run holds about 300 bytes per chunk in memory
-  (text hashes, vector keys and the cache index) besides the store's codes, and the
-  texts to embed are spooled to disk.
-* Until a run has embedded a generation, dense and hybrid search cover only the chunks
-  with a vector. The coverage a search reports is what the run recorded after its last
-  commit. A build counts the vectors its generation already has when it publishes, and
-  one that overlaps the first step of the previous generation's run can count a few
-  vectors that run then removes, and the generation's own run corrects the count.
+* Dense search is opt-in and uses tokens at build time and per query. By default a
+  single thread scans every vector's int8 codes in memory (1 KB per chunk at 1,024
+  dimensions).
+  Search time grows with the index. For millions of chunks, consider
+  `--vector-index graph`. A one-off search like `search2` must also load the codes. An
+  embedding run needs about 300 bytes of memory per chunk for text hashes, vector
+  keys, and the cache index in addition to the codes. It spools texts to disk.
+* Until embedding finishes, only chunks with vectors participate in dense ranking.
+  Hybrid search can still find other chunks lexically. Searches report coverage as of
+  the last commit. When publishing, a build counts the vectors its generation already
+  has. If it overlaps the previous generation's first embedding step, it may count a
+  few vectors that step then removes. The new generation's run corrects the count.
 * C/C++ recovery is heuristic, not a C preprocessor. Tiny merged definitions can lose
   retrieval concentration.
 * The first `watch2` delta of a large tree is one JSON line holding every chunk.

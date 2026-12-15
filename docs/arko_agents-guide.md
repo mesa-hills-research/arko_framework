@@ -1,38 +1,43 @@
 # arko_agents guide
 
-This guide covers arko_agents in depth. An `AgentConfig` describes an agent with its role
-and instructions, model, tools, and approval and error policies. A `Task` holds one run's
-conversation and state. `AgentRuntime` runs a task as a Tokio task, streams `AgentEvent`s,
-and accepts `UserCommand`s for approvals, answers, error recovery, context updates,
-cancellation, and suspension. [arko_workflows](arko_workflows-guide.md) builds multi-agent
-orchestration on this crate. The [README](../arko_agents/README.md) shows how to add the
-crate and runs a first task, and the [reference map](reference-map.md#arko_agents) lists
-every setting's default.
+An `AgentConfig` defines the agent's role, instructions, model, tools, and approval and
+error policies. A `Task` holds the conversation and state for one run. `AgentRuntime`
+runs it as a Tokio task and streams `AgentEvent`s. Send `UserCommand`s to approve calls,
+answer questions, recover from errors, update the context, or cancel or suspend a task.
+
+The [README](../arko_agents/README.md) shows how to add the crate and run your first
+task. The [reference map](reference-map.md#arko_agents) lists the default for each
+setting. Use [arko_workflows](arko_workflows-guide.md) to coordinate several agents.
 
 ## Events and commands
 
 `run_task` returns the event receiver, the command sender, and a join handle that
-resolves to the task in its final state. `TaskStreamEnd` is the last event of a run. Keep
-receiving events until then. The channel holds 100 events and the runtime waits while it
-is full, and if the receiver is dropped, the run ends with `ArkoAgentsError::ChannelSend`
-instead of returning the task. Keep the command sender alive too, because when every sender has
-been dropped, the runtime returns the task as `Interrupted`. Tools only hold weak senders.
+resolves to the task in its final state. Keep receiving events until `TaskStreamEnd`,
+the last event of the run. The channel holds 100 events. The runtime waits while it's
+full. If you drop the receiver, the run ends with `ArkoAgentsError::ChannelSend`
+instead of returning the task.
+
+Keep the command sender alive too. Tools hold only weak senders, so the runtime returns
+the task as `Interrupted` once you drop the last sender.
 
 The task's working directory is the agent's workspace. File tools resolve relative paths
 against it, and paths outside it are rejected by default (see
 [Approvals and workspace paths](#approvals-and-workspace-paths)). A relative working
 directory is resolved against the process's current directory.
 
-The `arko_agents_cli` example runs one agent from a JSON configuration, with interactive
-approvals, answers, and error recovery (the README shows how to run it). Its options include `--tool-calling-mode native|output_based`,
-`--simplified-tool-events false` (output-based calls also reported parameter by
-parameter, `true` by default), `--mcp-config PATH`,
-`--openai-auth-json PATH` (ChatGPT OAuth from a Codex `auth.json`, and the `OPENAI_OAUTH_*`
-variables are then not read), `--save-task-state PATH` (the final task as JSON), and the
-opt-in `--user-command-timeout SECONDS`, after
-which a task waiting for a command is returned `Interrupted`. Without it the task waits
-until a command arrives. The example loads a `.env` file and then reads other credentials
-from the environment with `LLMClient::from_env()`.
+The `arko_agents_cli` example runs one agent from a JSON configuration. You can approve
+calls, answer questions, and handle errors interactively. See the README for how to run
+it. The example loads a `.env` file and uses `LLMClient::from_env()` to read credentials
+from the environment. Its options include:
+
+| Option | Effect |
+| --- | --- |
+| `--tool-calling-mode native\|output_based` | Selects the tool calling mode. |
+| `--simplified-tool-events false` | Reports output-based calls parameter by parameter too. Defaults to `true`. |
+| `--mcp-config PATH` | Sets the path to the MCP configuration. |
+| `--openai-auth-json PATH` | Reads ChatGPT OAuth credentials from a Codex `auth.json` instead of the `OPENAI_OAUTH_*` variables. Other credentials still come from the environment. |
+| `--save-task-state PATH` | Saves the final task as JSON. |
+| `--user-command-timeout SECONDS` | Returns the task as `Interrupted` if a command doesn't arrive in time. By default the task waits indefinitely. |
 
 ## Agent configuration
 
@@ -62,82 +67,91 @@ as JSON:
 | `role_description`, `instructions` | Required | The system prompt's role and instructions sections. |
 | `llm_config` | Required | Model and `GenerationConfig`. See [Saved tasks and configurations](#saved-tasks-and-configurations). |
 | `tool_config` | `complete_task` only, native tool calling, 20-minute tool time limit | Available tools, tool calling mode, approvals, parallel calls, tool time limits, and workspace path policy. |
-| `environment_details_config` | Nothing included | Working directory, file tree, date and time, and operating system, each placed in the system prompt, the task prompt, or every user message. |
-| `error_recovery_config` | `InformAgentAndContinue` | What a failed tool execution does. |
-| `llm_error_policy`, `llm_retry_config` | 10 attempts over up to 5 minutes, then pause | What a failed model request does. See [Model-call recovery](#model-call-recovery). |
-| `user_command_timeout_seconds` | None (waits indefinitely) | An opt-in limit on how long an awaiting task waits for a decision before it is returned `Interrupted`, counted from when the wait starts. `InjectContext` and commands the wait ignores don't restart it, and a wait the host is deciding (`HostDeciding`, or every wait of a run with `HostDecisions` set, as in a workflow) isn't timed. At least 1. |
+| `environment_details_config` | Nothing included | Where to include the working directory, file tree, date and time, and operating system. Choose the system prompt, task prompt, or every user message for each detail. |
+| `error_recovery_config` | `InformAgentAndContinue` | How to handle failed tool calls. |
+| `llm_error_policy`, `llm_retry_config` | 10 attempts over up to 5 minutes, then pause | How to handle failed model requests. See [Model-call recovery](#model-call-recovery). |
+| `user_command_timeout_seconds` | None (waits indefinitely) | How long to wait for a decision before returning the task as `Interrupted`. The minimum is 1 second. The timer starts when the wait begins. Neither `InjectContext` nor ignored commands restart it. There's no timeout while the host decides (`HostDeciding`) or for any wait in a run with `HostDecisions` set, as in a workflow. |
 | `user_reminder` | None | Text appended as `# Reminder` to the task prompt, every user message, or every Nth message (N at least 1). |
 | `skills_config` | None | Skill sources. See [Skills](#skills). |
 | `monitoring` | Nothing monitored | Plan-usage and prompt-cache monitors. See [Monitoring](#monitoring). |
 | `refusal_fallback` | None | A model that answers a refused turn once. See [Refusals](#refusals). |
-| `handover` | None | Opt-in. At a context size, the agent writes a report (with native tool calling, through the `handover_report` tool) and continues from it in a fresh conversation. See [Conversation handover](#conversation-handover). |
-| `claude_code` | None (the defaults) | How the Claude Code CLI runs, for a Claude Code model. See [Claude Code models](#claude-code-models). |
+| `handover` | None | Context size at which the agent writes a report and continues from it in a fresh conversation. With native tool calling the agent uses `handover_report`. See [Conversation handover](#conversation-handover). |
+| `claude_code` | None (the defaults) | How to run the CLI for a Claude Code model. See [Claude Code models](#claude-code-models). |
 | `complete_task_summary_prompt_override` | None | Replaces the description of `complete_task`'s `summary` parameter. |
 | `parsing_config_override` | Default tags | Tag syntax for output-based tool calls. |
 
-In `role_description` and `instructions`, text between `{{#output_based_only}}` and
-`{{/output_based_only}}` is kept, without the markers, in output-based mode and removed
-in native mode, so one configuration can carry tool-call examples for text-parsed calls.
+To include tool-call examples only in output-based mode, put them between
+`{{#output_based_only}}` and `{{/output_based_only}}` in `role_description` or
+`instructions`. Output-based mode strips the markers. Native mode removes the text too.
 
-Details placed in every user message (`EachUserMessage`) and reminders for every user
-message or every Nth go with each message the model receives, tool results included. In
-native mode they are text after the turn's results, in the same user message, which every
-provider accepts. Every such message counts toward `EveryNUserMessages`. A context update
-that follows another user message of the same turn (tool results, say) doesn't repeat the
-environment details that message carried.
+Tool results count as user messages for `EachUserMessage` details and reminders sent
+with every user message or every Nth message (`EveryNUserMessages`). In native mode the
+runtime appends the details and reminders as text after the turn's results in the same
+user message. All providers accept this format. If a context update follows another
+user message in the same turn, it omits any environment details already in that message.
 
 The system prompt is written once, when a task starts, so a date and time placed there
 is labelled `Task Start Datetime (UTC)`. Placed in a user message it is labelled
 `Current Datetime (UTC)`.
 
-Developer-defined environment details are passed to `Task::new`. Each has static content
-or a `Fn(&Task)` provider, which is not serialized. A task loaded from JSON needs its
-dynamic providers set again. A task that starts with a detail it will show (every
-`EachUserMessage` detail, and the others until the system prompt is written) that has no
-content fails at once with `ArkoAgentsError::Configuration` naming the detail and its
-provider. File-tree details default to a full
-first snapshot followed by changes at model-call boundaries. See
+Pass custom environment details to `Task::new`. Each detail has static content or a
+`Fn(&Task)` provider. Providers aren't serialized, so set them again after loading a
+task from JSON.
+
+At startup the runtime checks every `EachUserMessage` detail. If the system prompt
+hasn't been written yet, it checks the other details too. Missing content causes an
+immediate `ArkoAgentsError::Configuration` that names the detail and provider.
+
+By default the first file tree is a full snapshot. Subsequent model calls include
+only changes. See
 [context management](context-efficiency.md#file-tree-context).
 
 ## Tools
 
 `ToolRegistry::new()` registers the built-in tools `complete_task`, `read_file`,
-`write_file`, `edit_file`, `apply_diff`, `list_files`, `ask_user`, `close_questions` and
+`write_file`, `edit_file`, `apply_diff`, `list_files`, `ask_user`, `close_questions`, and
 `message_user`.
-`edit_file` replaces one exact piece of text in a file (or every occurrence, with
-`replace_all`) and changes nothing when the text isn't there exactly once. Its `ToolResult`
-event carries a receipt of what it changed (`ToolReceipt::Edit`), diff hunks of whole lines
-made from the text it read and wrote, which a host can show without reading the file.
-`apply_diff` makes several changes to a file in one call, as SEARCH/REPLACE blocks. Each
-block's search lines must match whole lines of the file exactly and be found once (or with
-`replace_all`, at least once), and blocks must not overlap. It applies every block or none,
-and its error names each block that failed and why. A new file takes the file's place in one
-step (a rename, or `ReplaceFileW` on Windows) with its owner, group, permissions, ACL and
-other properties, so an error or a crash leaves the old file whole. A file with a property the
-new file can't keep, or one not known to be kept, is refused unchanged. Its result carries the same receipt, covering every
-block. An agent is
-offered the registered tools named in `tool_config.available_tool_names`, and always
-`complete_task`, which ends the task as `Completed { summary }`. `ask_user` puts the task
-in `AwaitingUserResponse` until `UserCommand::SubmitUserResponse` answers it.
+
+By default the agent can call the registered tools in `tool_config.available_tool_names`
+and `complete_task`. The latter ends the task as `Completed { summary }`. By default
+`ask_user` puts the task in `AwaitingUserResponse` until the host answers with
+`UserCommand::SubmitUserResponse`.
+
+Use `edit_file` to replace one exact match in a file. Unless you pass `replace_all`
+to replace every occurrence, the text must occur exactly once or the file stays
+unchanged. The `ToolResult` event includes a `ToolReceipt::Edit` with whole-line diff
+hunks from the text the tool read and wrote. The host can display the diff without
+reading the file.
+
+Use `apply_diff` for several changes to one file in a single call. Each SEARCH/REPLACE
+block must match whole lines exactly once (at least once with `replace_all`). Blocks
+can't overlap. The tool applies all the blocks or none and reports the reason for each
+failed block. Its receipt covers all the blocks.
+
+`apply_diff` replaces the file atomically with a rename (`ReplaceFileW` on Windows),
+so an error or crash leaves the original intact. It preserves the owner, group,
+permissions, ACL, and other properties. If the tool can't guarantee that it will preserve
+a property, it refuses the edit and leaves the file unchanged.
 
 ### Questions
 
 `ask_user` takes `questions`, a list of `{question, choices?, multiple?, default?}`.
-`choices` are up to six suggested answers, `multiple` lets the user pick several, and
-`default` is what the agent assumes without an answer. A plain string is one question, as
-older configurations and models write it. Each question gets an id in its task (`q1`,
-`q2`, ...), and `Task::questions` (a `QuestionLog`) keeps the count and the questions still
-open, so a checkpoint saves them. `UserQuestionsAsked { questions, asked, wait }` gives the
-host the questions as text (`questions_text`), the numbered questions, and whether the task
-waits.
+`choices` lists up to six suggested answers. Set `multiple` to let the user pick several.
+`default` is the answer the agent assumes if the user doesn't respond. Older configurations
+and models can still pass a plain string for one question.
 
-Every ask waits by default, and the result the model reads is the questions as text. With
-`AgentToolConfig::async_questions` on, `ask_user` also offers `wait`, true unless the agent
-passes false. Its description tells the agent to pass `wait: false` only when it has work
-that no answer could change, such as reading. Such an ask returns at once ("Asked q3 and q4.
-Their answers reach you as a note. Until then, do only work that no answer could change."),
-and the host delivers the answers as context, such as a note, worded with the helpers of
-`arko_agents::questions`:
+Each task numbers its questions (`q1`, `q2`, ...). `Task::questions` stores the count and
+open questions in a `QuestionLog` so they survive checkpoints. The host receives
+`UserQuestionsAsked { questions, asked, wait }` with the questions as text
+(`questions_text`), the numbered questions, and whether the task waits.
+
+By default `ask_user` waits and returns the questions as text to the model. Enable
+`AgentToolConfig::async_questions` to offer a `wait` parameter. It defaults to `true`.
+The tool description tells the agent to pass `wait: false` only if it can do work that
+no answer could change, such as reading. The call then returns immediately ("Asked q3 and
+q4. Their answers reach you as a note. Until then, do only work that no answer could
+change."). The host delivers answers as context. Use the helpers in `arko_agents::questions`
+to format a note like this:
 
 ```text
 The user answered q3 and q4.
@@ -146,66 +160,74 @@ q4 Push now? You decide (you said you'd assume: not yet), plus “after the revi
 Still open: q5.
 ```
 
-`answer_note` names each question by its id and an excerpt of its text (`excerpt`, at most
-`EXCERPT_CHARS` characters), and gives the user's answers whole. `dismissed_note` says the
-user dismissed questions, `message_answers` labels a message that
-answers them ("(This message answers q3 and q4.)"), and `still_open` ends a message with
-those still open. An agent with `async_questions` that waits gets the host's
-`SubmitUserResponse` as it is, so the host words it as such a note.
+`answer_note` includes each question's ID, an excerpt (`excerpt`, at most
+`EXCERPT_CHARS` characters), and the full answer. Use `dismissed_note` when the user
+dismisses questions. `message_answers` labels a message that answers questions
+("(This message answers q3 and q4.)"). `still_open` lists the open questions at the
+end of a message. If an agent with `async_questions` waits for an answer, it receives
+`SubmitUserResponse` unchanged. The host should format it as a note too.
 
-`close_questions { ids, why? }` closes questions that no longer need an answer. The runtime
-settles them in the task's log and reports `QuestionsClosed { ids, why }`. It runs without
-approval, as `ask_user` does. A handover's fresh conversation restates the questions still
-open (`# Your open questions`), and so does the context given after Claude Code compacts a
-conversation. `HandoverHook::open_questions` returns the questions the host still has open,
-or `None` (the default) to go by the task's log, which knows of answers given while the agent
-waited and of the questions it closed. An answer to questions the agent waited for settles
-those the host no longer has open, so a host may answer some of a batch and keep the rest.
-Claude Code waits for the answer only when the turn that asked ends, and doesn't wait for
-questions settled while that turn went on, those the agent closed or `open_questions` leaves out.
-A host that shows several tasks' questions gives out their numbers with
-`HandoverHook::question_numbers`, one ask at a time, and `questions_asked` tells it of each ask
-as the runtime records it, before the agent goes on.
+Use `close_questions { ids, why? }` when questions no longer need answers. Like
+`ask_user`, it runs without approval by default. The runtime closes the questions in
+the log and emits `QuestionsClosed { ids, why }`. A fresh conversation after handover
+lists the open questions under `# Your open questions`. Claude Code also receives them
+as context after compaction.
 
-`message_user` shows the user a message while the agent works, with nothing to wait for,
-such as an answer to a question the user asked meanwhile, or progress. The runtime sends its
-`message` parameter to the host as `MessageToUser { message, tool_call_id }`, between the
-call's `ToolCallFormatted` and its `ToolResult`, and the task carries on in the state it
-was in. The model's result says the message was sent. Like any tool, it follows
-`default_auto_approve_tool_use`. A host tool registered under the same name replaces the
-built-in, as for any built-in other than `complete_task`. It then runs as the host wrote
-it, and the runtime sends no `MessageToUser` for its calls.
+`HandoverHook::open_questions` returns the questions still open on the host. By default
+it returns `None` to use the task's log. The log tracks answers received while the
+agent waited and questions the agent closed. When the host answers a waiting agent,
+the runtime closes only the questions the host no longer lists as open. This lets the
+host answer part of a batch and keep the rest open.
+
+Claude Code waits only at the end of the turn that asked. It skips questions already
+answered or closed during the turn and any that `open_questions` omits. A host that
+displays questions from several tasks assigns numbers with `HandoverHook::question_numbers`
+for each `ask_user` call. The runtime notifies the host through `questions_asked` as it
+records the questions, before the agent continues.
+
+Use `message_user` to report progress or answer a new question without waiting for a
+reply. The runtime sends the `message` parameter to the host as
+`MessageToUser { message, tool_call_id }` between `ToolCallFormatted` and `ToolResult`.
+The task stays in the same state and the model gets confirmation that the message was
+sent. The tool follows `default_auto_approve_tool_use`.
+
+You can replace any built-in except `complete_task` by registering a host tool under
+the same name. If you replace `message_user`, the runtime runs your implementation
+without emitting `MessageToUser`.
 
 With `tool_config.text_reply_as_message` on (off by default), a native response with text
 and no tool call is a message too. The runtime sends the text as `MessageToUser` without a
-`tool_call_id`, adds a note that the user has it and the task is still open, and asks
-again, outside error recovery. Only the first such reply since the agent's last tool call
-or new message counts as a message. Another one right after it gets the usual note (see
-[Model-call recovery](#model-call-recovery)), so a model that keeps answering in text
-still reaches the attempt limit. The system prompt tells the model that a plain-text reply
+`tool_call_id`. It adds a note that the user received the message and the task is still
+open, then asks the model again without entering error recovery. Only the first such
+reply after a tool call or new message counts as a message. Consecutive text replies
+get the usual note (see [Model-call recovery](#model-call-recovery)) and still count
+toward the attempt limit. The system prompt tells the model that a plain-text reply
 reaches the user. Output-based mode ignores the setting.
 
 With `tool_config.text_reply_ends_task` on (off by default), a native response with text and
-no tool call is the agent's final reply instead. The task completes with the text as its
-summary, exactly as a `complete_task` call with it would, and the agent isn't offered
-`complete_task`. Text written beside tool calls stays progress. A response with neither
-text nor a tool call still gets the note and counts as a recovery attempt, and a handover
-report that is due comes first. The system prompt tells the model that a response without a
-tool call ends the task. The reply needs no approval and passes no execution middleware, so
-arko_workflows refuses the setting on an agent a completion verifier reviews or runs on. It
-is refused together with `text_reply_as_message`, and output-based mode ignores it.
+no tool call is the final reply. The task completes with that text as its summary, just
+as if the model had passed it to `complete_task`. The system prompt explains this and
+the agent isn't offered `complete_task`. Text alongside tool calls still reports progress.
+A response with neither text nor a tool call gets the note and counts as a recovery
+attempt. A pending handover report takes precedence.
 
-A host that starts such an agent's run for news rather than for a person's message may let
-it end without a reply, with `Task::reply_optional` (off by default, saved with the task). A
-response the model finished with neither text nor a tool call then completes the task with an
-empty summary, with no note and no recovery attempt. One cut short at a limit, a paused one
-(Anthropic's `pause_turn`) and a stream that ended without a response still get the note. On
-Claude Code models, a turn whose last response the model finished without text or a call does
-the same. The host sets the field for each run (arko_workflows' `RunOptions::reply_optional`
-and `ContinueOptions::reply_optional`), and a run resumed from a pause or a crash keeps it.
-The system prompt stays as it is, so the host says in its own prompt when a reply may be left
-out. An agent that ends its task with `complete_task` can end without a reply by calling it
-with an empty summary.
+The final reply bypasses approvals and execution middleware. For that reason
+arko_workflows rejects this setting for agents under review by a completion verifier
+and agents that run the verifier. You can't combine it with `text_reply_as_message`.
+Output-based mode ignores it.
+
+For runs triggered by news rather than a user message, the host can set
+`Task::reply_optional` to let such an agent finish without replying. If the model
+finishes a response without text or tool calls, the task completes with an empty
+summary. There's no note or recovery attempt. On Claude Code this applies to the last
+response of the turn. A response cut short at a limit, a paused response (Anthropic's
+`pause_turn`), or a stream that ends without a response still gets the note.
+
+`reply_optional` defaults to `false`. Set it per run with `RunOptions::reply_optional`
+or `ContinueOptions::reply_optional` in arko_workflows. The task saves the setting and
+keeps it on resume after a pause or crash. The system prompt doesn't change, so say in
+your own prompt when a reply is optional. An agent that uses `complete_task` can finish
+without a reply by passing an empty summary.
 
 The runtime runs only the tools the agent is offered, in either tool calling mode. In
 native mode, a call to any other tool, registered or not, gets an error result and emits
@@ -222,156 +244,174 @@ so other markup stays response text. `run_task` binds the offered tools to the t
   [Several calls in one response](#several-calls-in-one-response).
 - `OutputBased` (legacy) describes each tool in the system prompt with an XML-like example,
   and the runtime parses calls from the response text. A response holds one call or one
-  batch of calls to the same parallel-safe tool, which run in order. Every parameter value
-  arrives as a JSON string, except that `true` or `false` (in any case) for a `bool`
-  parameter becomes a boolean.
+  batch of calls to the same parallel-safe tool. Batched calls run in order. Parameter
+  values start as JSON strings. For `Bool` parameters, the runtime converts `true` and
+  `false` in any case to booleans. For `Integer` parameters it converts whole numbers
+  that fit in `i64`. Both conversions ignore surrounding whitespace.
 
-A configuration that does not name a mode gets `Native`. A saved task records the mode it
-ran with. A task saved by an older version without it ran output-based and loads that way.
+New configurations default to `Native`. A saved task records the mode it used. Older
+tasks saved without a mode used output-based calls and still load in that mode.
 
-In native mode, a `tool_config` in the model's `GenerationConfig` is honoured. Its
-`tool_choice` and `parallel_tool_calls` are sent with the agent's tools (its own tool
-definitions aren't, since the agent's tools come from the registry). Without one, no tool choice
-is sent and the provider's `auto` applies, so tool use is optional and a plain answer is a
-valid response. The system prompt tells the model that the task ends only when it calls
-`complete_task`, and a response without a tool call gets a note asking it to continue with
-its tools or call `complete_task` (see [Model-call recovery](#model-call-recovery)).
-`ToolChoice::Required` forces a call on the models that accept it. A forced choice the
-configured model (or the refusal fallback) doesn't accept
-(`Model::supports_forced_tool_choice`) fails validation, at build and when a task starts.
+In native mode the agent's tools come from the registry. If the model's
+`GenerationConfig` has a `tool_config`, the runtime sends its `tool_choice` and
+`parallel_tool_calls` with those tools and ignores its tool definitions. Otherwise it
+omits the tool choice. The provider defaults to `auto`, so a plain answer is valid.
 
-An agent offered no tools at all (an empty `available_tool_names` with `text_reply_ends_task`
-on, so it isn't offered `complete_task` either) makes requests with no tool configuration,
-and its system prompt has no section about tools. On a Claude Code model it runs with Claude
-Code's built-in tools off. A request without tools sends earlier tool calls and results as
-text (`arko_ai::Conversation::tool_history_as_text`), so a conversation that used tools goes
-on without them.
+By default the system prompt tells the model to call `complete_task` to finish. A
+response without a call gets a note asking the model to continue with its tools or call
+`complete_task` (see [Model-call recovery](#model-call-recovery)). Use
+`ToolChoice::Required` to force a call. Validation fails at build time and at task
+startup if the configured model or refusal fallback doesn't support the forced choice
+(`Model::supports_forced_tool_choice`).
 
-A chat is an agent set as one with `AgentToolConfig::chat()` (the `chat` field, off by default).
-It is offered no tools, its reply in text ends its task, a host gives it none of its own
-tools (a workflow adds no messaging, memory, subagent or registered tools, and lists no
-agents to message), and a handover asks it for a summary in text and answers the user's
-latest message from it (see [Conversation handover](#conversation-handover)). An agent that
-only lists no tools isn't a chat, and it keeps what its host gives every agent.
+With an empty `available_tool_names` and `text_reply_ends_task` enabled, the agent has
+no tools, not even `complete_task`. Requests omit the tool configuration and the system
+prompt omits the tools section. Claude Code's built-in tools are disabled too. Requests
+without tools send earlier calls and results as text
+(`arko_ai::Conversation::tool_history_as_text`) so the conversation can continue.
+
+Use `AgentToolConfig::chat()` to set the `chat` field (off by default). A chat has no
+tools and ends its task with a text reply. The host doesn't add tools either. For
+example, a workflow omits messaging, memory, subagent, and registered tools and the list
+of agents to message. At [handover](#conversation-handover) the agent writes a summary
+in plain text and uses it to answer the user's latest message. An empty tool list alone
+doesn't make an agent a chat. It still gets the tools its host provides.
 
 ### Several calls in one response
 
-Every call of a response runs, and each gets exactly one result. No response is rejected
-for holding several. Calls run in call order as under a fair read/write lock, as Codex
-runs them. A parallel-safe call starts once every earlier call that isn't parallel-safe has
-finished, and any other call once every earlier call has finished. So `[read, read]` run
-together, and `[read, write, read]` runs the first read, then the write, then the second
-read. A tool is parallel-safe when its definition sets
-`parallel_safe`, unless its `tool_specific_configs` entry sets `parallel_safe` otherwise. A
-tool whose calls differ overrides the definition for a call with `Tool::parallel_safe_for`,
-which returns `Some(bool)` from the call's arguments (`None`, the default, leaves it to the
-definition). An entry in `tool_specific_configs` still wins over both.
-The built-in `read_file`, `list_files`, `message_user`, and `load_skill` are parallel-safe. `write_file`,
-`edit_file`, `apply_diff`, `ask_user`, and `complete_task` are not. An MCP tool is parallel-safe only
-when its server marks it `readOnlyHint: true`. Calls after one that ends the turn
-(`complete_task`, `ask_user`, a tool error under `FailTask`, or a middleware's decision)
-are not run, and their results say so. Parallel-safe calls already running beside it
-finish. A call awaiting approval counts as not finished. See
+The runtime accepts multiple calls in a response and returns exactly one result per
+call. It schedules them in order under the same rules as a fair read/write lock, as
+Codex does. A parallel-safe call waits only for earlier calls that aren't parallel-safe.
+Other calls wait for all earlier calls. For example, `[read, read]` runs both reads
+together but `[read, write, read]` runs all three in sequence.
+
+The tool definition sets `parallel_safe`. To decide per call, implement
+`Tool::parallel_safe_for` and return `Some(bool)` based on the arguments. The default
+`None` uses the definition. A `parallel_safe` override in `tool_specific_configs` takes
+precedence over both.
+
+The built-in `read_file`, `list_files`, `message_user`, and `load_skill` are parallel-safe.
+`write_file`, `edit_file`, `apply_diff`, `ask_user`, and `complete_task` are not. An MCP
+tool is parallel-safe only if its server sets `readOnlyHint: true`.
+
+`complete_task`, `ask_user`, a tool error under `FailTask`, or a middleware decision can
+end the turn. Later calls don't run and their results say so. Parallel-safe calls
+already running finish. A call awaiting approval counts as unfinished. See
 [Approvals and workspace paths](#approvals-and-workspace-paths).
 
-`complete_task` after an earlier call of its turn was rejected or failed does not complete
-the task, since the model chose to finish before it saw those results. Its result says the
-task wasn't completed and asks the model to review the results and call `complete_task`
-again if the task is done. This holds even when `complete_task` needs approval. When the
-failure is known before the approval would be asked, it isn't asked, and an approval given
-before a failure became known doesn't complete the task either. `complete_task` always
-runs alone, after the calls before it, whatever a per-tool setting says. (An output-based
-response can't call `complete_task` after another tool, because it holds one call or one batch of
-calls to the same tool.)
+If an earlier call in the turn failed or was rejected, `complete_task` doesn't complete
+the task. The model chose to finish before seeing those results. The tool result says
+the task is still open and asks the model to review the results and call `complete_task`
+again if it's done.
 
-`tool_config.one_tool_call_per_turn: true` (off by default) asks for one call per
-response. Native requests then disable parallel tool calls where the provider can (OpenAI
-and OpenRouter `parallel_tool_calls: false`, Anthropic `disable_parallel_tool_use`), the
-system prompt asks for one call per response, and a response that still holds several
-(Gemini can't turn parallel calls off) runs them one at a time, in order.
-`parallel_tool_calls: Some(false)` in the model's `tool_config` means the same. In
-output-based mode the switch turns batching off.
+This also applies when `complete_task` requires approval. If the failure is already known,
+the runtime skips the approval request. Prior approval doesn't override a later failure.
+`complete_task` always runs alone after all earlier calls, regardless of per-tool
+settings. Output-based responses allow only one call or a batch of calls to the same
+tool, so `complete_task` can't follow another tool in the same response.
 
-Configurations saved with the former batching settings still load, and none of them makes
-calls run at the same time. Those settings let a response hold several calls, which ran
-one after another. `allow_batched_tool_calls` is ignored (`false` logs a warning once). A
-per-tool `allow_batched_calls: false` loads as `parallel_safe: Some(false)` and `true` is
-ignored. A saved tool definition's `supports_batched_calls` is ignored, so it loads as
-not parallel-safe, and in output-based mode it can no longer be batched until its
-definition or a per-tool setting makes it parallel-safe.
+Set `tool_config.one_tool_call_per_turn: true` (off by default) to request one call per
+response. Native mode adds this instruction to the system prompt and disables parallel
+calls where possible. OpenAI and OpenRouter use `parallel_tool_calls: false` and
+Anthropic uses `disable_parallel_tool_use`. Gemini can't disable parallel calls. If a
+response still contains several calls, the runtime runs them one at a time in order.
+`parallel_tool_calls: Some(false)` in the model's `tool_config` has the same effect.
+In output-based mode the switch disables batching.
+
+Older configurations with batching settings still load. Those settings allowed several
+calls in one response but ran them in sequence. None enables parallel execution.
+
+- The runtime ignores `allow_batched_tool_calls` and warns once if it's `false`.
+- A per-tool `allow_batched_calls: false` loads as `parallel_safe: Some(false)`. The
+  runtime ignores `true`.
+- The runtime ignores `supports_batched_calls` in saved tool definitions. The tool
+  loads as unsafe for parallel calls. Output-based mode can't batch it until the
+  definition or a per-tool setting marks it parallel-safe.
 
 ### Tool time limit
 
-Every tool call runs under a host-side time limit, 20 minutes by default
-(`tool_config.tool_timeout_seconds`, `DEFAULT_TOOL_TIMEOUT_SECONDS`). The limit is never
-shown to the model and is not a tool parameter. A call that runs longer is stopped (an
-end-user command it started is killed), and its result tells the model that the tool did
-not finish within the host's time limit and was stopped. The tool-error policy then
-applies as to any failed call (by default `InformAgentAndContinue`, which tells the model and
-goes on with the task). Set `tool_timeout_seconds: None` (JSON `null`) to turn the limit off.
-A tool's `tool_specific_configs` entry sets its own, with `tool_timeout_seconds:
-Some(Some(seconds))` (a JSON number) or `Some(None)` (JSON `null`) for none. Tools with
-their own job and wait handling are exempt (`Tool::uses_host_timeout` returns `false`).
-Those are the terminal tools, whose jobs run in the background with their own deadlines, and a
-workflow's `run_workflow_agent`, which runs another agent to completion, and
-`wait_for_message`, which has its own limit. A per-tool setting applies to them too.
-Output supplied with an approval runs nothing and has no limit.
+The host limits each tool call to 20 minutes by default
+(`tool_config.tool_timeout_seconds`, `DEFAULT_TOOL_TIMEOUT_SECONDS`). The model doesn't
+see the limit or set it as a tool parameter. When the time runs out, the host stops the
+call and kills any end-user command it started. The result tells the model why the call
+stopped. The usual tool-error policy applies. The default `InformAgentAndContinue` tells
+the model and continues the task.
+
+Set `tool_timeout_seconds: None` (JSON `null`) to disable the limit. To override it for
+one tool, set `tool_timeout_seconds` in `tool_specific_configs` to `Some(Some(seconds))`
+(a JSON number) or `Some(None)` (JSON `null`) for no limit.
+
+Tools that manage their own jobs or waits return `false` from `Tool::uses_host_timeout`.
+Only per-tool limits apply to them:
+
+- Terminal tools run background jobs with their own deadlines.
+- A workflow's `run_workflow_agent` runs another agent to completion.
+- `wait_for_message` has its own time limit.
+
+Supplying output with an approval skips execution, so there's no time limit.
 
 Response text is streamed as it arrives in native mode. In output-based mode, a turn's
 text and tool events are emitted once the response has been parsed.
 
 ### Tool result size
 
-A tool returns all of its output, `read_file` the whole file, `list_files` the whole
-tree, and command and MCP tools everything they print. One 8 MB file is about two million
-tokens, more than any model's input limit, so a request carrying it would fail. The
-**overflow guard** (`tool_config.result_limits.overflow_guard`, on by default) prevents
-that, and changes nothing while the request may fit:
+Tools return their full output. For `read_file` that's the whole file by default, for
+`list_files` the whole tree, and for command and MCP tools everything they print. An
+8 MB file can take about two million tokens. That exceeds every model's input limit,
+so the request would fail.
 
-- Once per turn, as the turn's results (parallel calls included) go into the
-  conversation, after result interceptors and distillers, it checks whether the next
-  request would certainly be over the model's input limit (`LLMClient::max_input_tokens`,
-  on ChatGPT OAuth the model's window there). No tokenizer is used. It counts the latest request's
-  reported input, plus every byte added since (the reply and the results) at 10 bytes per
-  token, more than any content packs into a token (code takes about 3.6 to 4.8 bytes per
-  token, padded tables 8.6). When the request may fit, nothing changes. It is sent, and an
-  overflow the provider reports is recovered from (below).
-- When the overflow is certain, the largest results are shortened first, each to a
-  head-and-tail preview of about 2% of the limit (4,000 to 16,000 tokens), until it no
-  longer is. The others stay as they were. In a nearly full context, where even the
-  previews leave it certain, the room left (by a bytes-per-token ratio calibrated from the
-  task's own requests, less `margin_tokens`, by default 2% of the limit and at least 4,000
-  tokens) is shared between the results above about 500 tokens. A smaller result is never
-  shortened, and none is replaced by a notice larger than it.
-- A shortened result keeps its first and last lines, a marker for what was left out, and
-  a notice. The notice is the only part the model sees:
+The **overflow guard** (`tool_config.result_limits.overflow_guard`, on by default)
+checks the next request once per turn. It runs after interceptors and distillers as
+the results enter the conversation, including results of parallel calls. The limit is
+`LLMClient::max_input_tokens` (the model's ChatGPT window for ChatGPT OAuth).
+
+The guard estimates a lower bound without a tokenizer. It starts with the input count
+reported for the last request and adds one token per 10 bytes of new content (the reply
+and tool results). This allows more bytes per token than any content packs into a token.
+Code takes about 3.6 to 4.8 bytes per token and padded tables 8.6. If the request might
+fit, the runtime sends it unchanged and handles any overflow the provider reports.
+
+When the request is certain to exceed the limit, the guard shortens the largest results
+first. It keeps the start and end of each in a preview of about 2% of the limit (4,000
+to 16,000 tokens). It stops as soon as the request might fit and leaves other results
+unchanged.
+
+If even the previews are sure to overflow, the guard estimates the remaining space from
+the bytes per token in this task's requests. It subtracts `margin_tokens` (by default
+2% of the limit and at least 4,000 tokens) and divides the space among results over
+about 500 tokens. It leaves smaller results intact and never replaces a result with a
+larger notice.
+
+A preview includes the first and last lines, a marker for omitted content, and a
+notice. The notice is the only indication the model gets of how the guard works:
 
   ```text
   [Shortened: this result is about 2,100,000 tokens (8.2 MB, 81,431 lines), too large for
-  your context. Shown: the first 410 and the last 80 lines. Look at the parts you need with
+  your context. Showing the first 410 and the last 80 lines. Look at the parts you need with
   the terminal, for example: wc -l data/big.csv; grep -n 'pattern' data/big.csv; head -n
   100 data/big.csv; sed -n '5000,5400p' data/big.csv; or a short script.]
   ```
 
-  With the terminal tools offered it names commands (on the file, for `read_file`).
-  Without them, with `read_file_line_ranges` on, it names `read_file`'s ranges.
-  Otherwise it says the output was too large and to ask for less.
-- If the provider still answers that the request is over the model's input limit (an
-  `ErrorKind::ContextOverflow` error), the largest result added since the last answered
-  request is shortened and the request is sent again, at most twice. The result becomes a preview
-  when it is larger than one, and otherwise (or when it was shortened before) its notice
-  alone.
-  After that, or at once when that result is under about 500 tokens (it is then left
-  alone), an agent that hands over (with `handover`, or a host's `HandoverThreshold`)
-  leaves out the step that request added, the model's reply and its results, and hands
-  over from the conversation as it was at the last answered request, which fit. Its
-  report request starts with `STEP_LEFT_OUT`, which says the step was left out and asks
-  the report to say what it was for, so the fresh conversation can do it in smaller
-  parts. Context updates added since stay, and so does an answer the task recorded
-  beside the step's results, without them. Without a handover, the error ends recovery
-  like any error that retrying can't fix, recorded as `ContextOverflow`.
-- `ToolResultShortened` reports each shortened result, with its estimated size and the
-  reason. The `ToolResult` event before it has the whole output.
+With terminal tools available, the notice suggests commands. For `read_file` it uses
+the file's path. Without terminal tools it suggests line ranges for `read_file` if
+`read_file_line_ranges` is enabled. Otherwise it asks for less output.
+
+If the provider still returns `ErrorKind::ContextOverflow`, the runtime shortens the
+largest result added since the last answered request and retries at most twice. A result
+larger than a preview becomes a preview. For a smaller or previously shortened result,
+the runtime keeps only the notice.
+
+After both retries, or immediately if the largest result is under about 500 tokens and
+stays intact, an agent with `handover` or a host's `HandoverThreshold` hands over. It
+starts from the last answered request that fit and omits the next step (the model's
+reply and tool results). The report request starts with `STEP_LEFT_OUT`. It asks the
+agent to explain the purpose of the omitted step so the fresh conversation can do
+it in smaller parts. The runtime keeps subsequent context updates and any answer
+recorded alongside the omitted results. Without handover, recovery ends with a
+nonretryable `ContextOverflow` error.
+
+For each shortened result, `ToolResultShortened` gives the estimated size and reason.
+The earlier `ToolResult` event contains the full output.
 
 Tighter limits are opt-in. `result_limits.max_result_tokens` caps every result, and a tool's
 `tool_specific_configs` entry sets its own (`max_result_tokens: Some(Some(tokens))`, or
@@ -382,134 +422,149 @@ the same notice. Turn the guard off with
 ```rust
 use arko_agents::{PerToolConfigOverride, ToolResultLimits};
 
-// A researcher that should never pull more than about 20,000 tokens per call.
 tool_config.result_limits = ToolResultLimits::default().max_result_tokens(20_000);
-// One MCP tool that returns huge JSON gets a tighter cap.
+// Use a lower cap for large JSON results from this MCP tool.
 tool_config.tool_specific_configs.insert(
     "mcp__db__query".into(),
     PerToolConfigOverride { max_result_tokens: Some(Some(8_000)), ..Default::default() },
 );
 ```
 
-When an agent is offered both `read_file` and the terminal tools, `read_file`'s
-description gains one sentence (`read_file::TERMINAL_HINT`) pointing to the terminal for
-large or generated files. Likewise, when it is offered both `write_file` and `apply_diff`,
-`write_file`'s description gains one sentence (`write_file::APPLY_DIFF_HINT`) pointing to
-`apply_diff` for changes to part of a file, and when it is offered `edit_file` instead, one
-pointing to `edit_file` (`write_file::EDIT_FILE_HINT`). Each is part of the tool's description, not of the agent's
-instructions, so the same configuration always shows the same definitions, and a
-workflow's resume check, which compares configurations, not tool definitions, isn't
-affected. (In output-based mode the definitions are in the system prompt written when a
-task starts, so a saved task keeps its own.) `tool_config.read_file_line_ranges` (off by default) adds the optional
-`start_line` and `end_line` (1-based, inclusive) to `read_file`. Off, they are neither in
-its schema nor mentioned, and a call that passes them anyway reads the whole file. Agents
-given ranges tend to read in short pieces, so prefer the terminal where an agent has one.
+The runtime adds hints to tool descriptions based on the tools available to the agent:
 
-The guard covers native tool calling in arko's own runtime. Output-based (legacy) tool
-calling is not guarded, and neither are Claude Code agents, because Claude Code manages its
-own context, and its `Read` and `Bash` have their own output limits.
+- With terminal tools, `read_file` suggests using the terminal for large or generated
+  files (`read_file::TERMINAL_HINT`).
+- With `apply_diff`, `write_file` recommends it for partial edits
+  (`write_file::APPLY_DIFF_HINT`). With `edit_file` instead, it recommends `edit_file`
+  (`write_file::EDIT_FILE_HINT`).
+
+The hints belong to the tool definitions rather than the agent's instructions. The same
+configuration gives the same definitions. Workflow resume checks compare configurations,
+so the hints don't affect them. Output-based mode stores the definitions in the system
+prompt at startup, so a saved task keeps its original definitions.
+
+Enable `tool_config.read_file_line_ranges` (off by default) to add optional `start_line`
+and `end_line` parameters to `read_file`. Line numbers start at 1 and include both ends
+of the range. When disabled, the schema and description omit the parameters and calls
+that pass them still read the whole file. Agents with ranges tend to read in small
+pieces, so prefer the terminal when it's available.
+
+The guard covers only native tool calling in arko's own runtime. It doesn't apply to
+legacy output-based calls or Claude Code agents. Claude Code manages its own context
+and limits output from `Read` and `Bash`.
 
 ### Approvals and workspace paths
 
 Tool calls wait for approval unless `default_auto_approve_tool_use` or a per-tool
-`auto_approve_tool_use` override is set. `ask_user` runs without approval, since its
-question already waits for an answer, unless its own override sets `auto_approve_tool_use:
-Some(false)`. When a response holds one call that needs
-approval, the runtime emits `ToolCallAwaitingApproval`. When it holds several calls, it
-emits `BatchToolCallAwaitingApproval` listing those that need approval. Each call carries
-an `approval_reason` (`ApprovalReason`, also kept in the awaiting state), which says whether the
-agent's configuration doesn't auto-approve the tool (`tool_not_auto_approved`), and which
-path parameter is outside the workspace under `RequireApproval`
-(`path_outside_workspace`). `describe()` puts it in words. Answer with
-`ApproveToolUse`, `RejectToolUse`, or `SubmitBatchToolApprovals`, where a call without a
-decision is rejected. An approval can carry `custom_tool_output`, which is used instead
-of running the tool, and a `message_to_agent`. Approvals keep call order. A call awaiting
-approval counts as not finished, and so does a call held behind one. For
-`[apply_diff awaiting approval, read_file]`, the read waits until the diff is decided and
-has run, or has been rejected. A call that must wait is held, saved with the task, until
-the approvals are decided, and then runs with the approved calls in call order. The calls
-after a rejected call run all the same. If the wait ends without a decision (the opt-in
-command timeout or a closed channel), a held call's result says an earlier call of the turn
-was still waiting for approval. Among the calls that run once approvals are decided, only
-a call that ends the task (failing or cancelling it, or `complete_task`) leaves the rest
-unrun. Every call gets exactly one result either way, although the results of calls that
-waited follow the others in the message. Output-based mode answers its calls the same way.
-When a call of a batch ends the task, makes it wait, or is stopped by a suspension, each
-call of the batch that didn't run gets `ToolRejected` and a line in the turn's message
-saying why.
+`auto_approve_tool_use` override allows them. By default `ask_user` skips approval
+because the question itself waits for an answer. Set its `auto_approve_tool_use` to
+`Some(false)` to require approval.
+
+For a single call that needs approval, the runtime emits `ToolCallAwaitingApproval`.
+For a response with several calls, `BatchToolCallAwaitingApproval` lists those that
+need approval. Each call includes an `approval_reason` (`ApprovalReason`), also saved
+in the awaiting state. It records whether the agent's configuration requires approval
+(`tool_not_auto_approved`) and which path parameter falls outside the workspace under
+`RequireApproval` (`path_outside_workspace`). `describe()` returns a description.
+
+Answer with `ApproveToolUse`, `RejectToolUse`, or `SubmitBatchToolApprovals`. The last
+rejects any call with no decision. An approval can include `custom_tool_output` in place
+of running the tool and a `message_to_agent`.
+
+Approvals preserve call order. Pending calls and those waiting behind them count as
+unfinished. In `[apply_diff awaiting approval, read_file]`, the read waits for the diff
+to run or be rejected. The runtime saves held calls with the task. After the decisions,
+they run in order with the approved calls. Rejecting one call doesn't stop later calls.
+Only a call that fails, cancels, or completes the task stops the remaining calls.
+
+If the command timeout expires or the channel closes before a decision, each held call
+gets a result saying an earlier call still needed approval. Every call gets exactly one
+result. Results for calls that waited appear last in the message.
+
+Output-based mode follows the same rules. If a call ends the task, makes it wait, or
+stops because of a suspension, each skipped call in the batch gets `ToolRejected` and
+a line in the turn's message explaining why.
 
 Parameters marked `is_path` are checked against the task's working directory. A path
 outside it is handled by `default_out_of_workspace_path_policy` or a per-tool override.
 `AutoReject` (the default) rejects the call, `RequireApproval` asks for approval even for
 auto-approved tools, and `AutoApprove` allows it. A native call is rejected with an error
 result and `ToolRejected`. An output-based call is rejected as a tool error, under
-`on_tool_execution_error`. A path that cannot be resolved, such as one holding a NUL
-byte, is rejected this way under every policy.
+`on_tool_execution_error`. All policies reject unresolvable paths this way. A path
+containing a NUL byte is one example.
 
-The built-in file tools resolve a path with `arko_agents::utils::resolve_path`.
-Surrounding whitespace is trimmed, `~` and `$VAR` are not expanded (`~/notes` names a
-directory called `~`), a relative path is joined to the working directory, and the result
-is made absolute and its `.` and `..` resolved by name, so `link/..` is the working
-directory. On Windows this follows Win32, so `\` and `/` both separate components, a
-drive-relative `C:dir` uses that drive's current directory, trailing dots and spaces are
-dropped, and a verbatim `\\?\` path is kept as written. A custom tool with an `is_path`
-parameter should open the path `resolve_path` returns. End-user command tools receive
-that path. A non-string value for an `is_path` parameter is rejected.
+Built-in file tools use `arko_agents::utils::resolve_path`. It trims surrounding
+whitespace without expanding `~` or `$VAR`, so `~/notes` refers to a directory named
+`~`. It joins relative paths to the working directory, makes the path absolute, and
+resolves `.` and `..` by name. For example, `link/..` resolves to the working directory.
+
+On Windows, Win32 rules apply. Both `\` and `/` separate components. A drive-relative
+path like `C:dir` uses that drive's current directory. Trailing dots and spaces are
+removed, but verbatim `\\?\` paths stay as written.
+
+For an `is_path` parameter, custom tools should open the path returned by `resolve_path`.
+End-user command tools receive that path. The runtime rejects non-string values.
 
 A path that starts with `~` (`~` alone, `~/...`, and `~\...` on Windows) counts as outside,
 because Claude Code's search tools and programs a tool starts may expand it to the home
 directory. A link named `~` in the workspace that leads outside is still refused, as below.
 
-The check resolves symbolic links in the working directory and in the path, and on
-Windows junctions, case and short 8.3 names too. It compares the two in canonical form,
-component by component, so a link to the working directory, its canonical form and the
-spelling it was given in all get the same answer. On macOS, for example, `/var` links to
-`/private/var`, where temporary directories live. For a path that doesn't exist yet, its
-deepest existing parent is resolved and the missing names are added to it. A trailing
-separator or a final `.` doesn't change the answer, so `link/` is judged as `link`.
+The check resolves symbolic links in both the working directory and the path. On
+Windows it also resolves junctions, case, and short 8.3 names. It compares canonical
+paths component by component, so a link to the working directory, its canonical path,
+and its original spelling all give the same result. For example, on macOS `/var`
+links to `/private/var`, the location of temporary directories.
 
-Tools don't all read a path alike. `resolve_path` trims it and resolves `..` by name from
-the working directory as given. A program, such as one behind Claude Code's built-in tools,
-may take it untrimmed, resolve `..` by name from its current directory, which the operating
-system reports in canonical form, or leave `..` to the operating system, which follows a link
-before going up. The check judges each of these readings, and a path is inside only when all
-of them are. These paths are rejected under every policy, as one that cannot be resolved is:
+For a path that doesn't exist yet, the check resolves the deepest existing parent and
+appends the missing names. A trailing separator or final `.` makes no difference.
+For example, `link/` and `link` are equivalent.
 
-- A path that enters the working directory and leaves it through a symbolic link, such as
-  `link/x` or `link/../x` where `link` points outside, however the path and the working
-  directory are spelled.
-- A path through a link whose target doesn't exist.
-- A path that some readings find inside and others outside, such as ` ../x`, which names a
-  directory ` ..` when it isn't trimmed.
-- On Windows, a `\\?\` path holding `/`, which Win32 takes as part of a name and other tools as
-  a separator, and a name with `:`, which opens a stream of a file. A name Win32 rejects is
-  refused too, unless it holds a control character, such as a line break, which no file can
-  have. Such a name is judged by the directory it would be in.
+Tools can interpret the same path differently. `resolve_path` trims the path and
+resolves `..` by name from the working directory as given. A program behind a Claude
+Code tool might keep whitespace or resolve `..` by name from the canonical current
+directory reported by the operating system. If the program leaves `..` to the operating
+system, the system follows links before moving up a directory.
 
-The check isn't a sandbox. It judges a path when the call is admitted, and the tool opens it
-later, so a link created or changed in between isn't seen. A wait for approval can make that
-interval long. It covers `is_path` parameters and the path inputs of Claude Code's file and
-search tools. Paths inside other arguments, a command's working directory, what a program
-does with the paths it gets, the files a search tool reads below the directory it was
-given, and a direct `Tool::execute` call are outside it. So are hard links and bind mounts,
-which the check can't tell from ordinary files and directories.
+A path counts as inside the workspace only if every interpretation puts it inside.
+All policies reject unresolvable paths and the following cases:
+
+- A path enters the workspace and leaves through a symbolic link. Examples include
+  `link/x` and `link/../x` when `link` points outside. The spelling of the path and
+  working directory makes no difference.
+- A link in the path has a missing target.
+- Some interpretations put the path inside and others outside. For example, ` ../x`
+  names a directory ` ..` if the leading space is kept.
+- On Windows the check rejects a `\\?\` path that contains `/`. Win32 treats `/` as
+  part of a name but other tools treat it as a separator. The check also rejects names
+  containing `:` (a file stream). It rejects names Win32 disallows unless they contain
+  a control character such as a line break. No file can have a name with a control
+  character, so the check uses the containing directory instead.
+
+The check isn't a sandbox. It runs when the runtime admits a call, before the tool opens
+the path. It misses links created or changed in between. Waiting for approval can make
+that interval long.
+
+The check covers `is_path` parameters and path inputs to Claude Code's file and search
+tools. It doesn't cover paths in other arguments, a command's working directory, or how
+a program uses the paths it receives. It also excludes files below a search directory
+and direct `Tool::execute` calls. The check can't distinguish hard links and bind mounts
+from ordinary files and directories.
 
 ### Tool errors
 
 `error_recovery_config.on_tool_execution_error` handles a tool that returns an error:
 
-- `InformAgentAndContinue` (the default) reports the error as that call's result (a
-  native error result, or a text result in output-based mode) and emits
-  `ErrorEncountered`. The other calls of the response run as usual.
-- `PauseAndAwaitApproval` (opt-in) reports each error as its call's result too, lets the
-  other calls of the response run first, including calls that wait for approval, and
-  then pauses once, whatever number of calls failed, for `ApproveErrorRecovery` or
-  `RejectErrorRecovery`. The pause's `ErrorEncountered` lists every failure and names the
-  call when one failed. A rejected recovery fails the task with the turn's results
-  recorded.
-- `FailTask` (opt-in) fails the task at the first error. The calls of the response it
-  did not run get a result saying so ("The task failed on an earlier tool error, so this
-  call was not run."), so every call keeps its result.
+- `InformAgentAndContinue` (the default) reports the error as the call's result and
+  emits `ErrorEncountered`. The result is a native error or text in output-based mode.
+  Other calls in the response run as usual.
+- `PauseAndAwaitApproval` (opt-in) also reports each error as the call's result. It lets
+  all other calls finish, including those waiting for approval. The task then pauses
+  once for `ApproveErrorRecovery` or `RejectErrorRecovery` regardless of how many calls
+  failed. `ErrorEncountered` lists all failures and names the call if only one failed.
+  Rejecting recovery fails the task and preserves the turn's results.
+- `FailTask` (opt-in) fails the task on the first error. Every skipped call in the
+  response still gets a result ("The task failed on an earlier tool error, so this
+  call was not run.").
 
 ### Custom tools
 
@@ -565,87 +620,94 @@ registry.register(Arc::new(WordCount));
 // Then add "word_count" to the agent's available_tool_names.
 ```
 
-The runtime does not check arguments against the definition before calling `execute`.
-`ToolDefinition::validate_params` is available for tools that want the check. Set
-`parallel_safe` only for tools whose calls don't affect each other, such as reads (see
-[Several calls in one response](#several-calls-in-one-response)), and `read_only` only for
-tools whose calls change nothing, whatever their arguments. Claude Code runs a response's
-calls to read-only tools together (see [Claude Code models](#claude-code-models)). A tool can opt out of
-the agent's time limit with `uses_host_timeout`, and out of being stopped mid-call by
-`CancelTask` or `SuspendTask` with `interruptible`, when it winds its own work down (see
-[Stopping tool calls](#stopping-tool-calls)). It
-can opt out of result interception with `allow_result_interception`, and track what
-reached the conversation with `reset_context` and `observe_context`. `bind_runtime` gives
-a background tool a weak command sender for the task, through which it can send
-`UserCommand::InjectContext`. `TaskContext::tool_call_id` is the runtime's id of the call
-(as its events and the execution middleware see it), and `recovering` is set when the call
-runs again after its task stopped while it ran. `recovery_mode` says whether it may (see
+The runtime doesn't check arguments against the definition before calling `execute`.
+Use `ToolDefinition::validate_params` if the tool needs that check.
+
+- Set `parallel_safe` only if calls can't affect one another, as with reads (see
+  [Several calls in one response](#several-calls-in-one-response)). Set `read_only`
+  only if the tool changes nothing regardless of its arguments. Claude Code runs
+  read-only calls in the same response together (see [Claude Code models](#claude-code-models)).
+- Use `uses_host_timeout` to opt out of the agent's time limit. If the tool handles
+  its own shutdown, use `interruptible` to prevent `CancelTask` or `SuspendTask` from
+  dropping a call in progress (see [Stopping tool calls](#stopping-tool-calls)).
+- Use `allow_result_interception` to opt out of interception. Track what reaches the
+  conversation with `reset_context` and `observe_context`.
+- `bind_runtime` gives a background tool a weak command sender for sending
+  `UserCommand::InjectContext` to the task.
+
+`TaskContext::tool_call_id` identifies the call in runtime events and execution
+middleware. If a task stopped during a call, `recovery_mode` determines whether the
+call can run again. The runtime sets `recovering` when it does (see
 [Task snapshots and recovery](#task-snapshots-and-recovery)).
 
-A tool can return images with `execute_with_output`, each with a `description`. In native
-mode they go inside the call's own result, after its text, each after its description.
-arko_ai sends them there where the model accepts images in tool results, and otherwise
-after all of the turn's results, each after "Image from tool NAME, call ID: DESCRIPTION".
-In output-based mode they follow the results' text the same way. Images aren't passed to
-result interceptors and never appear in events. A host that shows them gets each call's
-images from a `ToolImageSink` (`AgentRuntime::with_tool_image_sink`), keyed by the call's ID
-in the events. `read_file` and MCP tools return PNG,
-JPEG, GIF and WebP images this way too. See [tool images](reference-map.md#tool-images-arko_agents)
-for size limits, embedded resources and Claude Code forwarding.
+Use `execute_with_output` to return images with a `description` for each. In native
+mode the images follow the text inside the call's result. Each description precedes
+its image. If the model doesn't accept images in results, arko_ai sends them after all
+the turn's results. Each image follows "Image from tool NAME, call ID: DESCRIPTION".
+Output-based mode uses the same format after the results' text.
 
-End-user tools wrap a command without Rust code. Each is a `ToolDefinition` whose
-`tool_type_details` is `EndUserDefined { command_template }`, loaded with
-`ToolRegistry::load_end_user_tool`. The template's `~` and environment variables are
-expanded and it is split on whitespace, without interpreting quotes. String parameters
-without a `flag` follow as positional arguments, in order, and then flagged string
-parameters as `flag value` and each true boolean parameter as its flag. An `is_path`
-parameter passes the path the workspace check judged, with `..` resolved so a symbolic
-link can't redirect it. It is relative to the working directory inside it (`./src/main.rs`,
-never a verbatim `\\?\` path on Windows) and absolute outside it, so the program can't
-read it as an option. The command runs in the task's working directory without a shell,
-with an empty standard input, and its standard output is the result. A nonzero exit
-status is a tool error. The process
-is killed when its call is dropped, for example when the task's runtime is aborted
-mid-call. A boolean parameter takes a JSON boolean or the text `true` or `false`, so it
-works in both tool calling modes.
+Images bypass interceptors and events. To display them, install a `ToolImageSink` with
+`AgentRuntime::with_tool_image_sink`. The sink receives images keyed by the call ID in
+the events. `read_file` and MCP tools return PNG, JPEG, GIF, and WebP images this way too.
+See [tool images](reference-map.md#tool-images-arko_agents) for size limits, embedded
+resources, and Claude Code forwarding.
 
-A host that calls a tool itself (outside a runtime, or in a test) builds its context with
-`TaskContext::new(task_id, agent_name, initial_task_prompt, working_directory)`, which
-leaves the call fields unset and its stop signal one that never fires. Set the public
-fields afterwards, or the stop signal with `with_stop`. `TaskContext::prompt_cache` says how
-long the task's prompt cache lasts and when its latest request used it, so a tool that waits
-can keep the wait inside it (`terminal_control wait` does). `TaskContext` is `#[non_exhaustive]`,
-so fields can be added without breaking callers. Outside this crate it can't be built with
-a struct literal, so use `new`.
+End-user tools wrap a command without Rust code. Set `tool_type_details` to
+`EndUserDefined { command_template }` in a `ToolDefinition` and load it with
+`ToolRegistry::load_end_user_tool`. The runtime expands `~` and environment variables
+in the template and splits it on whitespace without interpreting quotes.
+
+String parameters without a `flag` follow as positional arguments in order. Next come
+flagged strings as `flag value` and true boolean parameters as flags. A boolean accepts
+a JSON boolean or the text `true` or `false` in either tool calling mode.
+
+For `is_path` the runtime passes the path checked against the workspace. It resolves
+`..` so a symbolic link can't redirect the path. Paths inside the working directory are
+relative (`./src/main.rs`, never a verbatim `\\?\` path on Windows). Paths outside are
+absolute. This prevents the program from treating the path as an option.
+
+The command runs in the task's working directory without a shell and with empty standard
+input. Standard output is the result. A nonzero exit status is a tool error. Dropping
+the call kills the process, for example if the runtime aborts during the call.
+
+To call a tool directly from a host or test, build its context with
+`TaskContext::new(task_id, agent_name, initial_task_prompt, working_directory)`.
+This leaves the call fields unset and supplies a stop signal that never fires. Set
+the public fields afterwards or use `with_stop` to set the signal. `TaskContext` is
+`#[non_exhaustive]` so the crate can add fields without breaking callers. Outside the
+crate you must use `new` rather than a struct literal.
+
+`TaskContext::prompt_cache` gives the cache lifetime and the time of the last request
+that used it. A tool can use this to end a wait before the cache expires, as
+`terminal_control wait` does.
 
 ### Stopping tool calls
 
-A long tool call can learn that its task is being stopped and wind its work down instead
-of being dropped mid-work. `TaskContext::stop` is a `StopSignal` (`arko_agents::stop`) with
-`is_stopping()`, `reason()`, and `stopping().await`, which resolves when it fires. It
-fires when:
+Long-running tools can use `TaskContext::stop` to finish work before the task stops.
+This `StopSignal` (`arko_agents::stop`) provides `is_stopping()`, `reason()`, and
+`stopping().await`. The last resolves when the signal fires:
 
-- the runtime receives `CancelTask` or `SuspendTask` while the call runs (reason `Task
-  cancelled.` or `Task suspended.`). An interruptible call (the default) is dropped at that
-  moment anyway, so this matters to a tool that isn't interruptible, which the runtime
-  waits for.
-- the host fires the signal it gave the runtime with `AgentRuntime::with_stop_signal`
-  (`StopSource::new()`, `.signal()`, `.stop(reason)`). An arko_workflows graceful stop
-  fires it at the start of its wrap-up, while its agents still run. Firing it changes
-  nothing else, and the task goes on until the host cancels or suspends it.
+- The runtime receives `CancelTask` or `SuspendTask` during the call. The reason is
+  `Task cancelled.` or `Task suspended.`. By default calls are interruptible and the
+  runtime drops them immediately. It waits for non-interruptible calls to finish.
+- The host fires the signal it passed to `AgentRuntime::with_stop_signal`. Use
+  `StopSource::new()`, `.signal()`, and `.stop(reason)`. An arko_workflows graceful
+  stop fires the signal at the start of wrap-up while agents are still running.
+  The signal alone doesn't stop the task. It continues until cancelled or suspended.
 
-A stop has no time limit of its own. The host bounds it (a workflow aborts an agent that
-hasn't stopped within its grace period), and so does the tool's own grace. Make a tool's
-stop safe to repeat, because a call that stops part way is settled on recovery like any other (see
+The signal imposes no time limit. The host and tool can each set a grace period.
+A workflow aborts any agent still running after its grace period. Make stops safe to
+repeat because recovery handles a partially stopped call like any other (see
 [Task snapshots and recovery](#task-snapshots-and-recovery)).
 
-`StopAwareCommand` runs a child process that stops cooperatively. The child gets
-`ARKO_STOP_FILE`, the path of a file that exists once the task is stopping. A script checks
-it between units of work, saves its state and exits. When the signal fires, the file is
-created and the child has `grace` (10 seconds by default) to exit. Then, on Unix, its
-process group gets `SIGTERM` and `terminate_grace` (5 seconds) more. Then it is killed.
-Without a stop the child runs as long as it takes, since nothing is timed until a stop is
-under way.
+`StopAwareCommand` lets a child process stop cooperatively. The child gets the path to
+a file in `ARKO_STOP_FILE`. A script can check for the file between units of work,
+save its state, and exit when the file appears.
+
+The timer starts only when the stop signal fires. The runtime creates the file and
+gives the child `grace` (10 seconds by default) to exit. On Unix the process group
+then receives `SIGTERM` and gets another `terminate_grace` (5 seconds). After that
+the runtime kills the process group. Without a stop the child can run indefinitely.
 
 ```rust
 use arko_agents::{StopAwareCommand, TaskContext, ToolError};
@@ -677,157 +739,181 @@ while work_left():
 ```
 
 `output` captures stdout and stderr with a null stdin. `status` keeps the command's own
-standard streams. `StopAwareOutput::stopped` says how a stop ended the child
-(`ChildStop::Exited` within the grace, `Terminated` by `SIGTERM`, or `Killed`), and is
-`None` when it ended without one. `stop_file(path)` names the file (for a child in a
-sandbox that sees only some directories). Otherwise it is a fresh path in the system's
-temporary directory, removed afterwards. On Unix the child leads a new process group, the
-signals reach the processes it starts (unless one leaves the group with `setsid`), and
-after a stop the group is killed once the child has ended. Elsewhere there is no `SIGTERM`
-step, and only the child itself is terminated, so processes it started may outlive it.
-Dropping the call (an interruptible call cancelled, or over its time limit) kills the child
-at once, with its group on Unix. A tool that wants its child to have the grace when its
-task is cancelled outright, not only in a host's graceful stop, returns `false` from
-`interruptible`.
+standard streams. `StopAwareOutput::stopped` records how the child exited during a stop:
 
-On Unix, being in its own process group, the child is out of the terminal's reach. The
-terminal's Ctrl-C doesn't reach it (the host's stop does), and it can't read the terminal.
-A read stops it (`SIGTTIN`), and the call waits until a stop kills it. Give a child that may
-read its standard input a null one (`command_mut().stdin(Stdio::null())`) or a file when it
-runs with `status`. `output` always does. A host that exits without unwinding
-(`std::process::exit` runs no destructors, so no call kills its child) calls
-`kill_stop_aware_commands()` first, which kills the process group of every
-`StopAwareCommand` child running in the process. arko_workflows' `stop_on_signals` does at
-its third signal.
+- `ChildStop::Exited` within the grace period
+- `Terminated` by `SIGTERM`
+- `Killed` if the runtime had to kill the child
+
+The field is `None` if the child exited without a stop. Use `stop_file(path)` to choose
+a path the child can access, for example in a sandbox. By default the runtime uses a
+fresh path in the system temporary directory and removes the file afterwards.
+
+On Unix the child leads a new process group. Signals reach descendants unless they
+leave the group with `setsid`. During a stop the runtime kills the group once the child
+exits. Other platforms skip `SIGTERM` and terminate only the child, so descendants may
+outlive it.
+
+Dropping a call kills the child immediately and, on Unix, its process group. This
+happens on timeout or cancellation of an interruptible call. To give the child time
+to exit even on outright task cancellation, return `false` from `interruptible`.
+
+On Unix the child is outside the terminal's foreground group. The host can still stop
+it but Ctrl-C won't reach it. Reading the terminal stops the child with `SIGTTIN` and
+the call waits until a stop kills it. When using `status` with a child that might read
+stdin, pass a file or use `command_mut().stdin(Stdio::null())`. `output` always uses
+null stdin.
+
+Before exiting without unwinding, call `kill_stop_aware_commands()` to kill the process
+groups of all `StopAwareCommand` children in this process. `std::process::exit` skips
+destructors, so dropping calls won't kill their children in this case. In arko_workflows,
+`stop_on_signals` calls this function on the third signal.
 
 ### Context that arrives while a call runs
 
-The runtime gives the model context the host sends (`UserCommand::InjectContext`, such as
-a note or a terminal update) at the next turn boundary, after the calls of the turn. A call
-that waits a long time (for other agents, for a message, for a job) would hold it up.
-`TaskContext::context_arrived` is a `ContextSignal`, with `has_arrived()` and
-`arrived().await`, that fires when context arrives for the task while the call runs. Such a
-tool returns early, and the model reads the context with the call's result. Context the
-model's request already held doesn't count. Context taken after that request (while an
-earlier call of the turn ran, say) fires it as soon as the call starts. Both runtimes fire
-it, a Claude Code agent's calls of arko tools included. Context the host's turn context
-source keeps for the boundary (`TurnContextSource::wakes_calls`) doesn't fire it.
+The runtime delivers `UserCommand::InjectContext` updates to the model at the next turn
+boundary, after the turn's calls finish. A long wait for agents, messages, or jobs could
+delay a note or terminal update. Use `TaskContext::context_arrived` to return early so
+the model gets the update with the result.
 
-A host can also hold context in its turn context source and give it in the next update,
-as a workflow does with its notes and its agents' mail. The runtime learns of that context
-only when it asks for the update, so the source says what it holds.
-`TurnContextSource::has_waking_update(task_id)` tells whether the next update holds context
-a waiting call should return for. `has_waking_note(task_id)` tells whether a note waits
-there, so `ContextSignal::note_waits()` reports it too. Both must take nothing.
-`update_changed(task_id)` returns a future that resolves when that answer may have changed,
-subscribed before it returns. The signal of every call counts as fired for as long as the
-source says so, and the update still gives the context at the boundary (or, in Claude Code,
-at the next call's hook). A host that shares a `ContextSource` with
-`AgentRuntime::with_context_source` gets the same signal for its own waits (question or
-tool-approval handlers) from `ContextSource::call_signal`, adding turn-context updates with
-`ContextSignal::with_updates`, which holds the source weakly. A call that takes that
-context itself, as `wait_for_agents` takes its mail, uses `without_updates()`. A call made
-from inside a call (`NestedCalls`) gets a signal that never fires, so the outer call
-decides when to return.
+This `ContextSignal` provides `has_arrived()` and `arrived().await`. It fires for context
+received during a call. If context arrived after the model request but before the call
+started, the signal fires immediately. Context already in the request doesn't count.
+Both runtimes fire the signal, including for arko tools called through Claude Code.
+Context reserved for the turn boundary doesn't trigger it (`TurnContextSource::wakes_calls`).
 
-A Claude Code agent reads a note the user typed, sent as their message, only after every
-call of the response it came in. So a call that starts while such a note waits (a wait the
-model asked for after another call in the same response, say) sees the signal fire at once.
-`note_waits()` says whether a note the user typed waits for the model, so a wait can say a
-note ended it.
+A host can hold updates until the runtime requests them, as workflows do with notes
+and agent mail. Implement these `TurnContextSource` methods to notify waiting calls:
 
-A host or a test that runs a tool itself makes the signal with `ContextSource::new()`, sets
-the field from its `signal()`, and fires it with `notify()`, after
-`set_note_waits(true)` for a note the user typed. `TaskContext::new` gives a signal that
-never fires.
+- `has_waking_update(task_id)` checks whether the next update should end a wait.
+- `has_waking_note(task_id)` checks for a pending note so `ContextSignal::note_waits()`
+  can report it. Neither check should consume the update.
+- `update_changed(task_id)` returns a future that resolves when the answer may have
+  changed. Subscribe to changes before returning the future.
+
+Every call's signal stays set while the source reports a pending update. The runtime
+still delivers the context at the turn boundary or, in Claude Code, at the next call's
+hook.
+
+Share a `ContextSource` through `AgentRuntime::with_context_source` to use the same
+signal for host waits, including questions and tool approvals. Get the signal from
+`ContextSource::call_signal` and add turn updates with `ContextSignal::with_updates`.
+The signal holds a weak reference to the source. Use `without_updates()` if the call
+consumes the context itself, as `wait_for_agents` does with mail. A nested call
+(`NestedCalls`) gets a signal that never fires. The outer call decides when to return.
+
+Claude Code receives a note typed by the user as a user message only after all calls
+in the current response finish. A later call in the same response sees the signal
+immediately if the note is pending. Use `note_waits()` to tell the model when a user
+note ended a wait.
+
+When calling a tool directly from a host or test, create a `ContextSource` with
+`ContextSource::new()` and assign its `signal()` to `context_arrived`. Call `notify()`
+to fire the signal. For a user note, call `set_note_waits(true)` first. The default
+signal from `TaskContext::new` never fires.
 
 ### Moving calls to the background
 
-A call that runs long can move to the background, so the agent goes on with other work
-while it runs. A tool says how its calls move with `Tool::background_mode`.
+Move a long call to the background to let the agent keep working. Implement
+`Tool::background_mode` to choose how a tool handles the move.
 
-| `ToolBackground` | What a move does | For |
+| `ToolBackground` | What happens | When to use it |
 |---|---|---|
-| `Never` (the default) | Nothing. The call can't move. | Quick calls, and calls whose result has to come in the turn |
-| `Detach` | The runtime moves the call's future to a background job, answers the call with the job's ID, and sends the real result as a note when the job ends | Calls that just await their result. `McpTool` and command-template tools are `Detach`. |
-| `Own` | `TaskContext::moved` fires, and the tool returns soon after with a result that says what happened | A tool that moves its own work (a command it runs as a terminal job), or a wait that can simply end |
+| `Never` (the default) | The call stays in the foreground. | Quick calls and calls that must return in the same turn. |
+| `Detach` | The runtime moves the call's future to a background job and returns the job ID. It sends the result as a note when the job ends. | Calls that only await a result. `McpTool` and command-template tools use `Detach`. |
+| `Own` | `TaskContext::moved` fires. The tool returns shortly afterwards with a description of what happened. | A tool that moves its own work, for example a command running as a terminal job, or a wait that can end immediately. |
 
-Moving needs a terminal manager, which runs the moved calls as its jobs and delivers their
-notes (see [interactive terminals](interactive-terminals.md#moved-tool-calls)). Give it to the
-runtime with `AgentRuntime::with_background_jobs(manager)`, or to a workflow's agents with
-arko_workflows' `WorkflowBuilder::background_jobs(manager)`. Then, while a call of a tool that
-can move runs, the manager lists it (`foreground_calls`), and the host moves it with
-`move_to_background(task_id, Some(tool_call_id))`, or every call of a task with `None`. A
-call is listed once the execution middleware lets it run, so a call that waits for an
-approval or a middleware's decision isn't. `set_background_after(Some(after))` makes calls of
-`Detach` tools move by themselves after running that long (`None`, never, by default).
+A terminal manager runs background jobs and delivers their notes (see
+[interactive terminals](interactive-terminals.md#moved-tool-calls)). Pass one to
+`AgentRuntime::with_background_jobs(manager)` or, in arko_workflows, to
+`WorkflowBuilder::background_jobs(manager)`.
 
-A `Detach` call that moves gets this result, and is settled with it:
+`foreground_calls` lists calls that can move once the execution middleware lets them
+run. Calls awaiting approval or a middleware decision aren't listed. Use
+`move_to_background(task_id, Some(tool_call_id))` to move one call or pass `None` to
+move all eligible calls in a task. To move `Detach` calls automatically after a given
+duration, set `set_background_after(Some(after))`. The default `None` disables automatic
+moves.
+
+For a `Detach` call the runtime records a result like this:
 
 ```text
 in the background as job 4d2c1a9b-…, 95.3 s
 The user moved this call to the background. It goes on running until it ends or reaches its time limit, 20 minutes from its start. Its result reaches you as a note when it ends. terminal_status shows whether it still runs, and terminal_control waits for it or stops it.
 ```
 
-The last sentence is there when the agent is offered `terminal_status` and
-`terminal_control`. A call that moved by itself says "It ran longer than 10 minutes, so it
-moved to the background." instead of the user. The first line starts with
-`terminal::IN_THE_BACKGROUND`, which a host can match to show such a result. The middleware's
-`after` and the result interceptor run on the real result in the background, and the note
-carries what they give.
+The last sentence appears only if the agent has `terminal_status` and `terminal_control`.
+For an automatic move, the message explains why ("It ran longer than 10 minutes, so it
+moved to the background.") instead of attributing it to the user. A host can match
+`terminal::IN_THE_BACKGROUND` at the start of the first line. The middleware's `after`
+hook and the result interceptor process the actual result in the background. The note
+contains their output.
 
-A moved call keeps its host time limit, counted from its start. Its `TaskContext::stop`
-follows the turn's stop until it moves, and the job's afterwards, so cancelling or
-suspending the task no longer stops it, and stopping the job (`terminal_control cancel`,
-the manager's `stop_for_user` or `shutdown`) does. It then has 3 seconds to return before
-its future is dropped. A call that ends as it is moved keeps its result, and a call whose
-turn is already being stopped doesn't move.
+The host time limit still counts from the start of the call. Until the move,
+`TaskContext::stop` follows the turn's stop signal. Afterwards it follows the job's,
+so cancelling or suspending the task no longer stops the call. Stop the job with
+`terminal_control cancel` or the manager's `stop_for_user` or `shutdown`. The call has
+3 seconds to return before the runtime drops its future.
 
-An `Own` tool sees `TaskContext::moved` fire, a `MoveSignal` with `is_moved()` and
-`moved().await`. A wait ends, and a tool that runs a command as a held terminal job releases
-it (`TerminalManager::release`) and returns its job's ID. Only an `Own` tool's calls see the
-signal fire, and the runtime doesn't move them by themselves.
+A call that finishes during a move keeps its result. If the turn is already stopping,
+the call stays in the foreground.
 
-Both runtimes move calls the same way. A Claude Code agent's arko tool calls answer Claude
-Code's request at once with the moved result, and the note reaches the agent with its next
-call's result or at the end of its turn. Claude Code's own tools (`Bash`, `Read`) can't move.
+Only `Own` tools receive the `TaskContext::moved` signal. This `MoveSignal` provides
+`is_moved()` and `moved().await`. A wait can end immediately. A tool running a command
+as a held terminal job releases it with `TerminalManager::release` and returns the job
+ID. The runtime never moves `Own` calls automatically.
 
-A host or a test that runs a tool itself makes the signal with `MoveSource::new()`, sets
-`TaskContext::moved` from its `signal()`, and fires it with `fire()`. `TaskContext::new`
-gives one that never fires.
+Both runtimes handle moves the same way. For arko tools, Claude Code gets the move
+result immediately. The agent gets the note with the next call's result or at the end
+of the turn. Claude Code's own tools (`Bash`, `Read`) can't move.
+
+When calling a tool directly from a host or test, create a `MoveSource` with
+`MoveSource::new()`. Set `TaskContext::moved` to its `signal()` and call `fire()` to
+signal a move. The default signal from `TaskContext::new` never fires.
 
 ### Result interception and execution middleware
 
-The last two `run_task` arguments wrap tool execution:
+The last two arguments to `run_task` configure result interception and execution
+middleware.
 
-- An `InterceptorConfig` holds a `ToolResultInterceptor`, which can replace a result
-  before it enters the conversation (for example with a summary), and an
-  `InterceptionFailurePolicy` for interceptor errors. `UseRawResult` (the default) and
-  `RetryThenUseRawResult { max_attempts }` fall back to the original result, and
-  `InformAgent` and `RetryThenInformAgent { max_attempts }` give the original result with
-  a note telling the agent the interceptor failed. `ToolResult` carries the original
-  output. `ToolResultIntercepted` follows with the replacement. Results of `complete_task`
-  and `ask_user` are never intercepted, and `load_skill` results only when the agent's
-  `SkillsConfig::load_skill_interception` opts in (see [Skills](#skills)).
-  The event pair is emitted even when an approval supplies a message to the agent, so the
-  audit stream still contains both the raw and effective result.
-- A `ToolExecutionMiddleware` runs `before` and `after` every execution, whether
-  approved or auto-approved, native or output-based. `before` returns `Continue`,
-  `Reject { message_to_agent }`, `FailTask { reason }`, `CancelTask { reason }`,
-  which ends the task as `Cancelled { reason }` (arko_workflows uses it when a run is
-  cancelled), or `PauseTask { message_to_agent, reason }`. The rejected call gets
-  `reason` as its result, and the calls of the response the stopped task did not run
-  get a result saying so ("This call was not run: Workflow cancelled."). `PauseTask`
-  leaves a decision to the host. The call doesn't run and gets `message_to_agent` as
-  its result, and once the other calls of its batch have run the task awaits
-  error-recovery approval with the cause `Middleware` and `reason` as its error
-  (arko_workflows uses it for a completion its verifier could not review). A call
-  answered with `custom_tool_output` skips `before`, and `after` receives
-  `CallerProvided`. If a middleware hook returns an error, the runtime treats it as
-  the same kind of host decision. A `before` error leaves the call unrun and pauses
-  with the hook error. An `after` error keeps the tool's result and pauses after
-  recording it, so continuing does not execute the tool again. In a batch, the other
-  calls finish before the pause is reported.
+`InterceptorConfig` pairs a `ToolResultInterceptor` with an `InterceptionFailurePolicy`.
+The interceptor can replace a result before it enters the conversation, for example
+with a summary. If interception fails, the policy determines what the agent receives:
+
+- `UseRawResult` (the default) and `RetryThenUseRawResult { max_attempts }` fall back
+  to the original result.
+- `InformAgent` and `RetryThenInformAgent { max_attempts }` include the original result
+  and a note about the failure.
+
+`ToolResult` contains the original output. `ToolResultIntercepted` follows with the
+replacement. The audit stream includes both events even if the approval supplies a
+message to the agent. The runtime skips interception for `complete_task` and `ask_user`.
+For `load_skill`, enable `SkillsConfig::load_skill_interception` to opt in (see
+[Skills](#skills)).
+
+`ToolExecutionMiddleware` runs `before` and `after` every execution in both tool calling
+modes, including auto-approved calls. The `before` hook can return:
+
+| Decision | Effect |
+| --- | --- |
+| `Continue` | Runs the tool. |
+| `Reject { message_to_agent }` | Rejects the call. |
+| `FailTask { reason }` | Rejects the call and fails the task. |
+| `CancelTask { reason }` | Rejects the call and ends the task as `Cancelled { reason }`. arko_workflows uses this when a run is cancelled. |
+| `PauseTask { message_to_agent, reason }` | Skips the call, returns `message_to_agent` as the result, and leaves the decision to the host. |
+
+When a decision stops the task, the rejected call gets `reason` as its result. Skipped
+calls get a result explaining why ("This call was not run: Workflow cancelled.").
+
+With `PauseTask`, the other calls in the batch run first. The task then waits for
+error-recovery approval with `Middleware` as the cause and `reason` as the error.
+arko_workflows uses this decision when a verifier can't review a completion.
+
+An approval with `custom_tool_output` skips `before` and passes `CallerProvided` to
+`after`. If either hook returns an error, the runtime pauses for a host decision after
+the other calls in the batch finish. A `before` error skips the call and reports the
+hook error. An `after` error preserves the recorded result, so continuing won't run the
+tool twice.
 
 ### MCP servers
 
@@ -847,54 +933,57 @@ discovers its tools, named `mcp__<server>__<tool>`:
 }
 ```
 
-An entry can also set `workers` (`false` keeps the server from workers, `true` by default),
-`shared` (`false` by default) and `description` (what the server is for). The
-[hub](#the-mcp-hub-and-the-mcp-tool) uses all three. `McpServerConfig` is `#[non_exhaustive]`,
-so outside the crate build one with `McpServerConfig::new(name, command)`, `with_args` and
-`with_env`.
+The [hub](#the-mcp-hub-and-the-mcp-tool) also uses `workers` (`true` by default),
+`shared` (`false` by default), and `description` (the server's purpose). Set `workers` to
+`false` to deny workers access. `McpServerConfig` is `#[non_exhaustive]`, so outside
+the crate use `McpServerConfig::new(name, command)`, `with_args`, and `with_env`.
 
-An MCP tool is parallel-safe only when its server marks it `readOnlyHint: true`. Its
-calls otherwise run one at a time. A call that ends before the server answers (it was
-stopped, ran past its time limit, or its task was cancelled) cancels its request with
-MCP's `notifications/cancelled`, so the server can stop working on it. `register_tools` adds them to a registry and
-`tool_names` returns the names to add to
-`available_tool_names`. `shutdown` closes each connection and gives the server three
-seconds to exit before killing it, and dropping the manager kills the servers. MCP tools
-require native tool calling, and the workspace path policy cannot apply to them.
+Use `register_tools` to add MCP tools to the registry and `tool_names` to get the names
+for `available_tool_names`. MCP tools require native tool calling. The workspace path
+policy doesn't apply to them.
 
-Each server runs in a process group of its own (on Windows, a job object), so stopping
-or dropping it ends the programs it started too. A server behind a launcher such as
-`npx`, `uvx` or `sh -c` doesn't outlive it, and neither does a program the server left
-in the background. The same happens when the server exits by itself. A host that is
-killed outright, or ends with `std::process::exit`, runs no destructor. On Windows the
-job object still ends the servers. On Unix they end once they notice their input has
-closed, so a server that ignores that keeps running. A host about to call
-`std::process::exit` calls `kill_mcp_servers()` first, which kills every server's
-process group in the process at once, as `kill_stop_aware_commands()` does for commands.
-It also kills a server whose start is under way, and keeps any more from starting.
-Out of the terminal's foreground group, a server doesn't get the terminal's Ctrl-C.
+Calls run one at a time unless the server marks the tool `readOnlyHint: true`. If a call
+stops, times out, or is cancelled with its task before the server answers, the runtime
+sends MCP's `notifications/cancelled` so the server can stop working on the request.
 
-A server's stderr goes to the log (the `log` crate) at info level, a line at a time,
-tagged with the server's name (`MCP server 'filesystem' stderr: ...`). It is not printed
-to the host's stderr. A server that exits while the manager still uses it is reported
-once, with a warning giving its exit status and last stderr lines. Its tools then fail
-with a tool error, which the tool-error policy handles.
+`shutdown` closes each connection and gives the server three seconds to exit before
+killing it. Dropping the manager kills the servers. Each server runs in its own process
+group (a job object on Windows), outside the terminal's foreground group. Ctrl-C in the
+terminal doesn't reach it. When the server stops or exits on its own, its descendants
+exit too. This includes background programs and servers started through `npx`, `uvx`, or
+`sh -c`.
 
-A server can print its environment and arguments, so the log shows `${NAME}` in place of
-each value of its `env` and of `McpServerConfig::expanded`, the `${VAR}`s a host put into
-its command, arguments and environment (values shorter than 4 characters stay). The same goes
-for the variables it inherits from the host (a shared server's environment as it started)
-whose names hold `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `CREDENTIAL` or `AUTH`, or end in
-`PASS`, in any case, for values of 4 characters or more. The
-errors and failure reasons an agent reads hold neither the command nor what the server
-wrote, only fixed words such as "it exited with code 1" or "its program wasn't found".
+Killing the host outright or calling `std::process::exit` skips destructors. On Windows
+the job object still ends the servers. On Unix a server that ignores the closed input
+stream can keep running. Before calling `std::process::exit`, call `kill_mcp_servers()`
+to kill every server process group in the host process, just as
+`kill_stop_aware_commands()` does for commands. This also stops servers still starting
+and prevents further starts.
+
+The `log` crate records each line of server stderr at info level with the server name
+(`MCP server 'filesystem' stderr: ...`). It doesn't forward that output to the host's
+stderr. If a server exits while still in use, the manager logs one warning with the exit
+status and last lines of stderr. Subsequent calls to its tools fail under the usual
+tool-error policy.
+
+Servers may print their arguments and environment. The log substitutes `${NAME}` for
+values of at least 4 characters from these sources:
+
+- The server's `env` and `McpServerConfig::expanded` (the host's `${VAR}` expansions in
+  the command, arguments, and environment).
+- Inherited variables with names containing `TOKEN`, `KEY`, `SECRET`, `PASSWORD`,
+  `CREDENTIAL`, or `AUTH`, or ending in `PASS`. Matching ignores case. For a shared
+  server the environment at startup applies.
+
+Agent errors and failure reasons use fixed messages like "it exited with code 1" or
+"its program wasn't found". They omit the command and server output.
 
 ### The MCP hub and the mcp tool
 
-`McpHub` holds a session's servers and changes them while agents run. Agents reach every
-server through one tool, `McpBridgeTool`, named `mcp` (`MCP_TOOL_NAME`), so a conversation's
-tool list stays the same while servers start, stop, come and go, and big servers' schemas stay
-out of every request.
+Use `McpHub` to manage a session's servers while agents run. Agents reach every server
+through `McpBridgeTool`, registered as `mcp` (`MCP_TOOL_NAME`). The conversation keeps
+the same tool list as servers start, stop, join, or leave. Requests don't need to include
+large schemas for every server.
 
 ```rust
 use arko_agents::mcp::{AllServers, DEFAULT_START_TIMEOUT};
@@ -902,11 +991,11 @@ use arko_agents::{McpBridgeTool, McpHub};
 
 let hub = McpHub::new(configs); // a Vec<McpServerConfig>
 hub.start_all(DEFAULT_START_TIMEOUT).await;
-// The main agent's tool takes every action. `changes` is your McpChanges.
+// The main agent can use every action. Pass your McpChanges as `changes`.
 registry.register(Arc::new(McpBridgeTool::lead(hub.clone(), Arc::new(AllServers), changes)));
-// A worker's takes servers, tools, call and start, for the servers `access` allows.
+// Workers can use servers, tools, call, and start on servers allowed by `access`.
 let worker_mcp = McpBridgeTool::worker(hub.clone(), access);
-// At the session's end.
+// Shut down the servers when the session ends.
 hub.shutdown().await;
 ```
 
@@ -914,67 +1003,76 @@ Like any tool, `mcp` must be in the agent's `available_tool_names`.
 
 | Action | What it does |
 | --- | --- |
-| `servers` | One line per server with its state, tool count and what it's for (its `description`, else the first sentence of its own instructions) |
-| `tools` | One line per tool, at most 60, narrowed by `filter`, and the full input schema of the tools named in `schema` |
-| `call` | Runs a tool with `arguments`, starting a server that isn't running, with results as `McpTool` gives them |
-| `start`, `stop` | Starts or stops a server for this hub |
-| `add`, `remove` | Passed to the host's `McpChanges`, which asks the user, writes the entry and calls `McpHub::add` or `remove` |
+| `servers` | Lists each server's state, tool count, and purpose on one line. The purpose comes from `description` or the first sentence of the server's instructions. |
+| `tools` | Lists up to 60 tools, one per line. Use `filter` to narrow the list and `schema` to request full input schemas by name. |
+| `call` | Starts the server if needed and runs a tool with `arguments`. Returns the same results as `McpTool`. |
+| `start`, `stop` | Starts or stops a server for this hub. |
+| `add`, `remove` | Passes the request to the host's `McpChanges` to ask the user, update the entry, and call `McpHub::add` or `remove`. |
 
-`tools` asks the server each time, so a server that changes its tools needs no
-notification. A `call` checks the tool's required arguments first, and a missing one or
-the server's "invalid params" error (`-32602`) comes back with the tool's schema.
-`McpAccess::servers_for` limits the servers a run reaches (`None` for all), and a
-worker's tool never reaches a server whose config sets `workers: false`. `with_note`
-adds a fixed sentence to the description, such as where added servers are written.
+`tools` queries the server each time, so the server doesn't need to announce changes.
+`call` checks required arguments first. A missing argument or an "invalid params" error
+(`-32602`) from the server includes the tool's schema.
 
-The main agent's `add` takes `command`, `args`, `env`, `scope` (`project` or `user`),
-`workers`, `shared` and `why`, and gives them to `McpChanges::add` as an `AddServer`. `env`
-holds the names of environment variables and never their values. The host checks the request,
-asks the user, writes the entry, records it and calls `McpHub::add`, and the text it returns is
-what the agent reads. `remove` gets the server's name and `why`, and the host decides
-which servers may go. A name the hub doesn't have, such as a server that never started, goes
-to the host too, unless the run's `McpAccess` leaves it out.
+`McpAccess::servers_for` limits the servers a run can use (`None` allows all). Workers
+can't access servers with `workers: false`. Use `with_note` to add a fixed sentence to
+the description, for example to explain where the host saves new entries.
 
-`servers` and `tools` calls, and `call` of a tool the server marks read-only, run beside
-other calls and run again after a crash (`Tool::parallel_safe_for`,
-`Tool::recovery_mode_for`). Other calls run alone and are in doubt. `direct_tools(access)`
-returns a tool per server tool (`mcp__<server>__<tool>`, see `direct_tool_name`), with
-calls made through the hub, for conversations saved with them. Each call checks
-`access.servers_for` first, as `mcp` does. `worker_direct_tools(access)` gives workers the
-same tools with the same definitions, and their calls also refuse a server whose config
-sets `workers: false` when the call is made.
+The main agent's `add` passes an `AddServer` to `McpChanges::add` with `command`,
+`args`, `env`, `scope` (`project` or `user`), `workers`, `shared`, and `why`. Pass only
+variable names in `env`, not values. The host checks the request, asks the user, writes
+and records the entry, then calls `McpHub::add`. The agent receives the host's reply.
 
-A server whose config sets `shared: true` runs once per process for every hub that names
-the same command, arguments and environment, on a runtime of its own. The host's
-environment and working directory, and the program the command finds on `PATH`, count
-too. The process starts with exactly the environment and working directory the host had
-when the server was first started, so a host whose environment changed since gets a
-process of its own. `stop` and `start`
-change only the calling hub's use of it, and its process stops, with what it started,
-when the last hub lets go. A start that is cancelled before the server answers ends the
-process it started. A shared server mixes sessions up if it keeps anything for a
-client or a session, so share only one that keeps nothing. The `shared` parameter of `add` tells
-the agent to set it only after checking that the server keeps no state per client or session,
-holds no browser or open files, uses no per-project paths, environment or credentials and
-behaves the same in every session, and to say in `why` what it checked.
+`remove` takes the server name and `why`. The host decides which servers can be removed.
+Even a name unknown to the hub (for example, a server that never started) goes to the
+host unless `McpAccess` excludes it for this run.
+
+`servers`, `tools`, and `call` for a tool marked read-only can run alongside other calls
+and run again after a crash (`Tool::parallel_safe_for`, `Tool::recovery_mode_for`).
+Other calls run alone and their outcome after a crash is in doubt.
+
+For saved conversations that used separate tools, `direct_tools(access)` returns one
+per server tool (`mcp__<server>__<tool>`, see `direct_tool_name`). Calls go through the
+hub and check `access.servers_for` first, just like `mcp`. `worker_direct_tools(access)`
+returns the same definitions but also checks `workers: false` at call time.
+
+With `shared: true`, hubs in one process share a server on a separate runtime if the
+command, arguments, and environment match. The match includes the host's environment
+and working directory and the program found on `PATH`. The server uses the exact
+environment and working directory the host had when it first started the server. If
+the host's environment has changed since then, it gets a separate server process.
+
+`stop` and `start` affect only the calling hub. The server and its descendants stop
+when the last hub releases it. Cancelling a start before the server answers stops the
+process that start created.
+
+A stateful server can mix up sessions. The `shared` parameter of `add` asks the agent
+to explain its checks in `why` and enable sharing only after confirming that the server:
+
+- Keeps no state per client or session and holds no browser or open files.
+- Uses no per-project paths, environment, or credentials.
+- Behaves the same in every session.
 
 ### Skills
 
-`SkillManager::load(&skills_config, workspace_root)` reads the skills an agent's
-`SkillsConfig` names from a `workspace_source` (relative to `workspace_root`) and any
-`global_sources`, each with
-optional `include` and `exclude` name lists and an `optional` flag for a directory that may
-not exist yet. A skill is a directory with a `SKILL.md`
-(other Markdown files in it, outside `scripts/`, become loadable resources), a `.skill` zip
-bundle of the same layout, or a single Markdown file other than `README.md`. Its YAML
-front matter sets `name`, `description` and `auto_load`, and optionally `models` and `workers`
-(see [Skills for some models](#skills-for-some-models-and-for-the-main-agent)). Identical skills
-are loaded once, and other name collisions get a numeric suffix. Invalid skills
-are skipped with a warning unless `on_invalid_skill` is `Error`.
+`SkillManager::load(&skills_config, workspace_root)` reads the `workspace_source`
+(relative to `workspace_root`) and any `global_sources` in the agent's `SkillsConfig`.
+Each source can set `include` and `exclude` name lists. Set `optional` for a directory
+that might not exist yet.
 
-`SkillsConfig::embedded` holds skills given in memory, such as ones built into a
-program, so nothing is written to a folder. Each is an `EmbeddedSkill::new(name, content)`
-with the full text of a `SKILL.md`, front matter included.
+A skill can be any of the following:
+
+- A directory with a `SKILL.md`. Other Markdown files outside `scripts/` are available
+  as resources.
+- A `.skill` zip bundle with the same layout.
+- A single Markdown file other than `README.md`.
+
+YAML front matter sets `name`, `description`, and `auto_load`. It can also set `models`
+and `workers` (see [Skills for some models](#skills-for-some-models-and-for-the-main-agent)).
+The manager loads identical skills once and adds a numeric suffix to other duplicate
+names. It warns and skips invalid skills unless `on_invalid_skill` is `Error`.
+
+To supply skills in memory without writing files, add `EmbeddedSkill::new(name, content)`
+entries to `SkillsConfig::embedded`. Include the full `SKILL.md` text with front matter.
 
 ```rust
 let skills = SkillsConfig {
@@ -986,41 +1084,41 @@ let skills = SkillsConfig {
 };
 ```
 
-An embedded skill is parsed, checked, listed and loaded like a folder skill, with
-`on_invalid_skill` deciding what an invalid one does. It has no resource files, so
-`load_skill` answers a request for one by saying the skill has none. Embedded skills
-load after the folder sources and have the lowest priority. A folder skill with the same
-name replaces the embedded one instead of being renamed, which lets a user override a
-built-in skill. A folder skill that its source's `include` or `exclude` list leaves out
-replaces nothing. `skill::scan` lists embedded skills last, with `SkillScan::embedded` set and an empty
-`path`, and names the folder skill that replaced one.
+The manager parses, checks, lists, and loads embedded skills just like folder skills.
+`on_invalid_skill` sets the policy for invalid skills. Embedded skills have no resource
+files. If you request one, `load_skill` says the skill has none.
 
-Embedded skills are program code, so a saved configuration, and the task that holds it,
-leaves them out. A host that loads a saved task gives them again before `SkillManager::load`.
-A workflow does this for its agents. A run it continues, resumes or recovers takes the
-embedded skills its agent is registered with now (a run the host reconfigured, only when its
-skills configuration is set), and `resume_from` ignores them, so a built-in skill that
-changed between versions doesn't stop a resume. A subagent has the skills of its own agent's
-configuration, not its lead's. A workflow turns `SkillsConfig::subagent` on for a new subagent
-run, so its prompt neither lists nor holds a skill with `workers: false`, even when the host left
-it off. A subagent continued or recovered from a configuration saved with it off (before it
-existed, say) keeps its prompt and tool list, and only its `load_skill`'s copy of the
-configuration turns it on, so it never loads such a skill either.
+Embedded skills load last and have the lowest priority. A folder skill with the same
+name replaces a built-in instead of getting a new name, unless the source's `include`
+or `exclude` list filters it out. `skill::scan` lists embedded skills last, sets
+`SkillScan::embedded`, leaves `path` empty, and names any folder skill that took precedence.
 
-When there are on-demand skills, `SkillManager::setup`, given the tool registry and the
-`AgentConfig`, registers the `load_skill` tool and adds it to the agent's tools with
-auto-approval. Call it before `Task::new`, which keeps its own copy of the
-configuration. It returns the `SkillPromptContext` to pass to `run_task`. Auto-loaded
-skills are placed in the system prompt. The others are listed there by name and
-description and loaded on demand.
+Embedded skills are program code. Saved configurations and tasks omit them, so supply
+them again before calling `SkillManager::load` on a saved task. A workflow does this
+automatically. Continued, resumed, and recovered runs use the agent's currently registered
+embedded skills. For a run reconfigured by the host, this applies only if the skills
+configuration is set. `resume_from` ignores embedded skills so changes to built-ins
+between versions don't prevent a resume.
 
-`load_skill` reads the skill sources at each call, so it finds a skill written after the run
-started, finds an edit, and no longer finds a removed skill. The system prompt keeps the list
-it started with. A conversation that starts with no skills has no `load_skill` and gains the
-tool, and misses its prompt cache, when a skill appears later. Set
-`SkillsConfig::offer_when_empty` to register the tool with no skills. A `SkillSource` with
-`optional: true` may not exist yet. A missing one is empty, with no warning and no error under
-`InvalidSkillPolicy::Error`.
+Subagents use their own agent configuration rather than the lead's. A workflow enables
+`SkillsConfig::subagent` for every new subagent run, even if the host left it off. The
+prompt neither lists nor includes skills with `workers: false`. A subagent continued or
+recovered from a configuration saved with the flag off keeps its prompt and tool list.
+Only the `load_skill` copy of the configuration enables the flag, so the subagent still
+can't load those skills.
+
+Call `SkillManager::setup` with the tool registry and `AgentConfig` before `Task::new`
+copies the configuration. If there are on-demand skills, setup registers `load_skill`
+and adds it to the agent's tools with auto-approval. Pass the returned `SkillPromptContext`
+to `run_task`. The system prompt includes auto-loaded skills in full and lists the others
+by name and description.
+
+`load_skill` rereads sources on every call so additions, edits, and removals take effect
+immediately. The system prompt keeps its original list. A conversation that starts with
+no skills gains `load_skill` when a skill appears later, causing a prompt cache miss.
+Set `SkillsConfig::offer_when_empty` to register the tool from the start. A missing
+`SkillSource` with `optional: true` counts as empty without a warning or error, even
+under `InvalidSkillPolicy::Error`.
 
 #### Skills for some models and for the main agent
 
@@ -1035,98 +1133,102 @@ workers: false
 ---
 ```
 
-`SkillsConfig::model_names` holds the names the agent's model goes by, which the host fills
-in. The system prompt lists only the skills whose `models` match a name, and `auto_load`
-applies only to those. Any other skill leaves the prompt and still loads by its exact name
-with `load_skill`, and the "not found" answer lists only the matching skills. A skill with no
-`models`, and an empty `model_names`, match everything.
+The host lists the model's names in `SkillsConfig::model_names`. Only skills whose
+`models` match a name appear in the system prompt or qualify for `auto_load`. Other
+skills still load by exact name with `load_skill`, but a "not found" response lists
+only matching skills. Omitting `models` or leaving `model_names` empty matches everything.
 
-A pattern is matched against the whole name, ignoring case. `*` matches any run of
-characters and `?` one character. A name has one of three kinds, and a pattern reaches
-only names of its own kind.
+Patterns match the whole name and ignore case. `*` matches any sequence of characters
+and `?` matches one character. A pattern matches only names of its own kind.
 
 | Pattern starts with | Matches names of |
 |---|---|
-| `cc:` or `claude-code:` | A model run through Claude Code, such as `cc:haiku` |
-| `openrouter:` | The model's slug on OpenRouter, such as `openrouter:anthropic/claude-haiku-5.5` |
-| Anything else | A plain name, such as a model id or a short name for it |
+| `cc:` or `claude-code:` | A Claude Code model (`cc:haiku`) |
+| `openrouter:` | An OpenRouter slug (`openrouter:anthropic/claude-haiku-5.5`) |
+| Anything else | A plain name (model ID or short name) |
 
-So `*haiku*` never reaches an OpenRouter slug. The host decides which names a model goes by
-and passes them in `model_names`, with the `cc:` and `openrouter:` prefixes on the names of
-those kinds. `skill::models_match(patterns, names)` is the matcher. Write a pattern that
-starts with `*` in quotes in YAML.
+For example, `*haiku*` won't match an OpenRouter slug. The host supplies the names in
+`model_names` with `cc:` and `openrouter:` prefixes where appropriate. The matcher is
+`skill::models_match(patterns, names)`. In YAML, quote patterns that start with `*`.
 
-`SkillsConfig::subagent` leaves out the skills with `workers: false`, for a worker. `only`
-is the list of the only skills the agent has, by the name they load under. Both apply after
-deduplication, to embedded skills too, so names mean what they mean to the main agent. `only`
-filters at load, so a resumed run that gets its embedded skills again has no more than the
-list. `skill::scan` reports `models`, `workers` and `listed`, and names the reason a skill
-was left out.
+Set `SkillsConfig::subagent` to exclude skills with `workers: false`. Use `only` to
+allow just the listed names. Both filters apply after deduplication, including to
+embedded skills, so workers use the same names as the main agent. `only` applies at
+load time even when a resumed run gets its embedded skills back. `skill::scan` reports
+`models`, `workers`, and `listed` and explains any exclusions.
 
-`skill::read_candidate(path)` reads a skill folder, a `.md` file or a `.skill` or `.zip`
-bundle as loading reads it, and `skill::read_bundle(bytes)` reads a bundle already in memory.
-They return the `LoadedSkill`, so a host can check a skill before it saves one. A bundle with
-an absolute path, a `..` or a link in it, a `.md` file that isn't UTF-8 text, more than
-16 MB unpacked, more than 1,000 files, or local headers that don't match its central
-directory is refused, and so is a bundle file larger than 17 MB. `skill::unpack_bundle(bytes, dest)` checks
-a bundle the same way and then writes all its files to the new folder `dest`, without the
-executable bit. It writes to a hidden folder beside `dest` and renames it, so a failure leaves
-nothing at `dest`. A `.skill` bundle in a source folder is skipped as an invalid skill
-when its local headers don't match its central directory, a name appears twice, or it is over
-the same limits (16 MB unpacked, 1,000 files, a 17 MB file).
+Use `skill::read_candidate(path)` to check a skill before saving it. It reads a folder,
+a `.md` file, or a `.skill` or `.zip` bundle just as the loader does. For a bundle in
+memory use `skill::read_bundle(bytes)`. Both return a `LoadedSkill`.
 
-A skill carries exact instructions, so `load_skill` results reach the agent as written,
-and a result interceptor, such as a workflow's distiller, doesn't see them. The opt-in
-`SkillsConfig::load_skill_interception: Some(policy)` lets it replace them, with `policy`
-(an `InterceptionFailurePolicy`) deciding what a failure the interceptor reports does
-(retry, fall back to the full result, or give the full result with a note). (When
-arko_workflows chains several interceptors, the chain applies this policy to each
-interceptor in it and reports no failures itself.)
+The reader rejects bundles with any of the following:
+
+- An absolute path, `..` path component, or link.
+- A `.md` file that isn't UTF-8 text.
+- More than 16 MB unpacked, more than 1,000 files, or a bundle larger than 17 MB.
+- Local headers that don't match the central directory.
+
+`skill::unpack_bundle(bytes, dest)` runs the same checks and writes every file without
+the executable bit. It writes to a hidden folder beside `dest` and renames it to create
+`dest`, so failure leaves nothing there. The loader skips a `.skill` bundle in a source
+folder as invalid if the headers disagree, a name appears twice, or the bundle exceeds
+any of the same size or file-count limits.
+
+By default `load_skill` bypasses result interceptors (including workflow distillers) so
+the agent receives the exact instructions. To allow replacements, set
+`SkillsConfig::load_skill_interception: Some(policy)`. The `InterceptionFailurePolicy`
+controls retries and whether to return the full result alone or with a failure note.
+When arko_workflows chains interceptors it applies the policy to each one. The chain
+itself reports no failures.
 
 ### Interactive terminals
 
-The opt-in `terminal` module provides PTY and pipe terminal tools that run commands in the
-background and notify the agent of input requests and completion, and monitors that alert
-the agent of output lines that match a pattern or of a check whose result changes. See
+The optional `terminal` module runs background commands in a PTY or with pipes. It
+notifies agents of input requests and completed jobs. Monitors can also alert agents
+when output matches a pattern or a check's result changes. See
 [interactive terminals](interactive-terminals.md).
 
 ## Running tasks
 
-`TaskState` is one of `Pending`, `InProgress`, `AwaitingToolApproval`,
-`AwaitingBatchToolApproval`, `AwaitingUserResponse`, `AwaitingErrorRecoveryApproval`,
-`Interrupted`, `Completed`, `Failed`, or `Cancelled { reason }`. `Completed`, `Failed`,
-and `Cancelled` are terminal. `AwaitingErrorRecoveryApproval { error_message, cause }`
-says why the task paused, as an `ErrorRecoveryCause`. It is `RetriesExhausted { retry_after_ms }`
-(a request that may succeed later kept failing until recovery ended, and `retry_after_ms` is
-the delay the provider asked for, or the wait the runtime had scheduled, when known), `NonRetryable` (the request, a
-credential, or the configuration must change), `UnusableResponses` (responses the runtime
-couldn't use, up to the attempt limit), `UsageLimit { resets_at_unix_ms }`, `Refusal`
-(after the opt-in refusal fallback, if configured, also refused), `ToolError` (under
-`PauseAndAwaitApproval`), `Monitor` (an opt-in monitor paused it), `Middleware` (the
-execution middleware paused it with `PauseTask`), or `BudgetExceeded` (the host held its
-next model request, see `TurnContextSource::hold_request` below). A task saved before
-causes were recorded loads with `Unknown`. Both runtimes report every pause as the
-`TaskStateChanged` that gives its cause, then `ErrorEncountered` with
-`requires_approval_to_retry`. While the task waits at the pause, a command the runtime
-can't apply (a `ResolveRefusal` whose changes are invalid, or any for a Claude Code agent)
-is answered with another `ErrorEncountered` needing a decision, without a state change,
-and the pause stands.
+A task starts in `TaskState::Pending`. While running, it can be `InProgress`,
+`AwaitingToolApproval`, `AwaitingBatchToolApproval`, `AwaitingUserResponse`, or
+`AwaitingErrorRecoveryApproval`. An `Interrupted` task can resume. `Completed`, `Failed`,
+and `Cancelled { reason }` are terminal states.
 
-In `Failed { reason, cause }`, `cause` is the pause's cause when the task failed at an
-error-recovery pause the host rejected (`RejectErrorRecovery`, as a workflow's error
-recovery policy does for `NonRetryable`, `Refusal` and `UnusableResponses`), so a host can
-tell, for example, an expired login or a bad key (`NonRetryable`, where starting the agent again
-only helps once the credential or configuration is fixed) from other failures without
-reading the reason. It is `None` for other failures and in a task saved by an older
-version, and left out of the saved form when `None`.
+`AwaitingErrorRecoveryApproval { error_message, cause, error_kind }` records why the
+task paused:
 
-`AwaitingErrorRecoveryApproval` and `Failed` also record `error_kind`, the
-`arko_ai::ErrorKind` of the model-request error that ended recovery, when it was
-classified, such as `Authentication` for a lost login, `Billing` for a credit wall,
-`ContextOverflow` for a request over the model's input limit, and so on (see
-[Error kinds](arko_ai-guide.md#error-kinds)). `ErrorEncountered` carries it too. A
-rejected recovery keeps it with the failure. It is `None` for other pauses and errors,
-unclassified ones, and in a task saved by an older version, and left out when `None`.
+| `ErrorRecoveryCause` | Reason |
+| --- | --- |
+| `RetriesExhausted { retry_after_ms }` | A retryable request kept failing until recovery ended. When known, `retry_after_ms` gives the delay requested by the provider or scheduled by the runtime. |
+| `NonRetryable` | The request, a credential, or the configuration must change. |
+| `UnusableResponses` | The runtime reached the attempt limit without a usable response. |
+| `UsageLimit { resets_at_unix_ms }` | A usage limit was reached. |
+| `Refusal` | The turn was refused. If a refusal fallback was configured, it refused too. |
+| `ToolError` | A tool failed under `PauseAndAwaitApproval`. |
+| `Monitor` | An opt-in monitor paused the task. |
+| `Middleware` | The execution middleware returned `PauseTask` or a hook failed. |
+| `BudgetExceeded` | The host held the next model request (see `TurnContextSource::hold_request` below). |
+| `Unknown` | The task was saved before causes were recorded. |
+
+Both runtimes emit `TaskStateChanged` with the cause followed by `ErrorEncountered`
+with `requires_approval_to_retry`. If the runtime can't apply a command, it emits
+another `ErrorEncountered` requiring a decision. The task stays paused. Examples include
+`ResolveRefusal` with invalid changes and any `ResolveRefusal` for a Claude Code agent.
+
+If the host sends `RejectErrorRecovery`, `Failed { reason, cause, error_kind }` keeps
+the cause of the pause. A workflow's error recovery policy does this for `NonRetryable`,
+`Refusal`, and `UnusableResponses`. The host can distinguish a `NonRetryable` failure
+without parsing `reason`. For example, restarting after an expired login or bad key
+helps only after you fix the credential or configuration. For other failures and older
+saved tasks, `cause` is `None` and omitted when saving.
+
+If a classified model-request error ended recovery, `error_kind` records its
+`arko_ai::ErrorKind`. Examples include `Authentication` for a lost login, `Billing` for
+insufficient credit, and `ContextOverflow` for a request over the model's input limit
+(see [Error kinds](arko_ai-guide.md#error-kinds)). `ErrorEncountered` includes the same
+field. Rejecting recovery preserves it in the failure. For other pauses and errors,
+unclassified errors, and older saved tasks, the value is `None` and omitted when saving.
 
 | Events | Meaning |
 | --- | --- |
@@ -1134,18 +1236,18 @@ unclassified ones, and in a task saved by an older version, and left out when `N
 | `AssistantResponseChunk`, `ReasoningChunk` | Response text and reasoning. `event_throttle_ms` coalesces chunks. |
 | `ToolCallInitiated`, `ToolCallFormatted` | A tool call was announced, then parsed. Output-based mode with `simplified_tool_events` off also emits `ToolParamName`, `ToolParamValueChunk`, and `ToolParamEnd`. |
 | `ToolCallAwaitingApproval`, `BatchToolCallAwaitingApproval` | The task waits for a command. |
-| `UserQuestionsAsked` | The agent asked. With `wait` the task waits for `SubmitUserResponse`, and without it the agent goes on. See [Questions](#questions). |
-| `QuestionsClosed` | The agent closed questions it asked (`close_questions`). |
-| `MessageToUser` | The agent sent the user a message and carries on, from a `message_user` call (`tool_call_id` names it) or, with `text_reply_as_message`, a reply in plain text (`tool_call_id` is `None`, and the text has already streamed as `AssistantResponseChunk`). See [Tools](#tools). |
-| `ToolResultShortened` | A result was shortened before it went into the conversation (`reason` names the overflow guard, a cap, or overflow recovery). See [Tool result size](#tool-result-size). |
-| `ToolResult`, `ToolResultIntercepted`, `ToolRejected`, `UnavailableToolAttempted` | Tool outcomes. `ToolRejected` also reports calls that didn't run (timed out waiting for approval, withdrawn by Claude Code, left waiting when a Claude Code session ended, stopped, held, not reached, announced in an output-based turn that can't run them, or a `complete_task` refused after an earlier call of its turn was rejected or failed). |
-| `ErrorEncountered`, `RetryScheduled`, `UsageLimitReached` | Errors and recovery. `requires_approval_to_retry` marks a pause. `error_kind` is a failed model request's `arko_ai::ErrorKind`, when classified. `RetryScheduled` carries the attempt, delay, and elapsed milliseconds, `rate_limit` when the retry waits out a provider rate limit, and `max_attempts`, the last attempt, when recovery counts them. The `ErrorEncountered` before it says what failed ("The request failed. …", "Rate limited. …", "The provider is over capacity. …", "The response couldn't be used. …"), and the pause after the last attempt starts "Gave up after 10 attempts." |
-| `ServiceWarning { text }` | A Claude Code agent's own message about a failed model request, such as "API Error: Connection lost mid-response." A host shows `text` as a warning line, apart from the reply. The conversation doesn't keep it. Claude Code ends the turn with an error that carries the same text, so an `ErrorEncountered` and a retry or pause follow. A host shows one line for the failure and shows those as a state, without repeating a message that holds the text of a `ServiceWarning` of the same turn. |
-| `OutputTokenLimitReached` | A response ended at its output-token limit, so its text may be cut short and a call still being written was dropped. The response is handled as usual. A host can tell the user, who can ask the agent to continue. |
+| `UserQuestionsAsked` | When `wait` is true the task waits for `SubmitUserResponse`. Otherwise the agent continues. See [Questions](#questions). |
+| `QuestionsClosed` | The agent closed questions with `close_questions`. |
+| `MessageToUser` | The agent sent a message and continued working. `tool_call_id` identifies the `message_user` call. With `text_reply_as_message` a plain-text reply has `tool_call_id: None` and has already streamed as `AssistantResponseChunk`. See [Tools](#tools). |
+| `ToolResultShortened` | The runtime shortened a result before adding it to the conversation. `reason` identifies the overflow guard, a cap, or overflow recovery. See [Tool result size](#tool-result-size). |
+| `ToolResult`, `ToolResultIntercepted`, `ToolRejected`, `UnavailableToolAttempted` | Tool outcomes. `ToolRejected` also covers stopped, held, and unreached calls and those that timed out waiting for approval. Claude Code may withdraw a call or end the session with calls pending. Other cases include calls announced in an output-based turn that can't run them and `complete_task` after a failed or rejected call in the same turn. |
+| `ErrorEncountered`, `RetryScheduled`, `UsageLimitReached` | `requires_approval_to_retry` marks a pause. For classified model-request errors, `error_kind` gives the `arko_ai::ErrorKind`. `RetryScheduled` reports the attempt, delay, and elapsed milliseconds. `rate_limit` indicates a wait for a provider rate limit. If recovery counts attempts, `max_attempts` gives the last attempt. The preceding `ErrorEncountered` explains the failure ("The request failed. …", "Rate limited. …", "The provider is over capacity. …", "The response couldn't be used. …"). With the default limit the pause starts with "Gave up after 10 attempts." |
+| `ServiceWarning { text }` | Claude Code reported a failed model request ("API Error: Connection lost mid-response."). Display `text` once as a warning separate from the reply. The conversation doesn't keep it. The turn ends with an error containing the same text, followed by `ErrorEncountered` and a retry or pause. Show these as state changes without repeating the warning for that turn. |
+| `OutputTokenLimitReached` | The response reached the output-token limit. Text may be incomplete and any unfinished call was dropped. The runtime handles the response as usual. The host can tell the user so they can ask the agent to continue. |
 | `RefusalReceived`, `RefusedInput`, `RefusalFallback` | Refusals. |
-| `ModelRequestStarted { model, subagent, sizes, bytes_per_token, sent_at }` | A model request is going out, reported just before each request is sent, after any credential refresh (each attempt, a retry and a refusal fallback's included), or for a Claude Code model when its response starts. `sent_at` is that time, which the task's latest request records once the request finishes (`None` in events saved by an older version). `sizes` is its `arko_ai::RequestSizes` (`None` for a Claude Code subagent's request, named by `subagent`), and `bytes_per_token` the ratio calibrated from the conversation's earlier requests (`calibrated_bytes_per_token`, `DEFAULT_BYTES_PER_TOKEN`, 3, before one was answered), which turns the sizes into tokens. A host times a prompt cache's lifetime from the latest one. |
-| `StreamedOutputDiscarded { text_bytes, reasoning_bytes }` | The response the latest `ModelRequestStarted` (of the conversation's own requests) began failed after streaming part of it. A host drops the `AssistantResponseChunk` and `ReasoningChunk` text it showed since then (`text_bytes` and `reasoning_bytes` of it). It comes before the failure's `ErrorEncountered` and `RetryScheduled`, and a retry streams anew after its own `ModelRequestStarted`. In Claude Code it also comes when a response's stream stops before the response finished. Claude Code may then ask for the response again without streaming, and its text comes whole, with no `ModelRequestStarted` before it. A response that streams to its end is followed by its `UsageReported` instead. |
-| `ImagesUnavailable { reasons }` | Images of the task's conversation are gone (their saved files were deleted or damaged), each now a line `(image no longer available: REASON)` in its place (`Task::settle_unavailable_images`). Reported as the run starts. |
+| `ModelRequestStarted { model, subagent, sizes, bytes_per_token, sent_at }` | Emitted just before each request after any credential refresh, including retries and refusal fallbacks. Claude Code emits it when the response starts. The task records `sent_at` in its latest request on completion. Older saved events have `None`. Use the latest time to track the prompt cache lifetime. `sizes` contains `arko_ai::RequestSizes` or `None` for a Claude Code subagent identified by `subagent`. Use `bytes_per_token` to convert the sizes to tokens. `calibrated_bytes_per_token` uses earlier requests in the conversation or `DEFAULT_BYTES_PER_TOKEN` (3) before the first answer. |
+| `StreamedOutputDiscarded { text_bytes, reasoning_bytes }` | Discard the `AssistantResponseChunk` and `ReasoningChunk` text shown since the conversation's own latest `ModelRequestStarted`. The byte counts give the amounts to discard. A failed stream emits this before `ErrorEncountered` and `RetryScheduled`. A retry starts streaming after its own `ModelRequestStarted`. Claude Code also emits this if streaming stops before the response finishes. It may retry without streaming and deliver the full text without another `ModelRequestStarted`. A complete stream ends with `UsageReported` instead. |
+| `ImagesUnavailable { reasons }` | At startup, `Task::settle_unavailable_images` replaced images lost to deleted or damaged files with one line each (`(image no longer available: REASON)`). |
 | `UsageReported`, `ModelCallUsageReported`, `PlanUsageReported`, `ModelRerouted` | Usage after each model call. A Claude Code subagent's calls carry `ModelCallUsage::subagent`. |
 | `CacheEfficiencyReported`, `CacheEfficiencyLow`, `PlanUsageThresholdReached` | Opt-in monitors. |
 | `HandoverRequested`, `ConversationHandedOver` | A handover started (the agent was asked for its report), then the conversation was replaced. See [Conversation handover](#conversation-handover). |
@@ -1154,120 +1256,146 @@ unclassified ones, and in a task saved by an older version, and left out when `N
 | `ContextInjected { ids, bytes }` | A `# Workflow context update` went into the conversation. `bytes` is its size, and `ids` names what it held, as the turn-context source identifies it (below). |
 | `TaskStreamEnd` | The run ended. |
 
-Besides answers to the waiting states, a running task accepts:
+In addition to answering a waiting task, you can send these commands while it runs:
 
-- `InjectContext { content }` is queued and added at the next turn boundary as a user
-  message headed `# Workflow context update`. A stream in progress is not changed. Every
-  injection sent before the boundary (including while a tool call ran, approved or not)
-  joins that one message, in the order sent. A `TurnContextSource` given to
-  `AgentRuntime::with_turn_context` is also asked for context at each such boundary,
-  before each model request, and its answer joins that message. Its `hold_request`
-  (by default never) can hold the request. The request isn't made, and the task pauses
-  with `AwaitingErrorRecoveryApproval { cause: BudgetExceeded }` whatever its
-  `llm_error_policy`. `ContinueAfterError` asks again, and approving adds no error note.
-  A workflow holds agents over their budget this way. A Claude Code agent is asked before
-  each turn and at each message of a turn, and a turn it holds is interrupted.
-  Each update that goes into the conversation is reported with `ContextInjected`. Its
-  `ids` come from the source. `context_update` returns a `TurnContext { content, user_content, ids, user_ids, images, marks }`
-  (by default `turn_context` with no ids), where `ids` name what `content` holds and
-  `user_ids` what `user_content` holds, and `identify` gives an id for each queued
-  `InjectContext` (by default none). A workflow names notes `note:N`, subagent mail
-  `mail:N` and bus messages `message:<uuid>`, so its host can tell what each run has
-  read. `wakes_calls` says whether a queued `InjectContext` fires the running calls'
-  `TaskContext::context_arrived` (by default it does). A workflow's context notices
-  don't, so they wait for the turn boundary. `TurnContext::marks` are the source's
-  high-water marks of what the update gives, by name. The task keeps the highest of each
-  in `Task::context_marks` once it holds the update (in its conversation, or pending in it).
-  The marks rise in the step the update joins the task's pending context, and are saved with
-  the task and kept through handovers and compactions (a cut back clears them), so a host can
-  tell from a saved task what it was given after its conversation no longer shows it. A
-  workflow marks the newest note (`notes`) and recovers a run's notes from that mark.
-  `TurnContext::user_content` is the part of an update the user typed themselves (a
-  workflow's operator notes), which follows `content` in the same message. During a turn, a
-  Claude Code agent gets it as a message from the user (`ClaudeSession::send_human`) at the
-  next tool boundary, even while context queued before it waits for later hooks (the rest
-  of a split update, for one), so it needs its own introduction. The user's notes keep
-  their order among themselves, also when one goes in hooks because its message couldn't be
-  sent. It stays pending, and
-  nothing behind it goes, until both its hook is acknowledged and the CLI says it took the
-  message into the turn (`started`, at the next tool boundary). The CLI says `completed`
-  only when that turn ends, which counts too when no `started` came before it. One the CLI
-  cancels before taking it in (the turn stopped before the model's next request) waits again
-  where it is.
+| Command | Effect |
+| --- | --- |
+| `InjectContext { content }` | Queues a context update without changing a stream in progress. |
+| `HostDeciding` | Disables `user_command_timeout_seconds` for the current wait while the host decides. Ignored outside a wait. |
+| `RequestHandover` | Requests a [handover](#conversation-handover) at the next turn boundary that accepts a user message, even without `AgentConfig::handover`. It doesn't end a wait or affect a handover in progress. An agent configured to compact in Claude Code compacts instead. |
+| `CancelTask` | Ends the task as `Cancelled { reason }` with `CANCELLED_BY_USER` ("Task cancelled by user."). Tasks saved as `Failed { reason: "Task cancelled by user." }` by older versions load as `Cancelled`. |
+| `SuspendTask` | Stops the runtime and returns the task in its current state so you can save it. |
 
-  Everything that waits for the model is an item of `Task::pending_context_injections`
-  (a `PendingContext` with its number, its `PendingKind`, its text, the host's ids and how
-  much of it the conversation holds already), from the step the runtime takes it until the
-  conversation records its last part. Nothing in that list moves. `Task::context_records`
-  says by number and id what each context message of the conversation holds, and records
-  follow their messages through cut backs, refusal fixes and steps left out.
-  `Task::holding(id)` answers `Recorded`, `Pending`, `NotHeld` or `Unknown`, where only
-  text can say for context a task saved before it kept ids (`Task::unidentified_context`).
-  A host records what its own prompts present with `Task::initial_prompt_ids`,
-  `Task::record_held_ids`, `HandoverSeed::ids` and the `ids` of `SubmitUserResponse`.
-  A handover's fresh conversation records with its first message the seed's ids and what
-  the old conversation held whole (`Task::recorded_ids`), which the report covers.
+#### Context updates
 
-  A Claude Code agent gets its pending context during a turn in its calls' PostToolUse
-  hooks. Claude Code replaces a hook's text of over 10,000 characters with a preview and a
-  file name, so the runtime keeps every text it gives the model through a hook, report
-  requests and other denials included, within 9,500 bytes, whatever the source and the host
-  give. A hook carries the pending items in order, whole while they fit. An item that would
-  fit an empty hook waits whole for the next one. An item longer than that is split, cut at
-  a line break near the end of the part where there is one, and its parts end with
-  `(This update goes on in the next one.)` and start with `(Continued from the previous update.)`.
-  An item saved as bare text, which only its whole text identifies, isn't split. It waits
-  whole for the next input, with what is behind it.
-  What a hook carries stays pending until the CLI reports the call's result. Then the hook's
-  text joins the conversation after the result with its record, and its items leave the
-  pending context or move on to their next part, in one step, so a stop or a crash before
-  that leaves them pending for the next input, which carries everything from where it was. A
-  denial too long for its answer is cut too, and its rest joins the pending context, ahead of
-  what waits, once its call's result is reported. The task is saved with that rest, and with
-  an approval's message, before the answer goes out. `TurnContext::images` (each a `ContextImage { label, image }`) follow the
-  update's text in the same message, each after its label, and wait with it in
-  `Task::pending_context_images` when it can't go yet. During a turn, a Claude Code agent
-  gets an update's text at once, in a hook (a hook's context is text), with a line saying
-  its images come with the next input, and the images go with that input, at the turn's
-  end, after `The images an earlier update said would follow.`
-- `HostDeciding` says that, while the task awaits a command, the host is deciding that wait itself
-  (an approval handler, or a wait before it continues after a usage limit), so
-  `user_command_timeout_seconds` doesn't end it. The next wait is timed again. Ignored
-  outside a wait. A host that decides every wait of a run gives the runtime a
-  `HostDecisions` set to `true` instead (`AgentRuntime::with_host_decisions`), and then no
-  wait of the run is timed. It is a run-level setting, not saved with the task, and a workflow sets
-  it for the runs it drives.
-- `RequestHandover` makes the agent hand its conversation over at the next turn boundary
-  where a user message can go, whether or not `AgentConfig::handover` is set. See
-  [Conversation handover](#conversation-handover). It doesn't end a wait, and is ignored
-  while a handover is under way. An agent that compacts in Claude Code compacts instead.
-- `CancelTask` ends the task as `Cancelled { reason }` with `CANCELLED_BY_USER` ("Task
-  cancelled by user."). Tool calls running when it arrives are stopped, and calls it
-  waited on or that had not run yet get a result saying they were not run. A task saved
-  by an older version as `Failed { reason: "Task cancelled by user." }` loads as
-  `Cancelled`.
-- `SuspendTask` stops the runtime, which returns the task in its current state, for example
-  to save it. A task suspended while it awaits a command, in any awaiting state, keeps
-  its pending calls and results and waits for that command when it runs again. Tool calls
-  running when it arrives are stopped, their results and those of the turn's calls not
-  yet run say so ("Call it again if it is still needed."), and the task, in progress,
-  makes its next request when it runs again.
+At each turn boundary the runtime combines queued injections into a single user message
+headed `# Workflow context update`. It preserves send order and includes injections
+received during tool calls, approved or not. Before each model request it also asks the
+`TurnContextSource` passed to `AgentRuntime::with_turn_context` for context and appends
+the answer to that message.
 
-A stopped tool call is dropped, which kills an end-user command it started. A call to a
-tool that isn't interruptible (`Tool::interruptible` returns `false`) finishes first, and
-the cancellation or suspension then takes effect. Its stop signal (`TaskContext::stop`)
-fires so that it can wind down (see [Stopping tool calls](#stopping-tool-calls)).
+`TurnContextSource::hold_request` can block the request. By default it never does.
+If it does, the runtime sends nothing and pauses in `AwaitingErrorRecoveryApproval`
+with `cause: BudgetExceeded` regardless of `llm_error_policy`. `ContinueAfterError`
+checks again. Approval adds no error note. A workflow uses this to pause agents over
+budget. For Claude Code the check runs before each turn and at each message in a turn.
+A hold interrupts the turn.
 
-`CancelTask` and `SuspendTask` stop the task without another model request, also when
-queued behind context. Context the runtime has taken from the channel is never lost when a
-task stops, for any reason. It is added to the conversation before the task is returned,
-unless a user message can't go there yet, which is while the task awaits a command (a native
-call's result must come right after the call), or while a refusal is unresolved (a pending
-fallback answers exactly the refused input, and `Task::resolve_refusal` needs it to be the
-last input). Then it is kept in `Task::pending_context_injections`, saved with the task,
-and added at the first turn boundary where it can go once the task runs again, before
-context sent later. A completed task also keeps the context taken during its last turn
-there, since the model has not read it, and a continued task gets it.
+The source's `context_update` returns a
+`TurnContext { content, user_content, ids, user_ids, images, marks }`. By default it
+uses `turn_context` without IDs. `ids` identifies the items in `content` and `user_ids`
+those in `user_content`. The source can also implement `identify` to assign an ID to
+each queued `InjectContext` (none by default).
+
+`ContextInjected` reports the IDs for each update added to the conversation. Workflows
+use `note:N` for notes, `mail:N` for subagent mail, and `message:<uuid>` for bus messages.
+The host can use these IDs to track what each run has read. By default queued injections
+trigger `TaskContext::context_arrived` for running calls. Use `wakes_calls` to control
+this. Workflow context notices wait until the turn boundary without waking calls.
+
+`TurnContext::marks` gives a high-water mark per name for the items in the update.
+As soon as the update enters the task's pending context, `Task::context_marks` records
+the highest value for each name. The task saves these values and keeps them through
+handovers and compactions. Cutting back clears them. A host can tell what the task
+received even after it disappears from the conversation. A workflow uses `notes` to
+record the newest note and recover a run's notes.
+
+#### Pending context
+
+Each update stays in `Task::pending_context_injections` from receipt until the
+conversation records the last part. Items keep their positions. Each `PendingContext`
+stores its number, `PendingKind`, text, host IDs, and how much of the text is already
+in the conversation. `Task::context_records` tracks the contents of each context
+message by number and ID. Records follow their messages through cuts, refusal fixes,
+and omitted steps.
+
+`Task::holding(id)` returns `Recorded`, `Pending`, `NotHeld`, or `Unknown`. For tasks
+saved before IDs were recorded (`Task::unidentified_context`), only the text can identify
+the context. Use `Task::initial_prompt_ids`, `Task::record_held_ids`, `HandoverSeed::ids`,
+and the `ids` of `SubmitUserResponse` to record items in the host's own prompts. After
+handover the first message records the seed IDs and the IDs of all items recorded in
+full in the old conversation (`Task::recorded_ids`). The report covers those items.
+
+#### Context during a Claude Code turn
+
+`TurnContext::user_content` contains text the user typed, including a workflow's
+operator notes. Normally it follows `content` in the same message. During a Claude Code
+turn it arrives as a user message through `ClaudeSession::send_human` at the next tool
+boundary. Earlier context may still be waiting for later hooks, for example the rest
+of a split update. Give `user_content` its own introduction.
+
+User notes retain their order even if a message can't be sent and a note goes through
+hooks instead. A note stays pending and blocks later notes until the hook is acknowledged
+and the CLI confirms it took the message into the turn. The CLI reports `started` at the
+next tool boundary and `completed` only at the end of the turn. If `started` never
+arrives, `completed` counts as confirmation. If the CLI cancels the message before
+accepting it because the turn stopped before the next model request, the note waits
+again in the same position.
+
+Claude Code delivers pending context during a turn through `PostToolUse` hooks. It
+replaces hook text over 10,000 characters with a preview and file name. The runtime
+therefore limits all text sent through hooks to 9,500 bytes, including report requests
+and other denials, regardless of the source or host input.
+
+Each hook takes pending items in order:
+
+- If the item fits, the hook includes it whole. If it would fit in an empty hook but
+  not in this one, it waits intact for the next hook.
+- Larger items split near a line break at the end of each part when possible. Parts end
+  with `(This update goes on in the next one.)` and resume with
+  `(Continued from the previous update.)`.
+- Items saved as bare text need their full text for identification. They wait intact
+  for the next input along with everything behind them.
+
+Hook content stays pending until the CLI reports the call's result. The runtime appends
+the hook text and its record after that result and removes the pending items or advances
+them to the next part in a single step. A stop or crash before then leaves the items
+pending. The next input picks up where the last one left off.
+
+A denial too long for its answer also splits. The runtime saves the remainder and any
+approval message with the task before sending the answer. Once the CLI reports the
+result, the remainder goes to the front of the pending context.
+
+`TurnContext::images` normally follows the update's text in the same message. Each
+`ContextImage { label, image }` places the label before the image. If the update has
+to wait, `Task::pending_context_images` holds its images. During a Claude Code turn,
+hooks accept only text. The hook delivers the text immediately with a line promising
+the images in the next input. At the end of the turn that input includes the images
+after `The images an earlier update said would follow.`
+
+#### Waiting, cancelling, and suspending
+
+Use `HostDeciding` while an approval handler runs or the host waits to continue after a
+usage limit. The next wait uses the timeout again. To handle every wait yourself, pass
+`HostDecisions` set to `true` to `AgentRuntime::with_host_decisions`. This disables
+all wait timeouts for the run. A workflow sets it for runs it drives. The task doesn't
+save this run-level setting.
+
+`CancelTask` stops running tool calls. Calls still waiting or not yet started get a
+result saying they didn't run. `SuspendTask` preserves any awaiting state, pending
+calls, and results. When the task resumes it waits for the same command. If the task
+was in progress, suspension stops running calls. Results for those calls and unstarted
+calls explain what happened ("Call it again if it is still needed."). The task makes
+its next request when it resumes.
+
+Dropping a stopped call kills any end-user command it started. If `Tool::interruptible`
+returns `false`, cancellation or suspension waits for the call to finish. The runtime
+fires `TaskContext::stop` so the tool can shut down (see
+[Stopping tool calls](#stopping-tool-calls)).
+
+Even when queued behind context, `CancelTask` and `SuspendTask` stop the task without
+another model request. Whenever a task stops, the runtime adds all context received
+from the channel to the conversation before returning the task, with these exceptions:
+
+- While waiting for a command, the conversation may need a native call's result
+  immediately after that call.
+- With an unresolved refusal, a pending fallback must see exactly the refused input.
+  `Task::resolve_refusal` also needs that input to be last.
+- On completion the model hasn't read the context received during the last turn.
+
+In these cases `Task::pending_context_injections` saves the context with the task. When
+the task continues, it receives the saved context before later updates at the first
+turn boundary that accepts a user message.
 
 `prepare_for_resumption_from_completed` applies the same `EachUserMessage` environment
 details and reminder schedule as an ordinary user message. Pending context is delivered
@@ -1275,73 +1403,86 @@ once at the next safe turn boundary, including file-tree changes, without duplic
 
 ### User images
 
-A user's images go into the same message as the text they come with,
-after it. `Task::initial_task_images` holds the task prompt's until the first message is
-written (set them before the task first runs, the runtime then moves them into that message,
-and `Task::initial_images` gives them either way), `prepare_for_resumption_from_completed_with_images` and
-`prepare_for_resumption_with_user_response_and_images` take a follow-up's or an answer's,
-and `TurnContext::images` a context update's (below). Both runtimes send them, and a
-Claude Code agent receives them as image blocks of its input. A host fits a user's image to
-the model first with `arko_ai::Model::sendable_image`, which shrinks one over the provider's
-limits and says why one can't go (a workflow does this for the images it is given). The
-images a tool returns are fitted when the runtime admits them (`ToolOutput::admit_images`),
-and those past the number of images a request takes are left out, with a line saying so (see
+Both runtimes send a user's images after the text in the same message. Claude Code
+receives them as input image blocks.
+
+- For the initial prompt, set `Task::initial_task_images` before the first run. The
+  runtime moves them into the first message. `Task::initial_images` returns them
+  before or after the move.
+- For follow-ups and answers, use `prepare_for_resumption_from_completed_with_images`
+  and `prepare_for_resumption_with_user_response_and_images` respectively.
+- For context updates, use `TurnContext::images`.
+
+Before sending a user image, call `arko_ai::Model::sendable_image`. It shrinks images
+over the provider's limits and explains why an image can't be sent. Workflows do this
+automatically. For tool images the runtime uses `ToolOutput::admit_images` and omits
+images beyond the request limit with a line explaining why (see
 [Tool images and Gemini 3.x](reference-map.md#tool-images-and-gemini-3x-arko_ai)).
 
 ### A new configuration
 
-`Task::reconfigure(config)` continues a task under another
-configuration, between turns (pending, completed, or awaiting the user's answer) and with
-the same model. The next run offers `config`'s tools and writes a system message from it,
-in place of the current one, and the conversation, its prompt cache key and the task's
-usage stay. That is how a chat becomes an agent and back. The new tools and system message
-are a new prefix, so the next request writes the prompt cache afresh. The task records it
-(`Task::reconfigured`). A Claude Code task's session resumes with the new flags, and with
-`--system-prompt-snapshot off` from then on (`Task::claude_code_prompt_changed`), since
-Claude Code otherwise sends the prompt it recorded at the session's first request. A
-handover's fresh session records the new one.
+Use `Task::reconfigure(config)` between turns to change the configuration but keep the
+model. The task must be pending, completed, or awaiting the user's answer. You can
+switch a chat to an agent or back this way.
+
+The next run uses the new tools and replaces the system message. The conversation,
+prompt cache key, and usage stay the same. The prefix changes, so the next request
+writes the prompt cache again. The task records the change in `Task::reconfigured`.
+
+Claude Code normally sends the prompt it saved on the session's first request. After
+reconfiguration the session resumes with the new flags and keeps
+`--system-prompt-snapshot off` (`Task::claude_code_prompt_changed`). A new session
+after handover records the new prompt.
 
 ### Cutting back and branching
 
-`Task::user_turns()` lists the messages of the current
-conversation the host sent (`UserTurn { index, kind, text, images }`, `kind` one of
-`Prompt`, `Message` and `ContextUpdate`. The runtime's own messages and tool results are
-not among them, and `text` leaves out the environment details and reminder the runtime
-added). `Task::cut_back(index)` cuts the conversation back to just before one of them, to
-edit it or send it again. The later messages go, with what waited with them (calls and
-results, context taken, a refusal or handover under way), the usage stays, and the task is
-`Completed`, ready for a follow-up. Cut back to `0` it is `Pending` and runs from its prompt
-again. `Task::branch(index)` is a copy cut back the same way (or whole, at the
-conversation's length) as a new task with its own ID and no usage, and the original stays.
-A Claude Code task records, for each message, its last entry in the session's transcript
-(`Task::claude_code_entries`). A cut resumes the session at the entry before the cut
-(`--resume-session-at`), sending the host's messages after it again, and a branch forks the
-session into its own (`Task::claude_code_fork_of`, `--fork-session --session-id`). Claude
-Code saves a cut, and creates a fork, only with the first new message, so the task keeps the
-resume point until the session answers that message. A launch that fails first (the CLI
-exits, or the host crashes) resumes at the same entry again, and a fork tries again under a
-new ID. A cut that would leave the model's work without a known entry (a task recorded
-before entries were, or before a compaction) is refused.
+`Task::user_turns()` lists messages the host sent in the current conversation. Each
+`UserTurn { index, kind, text, images }` has kind `Prompt`, `Message`, or `ContextUpdate`.
+The list excludes runtime messages and tool results. `text` omits environment details
+and reminders added by the runtime.
 
-Tasks serialize to JSON (`Task::save_to_path`, `Task::load_from_path`). Running a
-returned task again continues it. A task that is pending, in progress, or interrupted
-makes its next model request, and a task awaiting a command waits for it.
-`prepare_for_resumption_with_user_response` answers a saved `AwaitingUserResponse` task
-before it runs, and `prepare_for_resumption_from_completed` adds a follow-up prompt to a
-completed one. A wait that ends in `Interrupted` (the opt-in command timeout or a closed
-command channel) does not keep the awaiting state. Calls still awaiting approval are
-answered with the reason they did not run, which `ToolRejected` also carries ("Human
-approval timed out after 60 seconds, so this call was not run. You can call it again if
-it is still needed.", or "The approval wait ended because the host stopped responding,
-so this call was not run."), and the turn's results are added to the conversation with
-them, so every call keeps its result and the task can run again. A pause on a tool
-error that waited for those decisions is dropped. `SuspendTask` keeps the awaiting state
-instead.
+To edit or resend a message, call `Task::cut_back(index)`. The task keeps its usage but
+discards the selected message and everything after it, including calls, results, context,
+and any refusal or handover in progress. The task becomes `Completed` and accepts a
+follow-up. Cutting back to `0` makes it `Pending` so it runs from the prompt again.
 
-In output-based mode, the results of the calls that ran in a turn that then waits, for
-the approval of its other calls or on a pause, wait with the task, including when it is
-suspended and saved (`Task::pending_text_tool_results`), and go to the model with the
-outcome of the wait.
+`Task::branch(index)` makes the same cut in a copy and leaves the original intact. Pass
+the conversation length to copy everything. The new task has its own ID and no usage.
+
+For each message, `Task::claude_code_entries` stores the last corresponding entry in the
+Claude Code session transcript. A cut resumes at the entry before the cut
+(`--resume-session-at`) and resends subsequent host messages. A branch forks the session
+(`Task::claude_code_fork_of`, `--fork-session --session-id`).
+
+Claude Code saves a cut or creates a fork only on the first new message. The task keeps
+the resume point until the session answers that message. If the CLI exits or the host
+crashes first, the next launch retries from the same entry. A fork retries with a new
+ID. The runtime rejects cuts that would retain model work without a known transcript
+entry, for example work from before entry tracking or a compaction.
+
+#### Saving and resuming
+
+Use `Task::save_to_path` and `Task::load_from_path` to save and load JSON. Running a
+returned task continues it. A pending, in-progress, or interrupted task makes its next
+model request. A task awaiting a command keeps waiting. Before running a saved task,
+use `prepare_for_resumption_with_user_response` to answer an `AwaitingUserResponse`
+task or `prepare_for_resumption_from_completed` to add a follow-up to a completed task.
+
+Unlike `SuspendTask`, a command timeout or closed command channel interrupts a wait
+without preserving the awaiting state. Each pending approval gets a result explaining
+why the call didn't run. `ToolRejected` includes the same reason:
+
+- "Human approval timed out after 60 seconds, so this call was not run. You can call it
+  again if it is still needed."
+- "The approval wait ended because the host stopped responding, so this call was not run."
+
+The runtime adds those results and the rest of the turn's results to the conversation
+so every call has a result and the task can run again. It drops any tool-error pause
+waiting for those decisions.
+
+In output-based mode, if a turn pauses or waits for approval of other calls,
+`Task::pending_text_tool_results` keeps the results of completed calls. They survive
+suspension and saving and reach the model along with the outcome of the wait.
 
 `Task::total_usage()` sums the usage of every model call. `Task::total_usage_cost()` is
 what the account is billed. ChatGPT OAuth calls are covered by the subscription and add
@@ -1349,116 +1490,137 @@ zero, while their `UsageInfo::total_cost` keeps the list-price estimate.
 
 ## Task snapshots and recovery
 
-A task is returned when its run ends. A host that must survive its own crash gives the
-runtime a `TaskSnapshotSink` (`AgentRuntime::with_task_snapshots`), which receives the
-running task at its safe points and saves it. arko_workflows does this for its agents.
-After a crash, the saved task runs again from where it was saved.
+Normally the host gets the task back when the run ends. To recover after a host crash,
+pass a `TaskSnapshotSink` to `AgentRuntime::with_task_snapshots`. The sink saves the
+task at safe points so it can resume from the latest snapshot. arko_workflows does this
+for its agents.
 
-The runtime reports the task after the model's turn is added (before its calls run),
-before each group of tool calls starts, after each group's results are recorded, at every
-turn boundary (which covers pauses and waits), after a handover, and when the run ends. A
-safe point where nothing changed reports nothing. Before a group of calls starts, the calls
-are recorded in `Task::running_tool_calls` and the report is *durable*.
-`TaskSnapshotSink::task_changed(task, true)` returns only once the task is saved, and the
-calls start afterwards. A group whose calls recovery simply runs again (every tool
-`ToolRecovery::Rerun`, without the host's own output) is reported without waiting, and so
-is a Claude Code agent's call to a read-only built-in
-(`claude_code::READ_ONLY_BUILT_IN_TOOLS`, which are `Read`, `Glob`, `Grep`, `WebFetch`,
-`WebSearch`, `TaskOutput`, `LSP` and `ToolSearch`), since a crash before the save only has
-them run, or asked for, again. The other reports may be saved later, the latest one replacing any
-not yet saved. A sink error is logged and the run goes on. Results are recorded in the
-task as their calls end (`pending_native_tool_results`, `pending_text_tool_results`), so
-a snapshot holds every result produced so far. The conversation the task ends up with is
-the same with or without a sink. An approval decision puts the task back in progress
-before the approved calls run, so a snapshot taken meanwhile no longer waits for it. A
-task saved while it waited for an approval, an answer or a recovery decision waits for it
-again.
+The runtime reports changes at these points:
 
-When a task with running calls runs again, each is settled first, by its tool's
-`Tool::recovery_mode_for` (`recovery_mode` unless the tool answers per call):
+- After adding the model's turn, before running its calls.
+- Before each group of tool calls starts and after recording its results.
+- At each turn boundary, including pauses and waits.
+- After a handover and at the end of a run.
 
-| `ToolRecovery` | The call |
+The runtime skips reports if nothing changed. Before starting a group, it records the
+calls in `Task::running_tool_calls`. Normally this report must be *durable*. The calls
+wait for `TaskSnapshotSink::task_changed(task, true)` to return after saving the task.
+
+Two cases allow the calls to proceed without waiting. A crash before the save would
+only repeat the calls or requests for them:
+
+- Every tool in a group uses `ToolRecovery::Rerun` and the host hasn't supplied output.
+- A Claude Code agent calls a read-only built-in (`claude_code::READ_ONLY_BUILT_IN_TOOLS`
+  lists `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `TaskOutput`, `LSP`, and `ToolSearch`).
+
+The sink can defer other saves and replace unsaved reports with the latest one. The
+runtime logs sink errors and continues. Each call records its result as it finishes in
+`pending_native_tool_results` or `pending_text_tool_results`. Snapshots include every
+result so far. The final conversation is the same with or without a sink.
+
+An approval decision returns the task to `InProgress` before the approved calls run.
+A snapshot taken then won't wait for that decision again. A task saved while awaiting
+approval, an answer, or a recovery decision resumes the wait.
+
+On restart the runtime resolves running calls first. `Tool::recovery_mode_for` uses
+`recovery_mode` unless the tool chooses per call:
+
+| `ToolRecovery` | What happens on restart |
 | --- | --- |
-| `InDoubt` (default) | Is not run again. Its result says the task was restarted while it ran, that it may have run partly or fully, and to check its effects before calling it again. |
-| `Rerun` | Runs again as it was made, with `TaskContext::recovering` set. `read_file`, `list_files`, `load_skill`, `ask_user`, `message_user` (its message is sent again), `complete_task` (the host's completion checks run again) and MCP tools the server marks read-only. |
-| `Resume` | Runs again with `recovering` set and its original `TaskContext::tool_call_id`, so the tool can find the work its first run started and return its result (a workflow's `run_workflow_agent` recovers the agent run it started). |
+| `InDoubt` (default) | The runtime doesn't repeat the call. The result explains that the task restarted during the call and the tool may have run partly or fully. It asks the agent to check the effects before trying again. |
+| `Rerun` | The call runs again unchanged with `TaskContext::recovering` set. This covers `read_file`, `list_files`, `load_skill`, `ask_user`, and MCP tools marked read-only by the server. `message_user` sends the message again. `complete_task` repeats the host's completion checks. |
+| `Resume` | The call runs again with `recovering` set and the original `TaskContext::tool_call_id`. The tool can find work started by the first call and return its result. For example, `run_workflow_agent` recovers the agent run it started. |
 
-A call the host answered with its own output gives that output again, and a call to a tool
-the run no longer offers is in doubt. The calls of the turn that never started are
-answered as not run, a pause on the turn's tool errors still happens, and the results go
-to the model as at the end of the turn (in output-based mode, with a note that calls
-without a result were not run). A task saved by a version that did not record running
-calls, with a native turn whose calls have no result, has them answered as not run
-before any other message.
+A call with host-supplied output returns that output again. If a tool is no longer
+available, the call is in doubt. Calls that never started get results saying so.
+Any pause for the turn's tool errors still applies. Results reach the model as they
+would at the end of a turn. Output-based mode adds a note that calls without a result
+didn't run. For older tasks saved without running-call records, the runtime answers
+native calls missing results as not run before adding any other message.
 
-In a Claude Code session, a call is recorded before the gate allows it (or an approval
-does), and its result as Claude Code reports it, until the model's next message shows
-Claude Code has it. When the session resumes after a crash, Claude Code settles the calls
-its transcript holds as interrupted without running them, and its transcript can lack
-calls arko already ran, so the resumed session's first message lists each open call's
-outcome as arko recorded it, as completed (with its result), run again now (an arko tool
-that is `Rerun` or `Resume`) or unknown (the others, and for a built-in, commands it
-started may still be running). The same note follows a Claude Code crash the host survives.
+For Claude Code the runtime records a call before the gate or an approval allows it
+and records the result when Claude Code reports it. It keeps the record until the next
+model message confirms receipt. After a crash Claude Code marks calls in its transcript
+as interrupted without running them. The transcript can omit calls arko already ran.
 
-A host that runs a task inside another task's tool call records it in
-`Task::parent` (`TaskParent { task_id, tool_call_id }`, absent in tasks saved before it
-existed), so that a `Resume` tool can find the task its call started. The runtime doesn't
-read it. A host that resumes the task in another call points it there. arko_workflows saves its agents this way and recovers them with
-`Workflow::recover_agent`. See its [task journal](../arko_workflows/INDEX.md#task-journal-and-recovery).
+The resumed session's first message therefore lists each open call's outcome according
+to arko's records. The same note follows a Claude Code crash if the host survives:
+
+- Completed calls include the result.
+- Arko tools with `Rerun` or `Resume` run again now.
+- Other outcomes are unknown. Commands started by built-in tools may still be running.
+
+If a tool call starts a task, store `TaskParent { task_id, tool_call_id }` in
+`Task::parent` so a `Resume` tool can find that task. Update the field if the host
+resumes the task in a different call. The runtime doesn't read it and older saved tasks
+omit it. arko_workflows saves agents this way and recovers them with
+`Workflow::recover_agent`. See the [task journal](../arko_workflows/INDEX.md#task-journal-and-recovery).
 
 ## Model-call recovery
 
-`llm_error_policy` decides what a failed model request does, and `llm_retry_config` sets
-the timing:
+Use `llm_error_policy` to choose how the runtime handles a failed model request and
+`llm_retry_config` to set the timing.
 
 | Policy | Behavior |
 | --- | --- |
 | `RetryThenPauseAndAwaitApproval { max_attempts }` | The default, with 10 attempts. Retries with backoff. When recovery ends, the task waits in `AwaitingErrorRecoveryApproval`. |
 | `RetryThenInformAgent { max_attempts }` | Retries the same way. When recovery ends, the task is returned `Interrupted`. |
-| `InformAgentAndContinue` | Retries failed requests without an attempt limit until the elapsed budget ends, and responses it can't use up to 10 times, then returns the task `Interrupted`. |
+| `InformAgentAndContinue` | Retries failed requests until the time budget runs out, without an attempt limit. Retries unusable responses up to 10 times. Returns the task as `Interrupted` when recovery ends. |
 | `PauseAndAwaitApproval` | Waits in `AwaitingErrorRecoveryApproval` after the first failure. |
 
-Recovery ends when the attempts or the elapsed budget run out or the error cannot be
-retried. The elapsed budget, counted from the first failure of an episode, decides
-whether another attempt is made and bounds the waits between attempts. It never cuts off
-a request that has been sent. A request runs until it completes or fails, or the host
-cancels or suspends the task, however long the model reasons. While a response the
-provider accepted runs, the budget stops counting. It resumes if the response fails, so a
-failure late in a long response is retried, while the waits between attempts still count
-and failures that keep coming stay bounded. Attempt limits count the first request, and zero counts as one. With the
-defaults, retries back off from about 2 seconds to the 64-second cap, so an outage is
-retried for up to the 5-minute elapsed budget before the task pauses.
+Recovery ends on a nonretryable error or when the attempt limit or time budget runs out.
+The first request counts as an attempt. A limit of zero counts as one. By default retry
+delays start around 2 seconds and increase to a maximum of 64 seconds. During an outage
+the task retries for up to 5 minutes before pausing.
 
-A failed request (a connection failure, an HTTP 408, 409 or 5xx response, a truncated
-stream, including one cut by the opt-in stream idle timeout, or an error reported after a
-stream started) is sent again unchanged, without a note in the conversation, since the model
-had no part in it. A response the runtime can't use is retried with a note that tells
-the model what to do. Such responses are a native response without a tool call (unless
-`text_reply_as_message` makes it a message to the user, or `text_reply_ends_task` the
-final reply, see [Tools](#tools)), an
-output-based response without one, and output-based calls that can't be read. Such a retry isn't an outage. It
-is made at once, without backoff, and bounded by the attempt limit (10 under
-`InformAgentAndContinue`, which has none), not by the elapsed budget. Any completed
-response ends the elapsed budget a failed request started. From a pause,
-`ApproveErrorRecovery { message }` adds a note that the previous attempt resulted in the
-error and that the user approved continuing (with the message) and starts a new recovery
-episode, and `RejectErrorRecovery { message }` fails the task, with the message as its
-reason when given. `ContinueAfterError { note }` is the
-host's own decision to go on, for an unattended host. Without a note the failed request
-is sent again unchanged (with any tool results the pause left waiting, which report their
-errors), and a note is added as the runtime's text instead of the user-approval note. It
-also starts a new episode. An interrupted task starts a new episode when it is run again.
+The time budget starts at the first failure in a recovery episode. It limits the waits
+between attempts and determines whether another attempt can start. It never cuts off a
+request in flight. A request runs until it succeeds or fails or the host cancels or
+suspends the task, no matter how long the model spends reasoning.
 
-Errors are classified by arko_ai's `Error::retry_class()`. HTTP 408, 409, 429, and 5xx
-responses, connection failures and timeouts, truncated streams, errors reported after a
-stream started without a permanent code, and responses without a tool call are retried.
-Invalid requests, missing provider configuration, authentication failures, and permanent
-provider codes (such as quota exhaustion and invalid refresh grants) end recovery at once.
-The pause (or the `ErrorEncountered` of an interrupted task) records the error's
-`Error::kind()` as `error_kind` when it is classified, so a host can tell a lost login
-(`Authentication`) or a credit wall (`Billing`), which every request on the credential
-meets, from a request one task got wrong (`InvalidRequest`, `ContextOverflow`). A request
-over the model's input limit is first made smaller and sent again, at most twice. See
+Once the provider accepts a request, the timer pauses while the response runs. If the
+response fails, the timer resumes. This allows retries after a late failure in a long
+response while still limiting delays and repeated failures. Any completed response
+ends the time budget for that failure.
+
+The runtime distinguishes failed requests from unusable responses:
+
+- For a failed request, it resends the request unchanged without adding a note to the
+  conversation. The model didn't cause the failure. Examples include connection errors,
+  HTTP 408, 409, or 5xx responses, truncated streams (including a stream idle timeout),
+  and errors after streaming starts.
+- For an unusable response, it adds a note telling the model what to do and retries
+  immediately without backoff. Only the attempt limit applies (10 under
+  `InformAgentAndContinue`). Examples include unparseable output-based calls and
+  responses without a tool call in either mode. In native mode, `text_reply_as_message`
+  and `text_reply_ends_task` can turn text into a message or final reply instead
+  (see [Tools](#tools)).
+
+To resolve a pause, send one of these commands:
+
+- `ApproveErrorRecovery { message }` starts a new recovery episode. It adds a note
+  describing the previous error and the user's approval, including their message.
+- `RejectErrorRecovery { message }` fails the task using the message as the reason if
+  provided.
+- `ContinueAfterError { note }` lets an unattended host start a new episode. Without a
+  note it resends the failed request unchanged, including any pending tool results
+  reporting their errors. If supplied, the note appears as runtime text instead of a
+  user-approval note.
+
+Running an interrupted task again also starts a new episode.
+
+arko_ai classifies errors with `Error::retry_class()`. Retryable errors include HTTP
+408, 409, 429, and 5xx responses, connection failures and timeouts, truncated streams,
+stream errors without a permanent code, and responses without a tool call. Invalid
+requests, missing provider configuration, authentication failures, and permanent
+provider codes (including quota exhaustion and invalid refresh grants) end recovery
+immediately.
+
+For classified errors the pause records `Error::kind()` in `error_kind`. An interrupted
+task reports it in `ErrorEncountered`. A lost login (`Authentication`) or insufficient
+credit (`Billing`) affects every request using the credential. `InvalidRequest` and
+`ContextOverflow` can affect a single task. For a request over the model's input limit,
+the runtime first tries shrinking and resending it up to twice. See
 [Tool result size](#tool-result-size).
 
 | `LLMRetryConfig` field | Default | Meaning |
@@ -1485,71 +1647,82 @@ let builder = builder
     });
 ```
 
-Zero delays, a zero budget, and a `max_delay_ms` below `initial_delay_ms` are rejected.
-A delay the provider asks for (`Retry-After`, rate-limit reset headers, or a delay in the
-error body, as `Error::retry_after()` reports it) is a minimum, and jitter is added above
-it so that agents sharing a reset do not retry together. It may exceed `max_delay_ms` but
-must fit in the remaining budget. Otherwise recovery ends rather than retrying early. A
-turn with valid tool calls ends the recovery episode. A token refresh or an injected
+Delays and budgets must be positive and `max_delay_ms` must be at least
+`initial_delay_ms`. `Error::retry_after()` reports the delay requested by the provider
+in `Retry-After`, rate-limit reset headers, or the error body. The runtime treats this
+as a minimum and adds jitter so agents sharing a reset don't retry together. The delay
+can exceed `max_delay_ms` but must fit the remaining budget. Otherwise recovery ends
+rather than retrying early.
+
+A turn with valid tool calls ends the recovery episode. A token refresh or an injected
 context message does not.
 
 ### Rate limits and capacity errors
 
-Under either `RetryThen*` policy, short rate limits
-(HTTP 429, `rate_limit_exceeded`, `slow_down`, and other providers' 429 codes) and,
-unless `capacity_retry` is set, capacity errors (explicit overloaded or unavailable
-signals) are retried after the provider's delay plus jitter, or with backoff from 1 s to
-60 s when it gives none, until they succeed or the task is cancelled or suspended. These
-retries resend the request unchanged, add nothing to the conversation, and neither use nor
-reset the attempt limit and elapsed budget. The budget's clock stops while they wait. Rate
-limits are waited out for at most `max_wait_ms` (15 minutes) in total per recovery
-episode. After that, recovery ends with `RetriesExhausted`. A rate limit that asks for a
-longer wait is handled as a plan usage limit with that reset. A capacity error asking for
-a longer wait gets ordinary recovery.
-`LLMRateLimitRetryConfig` sets the backoff (`initial_delay_ms`, `max_delay_ms`) and
-`max_wait_ms`. `rate_limit_retry: None` (JSON `null`) gives both kinds of error ordinary
-recovery.
+Both `RetryThen*` policies handle short rate limits separately from ordinary recovery.
+This covers HTTP 429, `rate_limit_exceeded`, `slow_down`, and other providers' 429 codes.
+Unless you set `capacity_retry`, it also covers explicit overload and unavailability
+errors.
+
+The runtime waits for the provider's delay plus jitter. Without a delay it backs off
+from 1 s to 60 s. It resends the request unchanged until it succeeds, the task is
+cancelled or suspended, or the wait limit applies. These retries don't change the
+conversation or consume or reset the ordinary attempt limit or time budget. The budget
+timer pauses during each wait.
+
+The total wait for rate limits in one recovery episode is capped at `max_wait_ms`
+(15 minutes). Reaching the cap ends recovery with `RetriesExhausted`. A rate limit
+requesting a longer delay counts as a plan usage limit with that reset. A capacity
+error requesting a longer wait uses ordinary recovery.
+
+Use `LLMRateLimitRetryConfig` to set `initial_delay_ms`, `max_delay_ms`, and `max_wait_ms`.
+Set `rate_limit_retry: None` (JSON `null`) for ordinary recovery from both kinds of error.
 
 ### Indefinite capacity waits
 
-`capacity_retry: Some(LLMCapacityRetryConfig::default())`
-retries capacity errors under either `RetryThen*` policy until the service recovers, with
-backoff from 30 seconds to 5 minutes and the same provider minimums and jitter, outside
-the ordinary limits. A success ends the capacity episode. Another kind of error continues
-ordinary recovery. `PauseAndAwaitApproval` still pauses at the first failure.
+Set `capacity_retry: Some(LLMCapacityRetryConfig::default())` to retry capacity errors
+until service resumes under either `RetryThen*` policy. Backoff runs from 30 seconds to
+5 minutes with the same provider minimums and jitter but without the ordinary limits.
+Success ends the capacity episode. Any other error continues ordinary recovery.
+`PauseAndAwaitApproval` still pauses on the first failure.
 
 ### Plan usage limits
 
-A ChatGPT plan usage limit (`usage_limit_reached`) emits
-`UsageLimitReached` with the reset time. The default `UsageLimitPolicy::Pause` ends
-recovery under every error policy. The opt-in `WaitUntilReset { max_wait_ms }` waits,
-under every error policy and cancellably, until the reported reset plus one second and,
-with jitter, up to 30 seconds more, then resends the request unchanged. If no reset time
-is reported, or the whole wait would not fit in `max_wait_ms`, recovery still ends.
+A ChatGPT plan limit (`usage_limit_reached`) triggers `UsageLimitReached` with the reset
+time. The default `UsageLimitPolicy::Pause` ends recovery under every error policy.
+
+To wait instead, set `WaitUntilReset { max_wait_ms }`. Under any error policy the
+runtime waits until one second after the reported reset and adds up to 30 seconds if
+jitter is enabled. It then resends the request unchanged. You can cancel the wait.
+If the provider omits the reset time or the full wait exceeds `max_wait_ms`, recovery
+still ends.
 
 ### Stream idle timeout
 
-Model requests have no timeout by default, so a response is
-waited for as long as its connection stays open. This is deliberate. Models can reason
-silently for a long time, GPT Pro models for over an hour, and a stream may carry nothing
-until the reasoning ends. The opt-in `stream_idle_timeout_ms` (arko_ai's
-`LLMClient::with_stream_idle_timeout`, applied to this agent's requests) cuts a streamed
-response off once no data has arrived for that long. The cut is a truncated stream, which
-recovery sends again, and the provider may bill the work that was cut off. A value
-shorter than the longest silent stretch of the models you use cuts healthy responses off,
-so make it generous (for example two hours, 7,200,000). Only the gaps between data count.
-There is no total deadline. It is never sent to the model.
+Model requests have no timeout by default. The runtime waits as long as the connection
+stays open. Models can reason silently for a long time (over an hour for GPT Pro) and
+send nothing until they finish reasoning.
+
+Set `stream_idle_timeout_ms` to stop a streamed response after a gap of that length
+without data. This applies arko_ai's `LLMClient::with_stream_idle_timeout` to the
+agent's requests. Recovery treats a timeout as a truncated stream and retries the
+request. The provider may bill work done before the timeout.
+
+Allow more than the longest silent interval you expect, for example two hours
+(7,200,000 ms), to avoid interrupting healthy responses. The timeout limits only gaps
+between data. It imposes no overall deadline and isn't sent to the model.
 
 ### Streams
 
-Output a failed stream delivered is not kept, since the request is sent
-again unchanged. A request whose conversation ends on assistant text, such as a task
-resumed after `SuspendTask` mid-stream, first gets a user message asking the model to
-continue, because some providers reject a conversation that ends on an assistant turn
-(Claude 4.6 and later reject prefill). Native calls announced with `ToolCallInitiated` that never run (the
-stream failed, was interrupted, or was refused, or the final response does not hold
-them) get a `ToolRejected` event. Model recovery never runs a tool call again. A stream
-that fails may have used provider tokens without reporting its usage.
+The runtime discards output from a failed stream before resending the request unchanged.
+If the conversation ends with assistant text (for example after `SuspendTask` during a
+stream), the runtime first adds a user message asking the model to continue. Some
+providers reject a final assistant turn. Claude 4.6 and later reject prefill.
+
+For each native call announced by `ToolCallInitiated` that never runs, the runtime emits
+`ToolRejected`. This covers failed, interrupted, or refused streams and calls missing
+from the final response. Model recovery never reruns a tool call. Failed streams can
+consume provider tokens without reporting usage.
 
 ### ChatGPT OAuth
 
@@ -1568,28 +1741,31 @@ requests in flight.
 
 ## Monitoring
 
-Every ChatGPT OAuth call reports the plan's usage windows (from the backend's `x-codex-*`
-headers) in `ModelCallUsage::plan_usage` and a `PlanUsageReported` event. A call served by
-another model than the one requested (an OpenRouter fallback, router, or alias, or a
-ChatGPT backend reroute) emits `ModelRerouted` with both models.
+Each ChatGPT OAuth call reports the plan's usage windows from the backend's `x-codex-*`
+headers in `ModelCallUsage::plan_usage` and a `PlanUsageReported` event. If a different
+model serves the request, `ModelRerouted` identifies both models. This can happen with
+an OpenRouter fallback, router, or alias, or a ChatGPT backend reroute.
 
-`AgentConfig::monitoring` adds opt-in monitors:
+Use `AgentConfig::monitoring` to enable either monitor:
 
-- `plan_usage: Some(PlanUsageThreshold { percent, action })` is checked before each model
-  request against the latest report. When the most-used window is at or above `percent`,
-  `PlanUsageThresholdReached` is emitted once per window and reset, and
-  `PlanUsageAction::Pause` pauses once, or `SlowDown { delay_ms }` waits before every
-  request while usage stays that high. Context sent during the wait joins that request,
-  in a second context update. The reported window is saved in
-  `Task::plan_usage_threshold_reported`, so a resumed task does not report it again, and
-  a report whose window has since reset is ignored.
-- `cache: Some(CacheMonitorConfig::default())` emits `CacheEfficiencyReported` after each
-  call, with cache reads divided by the most that could have been read (the smaller of the
-  previous and the current input), for the call and over the last `window_calls` (5)
-  calls. The first `warmup_calls` (2) calls, calls without a cache figure, and calls to
-  the refusal fallback model are not judged. Once `window_calls` calls have been judged,
-  a rolling efficiency below `warn_below` (0.5) emits `CacheEfficiencyLow` once until it
-  recovers. The opt-in `pause_below` also pauses before the next request.
+- `plan_usage: Some(PlanUsageThreshold { percent, action })` checks the latest report
+  before each request. When usage in the most-used window reaches or exceeds `percent`,
+  `PlanUsageThresholdReached` fires once per window and reset. `PlanUsageAction::Pause`
+  pauses once. `SlowDown { delay_ms }` waits before each request while usage stays
+  that high. Context received during the wait goes into the same request as a second
+  context update.
+
+  `Task::plan_usage_threshold_reported` saves the reported window so a resumed task
+  won't report it again. The runtime ignores reports for windows that have since reset.
+- `cache: Some(CacheMonitorConfig::default())` emits `CacheEfficiencyReported` after
+  each call. Efficiency is the cache read count divided by the maximum possible read
+  count (the smaller of the previous and current input sizes). The event reports the
+  ratio for this call and over the last `window_calls` (5) calls.
+
+  The monitor skips the first `warmup_calls` (2) calls, calls without cache figures,
+  and calls to the refusal fallback. After `window_calls` eligible calls, a rolling
+  efficiency below `warn_below` (0.5) triggers `CacheEfficiencyLow` once until efficiency
+  recovers. Set `pause_below` to pause before the next request too.
 
 A monitor pause waits in `AwaitingErrorRecoveryApproval` under the pausing error policies
 and returns the task `Interrupted` under the others. Approving it continues without an
@@ -1597,59 +1773,77 @@ error note. A message given with the approval is added as a user message.
 
 ### Choosing a plan-usage action
 
-Neither action saves usage, because a task's requests count the
-same against the plan whenever they're made. The choice is whether the task keeps going as the limit
-nears, and it turns on two times, when the window resets (`PlanUsageThresholdReached`
-carries it) and how long the prompt cache lasts. A request made after the cache has
-expired reads the whole context again as uncached input, which uses more of the plan than
-cached input, more than any wait saves. `arko_ai::prompt_cache::prompt_cache_lifetime` (or `LLMClient::prompt_cache_lifetime`)
-gives a model's lifetime, which is 5 minutes for Anthropic by default (1 hour with
-`AnthropicCacheTtl::OneHour` or `long_prompt_cache`), 30 minutes for OpenAI GPT-5.6 and
-later with an API key (12 hours with `long_prompt_cache`), a conservative 5 minutes for
-earlier OpenAI models, and 30 minutes over ChatGPT OAuth. For a Claude Code
-model it is the TTL asked for when set, otherwise Claude Code's choice, 1 hour on a
-Claude subscription within its usage limits and 5 minutes on an API key. Claude Code's
-subagents (its `Agent` tool) and helper requests cache for 5 minutes whatever the main
-conversation's TTL, so a stop of more than about 4½ minutes loses their caches.
+Neither action saves usage. The same request counts equally against the plan whenever
+you send it. To decide whether to continue as the limit approaches, compare the window
+reset time in `PlanUsageThresholdReached` with the prompt cache lifetime. Once the
+cache expires, the next request reads the whole context as uncached input. The extra
+usage compared with cached input outweighs any savings from waiting.
+
+Get the lifetime from `arko_ai::prompt_cache::prompt_cache_lifetime` or
+`LLMClient::prompt_cache_lifetime`:
+
+| Provider | Lifetime |
+| --- | --- |
+| Anthropic | 5 minutes by default. 1 hour with `AnthropicCacheTtl::OneHour` or `long_prompt_cache`. |
+| OpenAI GPT-5.6 and later with an API key | 30 minutes by default. 12 hours with `long_prompt_cache`. |
+| Earlier OpenAI models with an API key | A conservative 5 minutes. |
+| ChatGPT OAuth | 30 minutes. |
+| Claude Code | The requested TTL if set. Otherwise Claude Code chooses 1 hour on a Claude subscription within its usage limits and 5 minutes with an API key. |
+
+Claude Code subagents (`Agent` tool) and helper requests always cache for 5 minutes.
+A pause longer than about 4½ minutes loses their caches regardless of the main
+conversation's TTL.
 
 ### When a conversation's cache expires
 
-`Task::latest_request`, a `RequestRecord` saved with the task, holds the current
-conversation's latest completed request. A host times and prices the conversation's prompt
-cache by it, also for a task read back or a run that ended. `RequestRecord::Latest` holds a
-`LatestRequest` with its send time (`sent_at`), its input (`input_tokens`, with
-`cached_tokens` and `cache_write_tokens`) and, for a Claude Code model, the lifetime its latest
-cache write showed (`cache_lifetime()`). The cache expires about `sent_at` plus the lifetime.
-It is the `sent_at` of the request's `ModelRequestStarted`. In arko's own runtime that is just
-before the provider call, after any credential refresh. Claude Code sends a Claude Code model's
-requests itself, so there it is the response's first streamed token, a few seconds late, and a
-host takes a margin off. Only a request whose response finished counts. A request to the refusal
-fallback's model, a Claude Code subagent's request, and a request that failed or whose stream
-Claude Code gave up on leave the record as it was.
-`RequestRecord::NoRequest` means nothing of the conversation is cached, as in a new task, and
-after a handover, a compaction, a cut back or a branch until the next request is answered. A
-task saved before the record existed reads as `RequestRecord::Unrecorded`, whose cache isn't
-known. arko_workflows' `TaskInfo::latest_request` has the same without reading the task.
+`Task::latest_request` saves a `RequestRecord` for the current conversation's last
+completed request. Use it to estimate prompt cache cost and expiry even after a run
+ends or you reload a task. In arko_workflows, `TaskInfo::latest_request` provides the
+same information without loading the task.
+
+`RequestRecord::Latest` holds a `LatestRequest` with the send time (`sent_at`) and input
+counts (`input_tokens`, `cached_tokens`, and `cache_write_tokens`). For Claude Code,
+`cache_lifetime()` gives the lifetime observed in the latest cache write.
+
+The cache expires around `sent_at` plus the lifetime. `sent_at` comes from
+`ModelRequestStarted`. In arko's own runtime that's just before the provider call after
+any credential refresh. Claude Code sends its own requests, so the timestamp comes
+from the first streamed token. Allow a margin of a few seconds for that delay.
+
+Failed requests, streams abandoned by Claude Code, requests to the refusal fallback,
+and Claude Code subagent requests leave the record unchanged.
+
+`RequestRecord::NoRequest` means nothing is cached. This applies to new tasks and after
+a handover, compaction, cut, or branch until the next request completes. For tasks saved
+before this record existed, `RequestRecord::Unrecorded` means the cache state is unknown.
 
 ### Keeping a cache warm
 
-`AgentRuntime::refresh_prompt_cache(task, registry,
-skill_prompt_context)` keeps a waiting task's cache from expiring. It sends the task's next
-request (system prompt, tools, conversation) with a short ping after it, the output capped
-where the provider allows (one token on Anthropic, OpenAI's minimum of 16, none on the
-ChatGPT backend, and the ping asks for one word), discards the reply, and returns
-`CacheRefresh` with the request's usage and output limit. A task waiting with calls that have
-no results yet (paused for an approval) can't take a message after them, so its last request
-goes again unchanged (`resent_last_request`). A provider that refuses the limit gets the
-request once more with 1,024, and `refused_cap` holds its error. Thinking settings stay as the
-task's requests have them, so the refresh reads the cached conversation. A Claude Code task
-pings a fork of its session that Claude Code doesn't save
-(`--fork-session --no-session-persistence`). Nothing is added to the task. Gemini, OpenRouter
-models other than Anthropic's, Anthropic's on OpenRouter with reasoning on (OpenRouter derives
-the thinking budget from the output limit), a manual Anthropic thinking budget, and a task
-that has made no request with its current prompt return `arko_ai::Error::UnsupportedFeature`.
-Opt-in live tests check each route (`cargo test -p arko_agents keep_warm_live -- --ignored`,
-with the route's API key set).
+To refresh a waiting task's cache, call
+`AgentRuntime::refresh_prompt_cache(task, registry, skill_prompt_context)`. It sends the
+next request (system prompt, tools, conversation) with a short ping asking for one word.
+The output limit is one token on Anthropic and 16 on OpenAI (the minimum). The ChatGPT
+backend has no cap. The runtime discards the reply and returns a `CacheRefresh` with
+usage and the output limit. It adds nothing to the task.
+
+A task awaiting approval may have calls without results. A message can't follow those
+calls, so the runtime resends the last request unchanged (`resent_last_request`). If the
+provider rejects the output limit, the runtime records the error in `refused_cap` and
+retries once with 1,024 tokens. Thinking settings stay unchanged so the refresh can
+read the cached conversation. Claude Code pings an unsaved fork of the session
+(`--fork-session --no-session-persistence`).
+
+These cases return `arko_ai::Error::UnsupportedFeature`:
+
+- Gemini or Antigravity.
+- Non-Anthropic models on OpenRouter.
+- Anthropic models on OpenRouter with reasoning enabled. OpenRouter derives the thinking
+  budget from the output limit.
+- A manual Anthropic thinking budget.
+- A task that hasn't sent a request with its current prompt.
+
+To check a route with live requests, set its API key and run
+`cargo test -p arko_agents keep_warm_live -- --ignored`.
 
 | Situation | Action | Cache effect |
 | --- | --- | --- |
@@ -1657,25 +1851,25 @@ with the route's API key set).
 | The reset is close | Keep going, with `UsageLimitPolicy::WaitUntilReset` to wait out the limit if it's reached first | One uncached read once a long wait ends |
 | The reset is close and the task shouldn't stop | `SlowDown { delay_ms }`, to stretch what is left until the reset | None while `delay_ms` stays well under the cache lifetime |
 
-`SlowDown` spends the same usage over more time, so it only helps when the reset comes
-before the rest of the window runs out. A delay that reaches the cache lifetime makes every
-request after it miss the cache, which uses the window up faster than no delay at all. The
-runtime logs a warning, once per run, for a delay within 30 seconds of the lifetime (for a
-Claude Code agent offered the `Agent` or `Task` tool, of its subagents' 5 minutes).
+`SlowDown` spreads the same usage over more time. It helps only if the window resets
+before the remaining usage runs out. A delay as long as the cache lifetime causes a
+cache miss on every subsequent request and uses up the window faster than no delay.
+The runtime warns once per run if the delay comes within 30 seconds of the lifetime.
+For Claude Code agents with `Agent` or `Task` it uses the subagents' 5-minute lifetime.
 
 ## Claude Code models
 
-An agent whose model is a Claude Code model runs in a session of the user's installed
-Claude Code CLI, under its login, instead of through `LLMClient` requests (see
-[Claude Code](arko_ai-guide.md#claude-code) in the arko_ai guide). Claude Code runs the agent loop. The runtime drives the session
-and keeps the task, its events, commands, approvals and handovers as for any agent.
-Nothing else changes for a host, because `AgentRuntime::run_task` picks the Claude Code runtime
-from the model's provider. The reply and the model's thinking stream as Claude Code streams
-them (`AssistantResponseChunk` and `ReasoningChunk` from its partial messages, a few tokens at
-a time, while a subagent's stay its own), and Claude Code's retries of a failed request are
-reported as the runtime reports its own, with `ErrorEncountered` needing no decision, then
-`RetryScheduled` with the attempt, Claude Code's delay, whether it waits out a rate limit and
-Claude Code's most retries.
+For a Claude Code model, `AgentRuntime::run_task` starts a session in the user's
+installed CLI under its current login instead of sending requests through `LLMClient`
+(see [Claude Code](arko_ai-guide.md#claude-code)). The provider determines the runtime.
+Claude Code runs the agent loop. The host uses the same task, events, commands,
+approvals, and handovers as for any agent.
+
+The runtime streams the reply and thinking a few tokens at a time as
+`AssistantResponseChunk` and `ReasoningChunk` events from Claude Code's partial messages.
+Subagent streams stay separate. A failed request that Claude Code retries triggers
+`ErrorEncountered` without a decision, then `RetryScheduled` with the attempt number,
+delay, rate-limit flag, and maximum retries.
 
 ```rust
 use arko_agents::{ClaudeCodeSettings, ClaudeCodeTools};
@@ -1689,7 +1883,7 @@ let config = AgentConfig::builder(id, name, AgentLLMConfig {
 })
 // ...
 .tool_config(AgentToolConfig {
-    // Claude Code's own tools, next to the agent's arko tools.
+    // Offer Claude Code's tools alongside the agent's arko tools.
     available_tool_names: ClaudeCodeTools::editing(),
     ..AgentToolConfig::default()
 })
@@ -1699,45 +1893,49 @@ let config = AgentConfig::builder(id, name, AgentLLMConfig {
 
 ### Tools
 
-The agent's arko tools (`complete_task`, `ask_user`, `message_user`, a
-workflow's `send_message`, custom tools) are served to Claude Code in-process as the MCP
-server `arko`, so the model sees them as `mcp__arko__<name>` (the system prompt says so). A
-hub's `mcp` tool is served the same way, as `mcp__arko__mcp`, and is how a Claude Code agent
-reaches its servers. They run as for any agent, with the execution middleware, result
-interception and time limits, and a call is settled after a stop by `Tool::recovery_mode_for`.
-A tool whose definition sets `read_only` is served with the MCP annotation `readOnlyHint`, and
-Claude Code runs a response's calls to such tools at the same time instead of one after
-another. The built-in `read_file`, `list_files`, `load_skill` and `terminal_status`, a
-workflow's `read_memory`, `list_memories`, `list_recipients` and `list_agents`, and the MCP
-tools their servers mark read-only set it. With `text_reply_as_message` on, a turn that ends without `complete_task` sends
-its final text as `MessageToUser` before the runtime's note. With `text_reply_ends_task`
-on, a turn that ends with text completes the task with it, and `complete_task` isn't
-served. The turns Claude Code is told to end (after an `ask_user` that waits, for a
-handover report or a `/compact`) and the turns arko interrupts aren't replies. An `ask_user`
-that doesn't wait (with `async_questions`) returns its ids at once and the turn goes on, as
-in other runtimes. Claude Code's built-in tools (`claude_code::BUILT_IN_TOOLS`, such as `Read`,
-`Edit`, `Bash`, `Grep` and `WebFetch`) are offered when `available_tool_names` lists them, and
-only then. `ClaudeCodeTools::{read_only, editing, shell, web, all}` list common sets. A
-name that isn't an arko tool is offered as a built-in, so tools a newer CLI adds can be
-listed too.
+The in-process MCP server `arko` exposes the agent's tools as `mcp__arko__<name>`.
+The system prompt explains this naming. Examples include `complete_task`, `ask_user`,
+`message_user`, a workflow's `send_message`, and custom tools. Claude Code reaches a
+hub's servers through `mcp__arko__mcp`. The usual execution middleware, result
+interception, and time limits apply. After a stop, `Tool::recovery_mode_for` determines
+how to recover each call.
+
+Tools marked `read_only` get the MCP annotation `readOnlyHint`. Claude Code runs calls
+to these tools in the same response concurrently. They include:
+
+- `read_file`, `list_files`, `load_skill`, and `terminal_status`.
+- A workflow's `read_memory`, `list_memories`, `list_recipients`, and `list_agents`.
+- MCP tools marked read-only by their servers.
+
+With `text_reply_as_message` enabled, a turn ending without `complete_task` sends the
+final text as `MessageToUser` before the runtime's note. With `text_reply_ends_task`
+enabled, the final text completes the task and `complete_task` isn't available.
+Interrupted turns don't count as replies. Neither do turns Claude Code ends on request
+for a handover report, `/compact`, or an `ask_user` call that waits. A nonblocking
+`ask_user` call with `async_questions` returns the IDs immediately and the turn continues.
+
+Claude Code offers built-in tools only if `available_tool_names` lists them. Examples
+from `claude_code::BUILT_IN_TOOLS` include `Read`, `Edit`, `Bash`, `Grep`, and `WebFetch`.
+Use `ClaudeCodeTools::{read_only, editing, shell, web, all}` for common sets. Any name
+that doesn't identify an arko tool counts as a built-in, so you can also list tools
+added in newer CLI versions.
 
 ### The gate
 
-Every call, built-in or arko, first passes a `PreToolUse` hook the runtime
-answers:
+The runtime handles a `PreToolUse` hook before every built-in or arko call:
 
 | Setting | Applies to built-ins | Notes |
 | --- | --- | --- |
 | Offered tools | Yes | A tool not listed is refused with a result saying it's not available |
-| `auto_approve_tool_use` and approvals | Yes | A call that needs approval goes to a permission request that waits for `ApproveToolUse` or `RejectToolUse` (`ToolCallAwaitingApproval`, `AwaitingToolApproval`), with `user_command_timeout_seconds` and `HostDecisions` as usual. `custom_tool_output` becomes the call's result instead of running it, and `message_to_agent` comes with the result |
-| Workspace path policy | Yes | On the path inputs of `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Glob` and `Grep` (`claude_code::built_in_path_parameters`) |
-| Execution middleware | Yes | `before` in the gate (a rejection, pause, failure or cancellation applies as for any call) and `after` once the call ran |
-| Terminal command guard | `Bash`, `PowerShell` | The command must pass [`CommandGuard`](interactive-terminals.md) for the working directory, where each `Bash` call starts (arko starts the CLI with `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` unless `ClaudeCodeSettings::env` sets it). `ClaudeCodeSettings::{allow_commands_outside_workspace, allowed_command_paths, dangerously_allow_all_commands}` are its opt-ins, and `ClaudeCodeSettings::command_rules` its [command rules](interactive-terminals.md#command-rules) (none by default), such as read-only git |
+| `auto_approve_tool_use` and approvals | Yes | A permission request waits for `ApproveToolUse` or `RejectToolUse` (`ToolCallAwaitingApproval`, `AwaitingToolApproval`). The usual `user_command_timeout_seconds` and `HostDecisions` settings apply. `custom_tool_output` supplies the result instead of running the tool. `message_to_agent` accompanies the result. |
+| Workspace path policy | Yes | Covers the path inputs of `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Glob`, and `Grep` (`claude_code::built_in_path_parameters`). |
+| Execution middleware | Yes | Runs `before` in the gate and `after` following execution. Rejection, pause, failure, and cancellation work as for any call. |
+| Terminal command guard | `Bash`, `PowerShell` | Commands must pass [`CommandGuard`](interactive-terminals.md) for the working directory. Each `Bash` call starts there. Arko sets `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1` unless `ClaudeCodeSettings::env` overrides it. Use `ClaudeCodeSettings::{allow_commands_outside_workspace, allowed_command_paths, dangerously_allow_all_commands}` to opt in to broader access. `ClaudeCodeSettings::command_rules` sets [command rules](interactive-terminals.md#command-rules) like read-only git. The default is no rules. |
 | Result interception | No | Claude Code produces a built-in's output. A workflow rejects a distiller aimed at one |
 | `tool_timeout_seconds`, `parallel_safe` | No | Claude Code runs its built-ins. `validate` rejects these settings for them |
 | `ToolErrorPolicy` | Arko tools only | A built-in's failure (a command that exits non-zero, say) is its result |
 
-`AskUserQuestion`, `ExitPlanMode` and `EnterPlanMode` can't be offered (they would bypass
+`AskUserQuestion`, `ExitPlanMode`, and `EnterPlanMode` can't be offered (they would bypass
 the host, so ask with `ask_user`). Claude Code shows a refused call to the model as
 `PreToolUse:<tool> hook error: <reason>`, so the gate's reasons say who refused it and why
 (`arko did not run this Read call: …`). A call held for the handover report says it isn't
@@ -1745,250 +1943,291 @@ an error.
 
 ### Sessions
 
-`ClaudeCodeSettings` sets the CLI (`cli_path`, and `cli_args` for one run
-through an interpreter), `env`, whether the agent's system prompt replaces Claude Code's
-(`replace_system_prompt`, appended by default), and the user's settings files the
-session loads (`setting_sources`, none by default, with `--strict-mcp-config`, so the
-agent behaves the same on any machine). The reasoning effort of an `Anthropic` or
-`AnthropicAdaptive` reasoning config becomes `--effort`, `anthropic_fast_mode` Claude
-Code's fast mode, and `anthropic_cache_ttl` (or `long_prompt_cache`, 1 hour or 5 minutes)
-the main conversation's prompt-cache TTL (Claude Code's `promptCacheTtl` setting).
-Without either, Claude Code caches for 1 hour on a
-Claude subscription within its usage limits and 5 minutes on an API key. Its subagents
-(the `Agent` tool) and helper requests cache for 5 minutes regardless, so any stop longer
-than about 4½ minutes (an `ask_user` answer, an approval, an error-recovery decision, a
-`SlowDown` hold, a paused workflow) loses the subagents' caches, even when the main
-conversation's lasts an hour. 1-hour cache writes are recorded
-(`UsageInfo::cache_write_1h_tokens`) and counted at the 1-hour write rate in the list-price
-estimate. Under a subscription nothing is billed, and they count against the plan's
-usage. When the CLI is billed per token instead (an API key, cloud credits, a host-managed
-provider), set `ClaudeCodeSettings::metered_billing`, so each call's list-price estimate is
-its billed cost and counts against workflow budgets. The session lives while the task is in progress. A wait for an
-answer (`ask_user`) or an error-recovery decision closes it, and the task resumes it
-(`Task::claude_code_session`) when it continues. A turn that ends without `complete_task`
-gets a note asking the model to continue or complete. After 10 in a row the task is
-interrupted. If the CLI exits, or a turn ends in an error Claude Code's own retries
-didn't recover from, the error policy decides. The pausing policies pause (`RetriesExhausted`, or
-`NonRetryable` when the CLI can't start), and the others return `Interrupted`. `ContinueAfterError` and `ApproveErrorRecovery` resume the session.
+Use `ClaudeCodeSettings` to configure the CLI:
+
+- `cli_path` selects the program. Use `cli_args` when running it through an interpreter.
+  Set environment variables in `env`.
+- By default the runtime appends the agent's system prompt to Claude Code's. Set
+  `replace_system_prompt` to replace Claude Code's prompt instead.
+- `setting_sources` selects the user's settings files to load. The default loads none
+  and uses `--strict-mcp-config` for consistent behaviour across machines.
+
+The effort in an `Anthropic` or `AnthropicAdaptive` reasoning configuration sets
+`--effort`. `anthropic_fast_mode` controls Claude Code's fast mode. `anthropic_cache_ttl`
+or `long_prompt_cache` sets `promptCacheTtl` for the main conversation (1 hour or 5
+minutes). Otherwise Claude Code caches for 1 hour on a Claude subscription within its
+usage limits and 5 minutes on an API key.
+
+Subagents (`Agent` tool) and helper requests always cache for 5 minutes. A pause longer
+than about 4½ minutes loses their caches even if the main conversation caches for an
+hour. This can happen while waiting for an `ask_user` answer, approval, error-recovery
+decision, `SlowDown` delay, or paused workflow.
+
+`UsageInfo::cache_write_1h_tokens` records 1-hour cache writes. The list-price estimate
+uses the 1-hour write rate. On a subscription the writes count against plan usage but
+incur no separate charge. For per-token billing (an API key, cloud credits, or a
+host-managed provider), set `ClaudeCodeSettings::metered_billing`. Each call's
+list-price estimate then counts as billed cost against workflow budgets.
+
+The session stays open while the task is in progress. Waiting for an `ask_user` answer
+or an error-recovery decision closes it. The task resumes it through
+`Task::claude_code_session` when work continues. By default a turn without `complete_task`
+gets a note asking the model to continue or complete the task. After 10 consecutive
+such turns the task is interrupted.
+
+If the CLI exits or Claude Code exhausts its retries, the error policy determines what
+happens next. Pausing policies pause with `RetriesExhausted` or `NonRetryable` if the
+CLI can't start. Other policies return `Interrupted`. `ContinueAfterError` and
+`ApproveErrorRecovery` resume the session.
 
 ### Context and usage
 
-`InjectContext` and the turn-context source's context reach the
-model with the next tool result (`PostToolUse`), or with the next message. What the user
-typed (`TurnContext::user_content`) reaches it at the same point as a message from the
-user. The task's conversation records them after that result, as a `# Workflow context update`. The
-conversation mirrors the session's (the task's messages, the model's text and calls, and
-their results) as a record for hosts. Subagents' messages aren't included. Usage is
-recorded per request from Claude Code's stream events (its final `message_delta`), with the
-whole input, adding Anthropic's exclusive uncached, cache-read and cache-write counts, and
-the output with thinking. It is billed as a subscription (nothing per call, and the cost is
-the estimate at list prices).
+`InjectContext` and updates from the turn-context source reach the model with the next
+tool result (`PostToolUse`) or the next message. `TurnContext::user_content` arrives
+at the same point as a user message. The task records the update after the result under
+`# Workflow context update`. Its conversation mirrors the session's task messages,
+model text, calls, and results for the host. It excludes subagent messages.
+
+The runtime records usage per request from the final `message_delta` stream event.
+Total input adds Anthropic's separate counts for uncached input, cache reads, and cache
+writes. Output includes thinking. By default the subscription covers each call and the
+cost is an estimate at list prices.
 
 ### Monitors and limits
 
-Claude Code's `rate_limit_event` is reported as
-`PlanUsageReported` (its five-hour window as the primary one, its seven-day window as the
-secondary) and attached to the requests after it, and the plan-usage threshold applies.
-The event's flags about extra usage are in `PlanUsage::extra_usage`. Each run asks Claude Code
-for its usage data (`get_usage`) without waiting when its turn starts, so a chat asks at each
-message, and an event asks again when the last ask is over five minutes old. A turn that ends
-with plan usage reported asks once more and waits up to a second for the answer, so the plan usage
-is current when the turn is over. A task that already completed doesn't ask. The answer adds the
-monthly limit, the credits used, the currency and its decimal places to a report of its own when
-it comes after an event, and to the reports after it. A Claude Code that doesn't answer leaves
-the flags alone.
-`Pause` interrupts the turn and pauses as a monitor. `SlowDown` holds each tool call (and
-so the request after it) for its delay while usage stays over the threshold, and a
-cancellation or suspension ends the hold at once. A turn that fails while Claude Code
-reports the plan limit reached pauses with `ErrorRecoveryCause::UsageLimit` and its reset
-(`UsageLimitReached`), so a workflow's automatic recovery waits for it. Under
-`UsageLimitPolicy::WaitUntilReset` the runtime waits until the reset itself (as for other
-agents, when the wait fits `max_wait_ms`) and resumes the session. The cache monitor judges the main conversation's
-requests.
+Claude Code's `rate_limit_event` triggers `PlanUsageReported`. The report uses the
+five-hour window as primary and the seven-day window as secondary. It applies to
+subsequent requests and the plan-usage threshold. `PlanUsage::extra_usage` includes
+the event's extra usage flags.
+
+At the start of each turn (each message in a chat), the runtime calls `get_usage`
+without waiting. A rate-limit event triggers another call if the last one was over five
+minutes ago. When a turn ends with plan usage reported, the runtime requests one last
+update and waits up to a second for it unless the task has already completed.
+
+The reply adds the monthly limit, credits used, currency, and decimal places to later
+reports. If it arrives after an event, it also produces its own report. Without a reply
+only the flags remain.
+
+`Pause` interrupts the turn and pauses the task as a monitor. While usage exceeds the
+threshold, `SlowDown` delays each tool call and thus the next request. Cancellation or
+suspension ends the delay immediately.
+
+A turn that fails while Claude Code reports a reached plan limit pauses with
+`ErrorRecoveryCause::UsageLimit` and the reset time (`UsageLimitReached`). Automatic
+workflow recovery waits for the reset. Under `UsageLimitPolicy::WaitUntilReset` the
+runtime waits and resumes the session if the delay fits `max_wait_ms`. The cache
+monitor evaluates requests from the main conversation.
 
 ### Errors
 
-A session that can't start (the CLI is missing or exits at once) pauses with
-`ErrorRecoveryCause::NonRetryable`, and so does a turn that ends in a failure retrying
-doesn't fix, by the error's kind (`arko_ai::ErrorKind::from_claude_code`):
-- Claude Code can't authenticate (`Authentication`, when it isn't signed in or its login
-  expired or was revoked). Claude Code starts without a login and reports it on the first turn,
-  as an API error message whose `error` is `authentication_failed` (or a result whose
-  `api_error_status` is 401).
-- Its account can't be billed (`Billing`, from `billing_error`, `account_on_hold` or HTTP 402).
-- Its organization or plan may not make the request (`Permission`, from
-  `oauth_org_not_allowed` or HTTP 403).
+Under a pausing policy, a missing CLI or one that exits at startup pauses the task with
+`ErrorRecoveryCause::NonRetryable`. The same applies when a turn ends with an error
+that retrying can't fix. The runtime classifies these errors with
+`arko_ai::ErrorKind::from_claude_code` and records the kind with the pause:
 
-The runtime reads those fields, and the pause records the kind. A session that fails otherwise (the CLI exits, or a turn
-ends in an error Claude Code's own retries didn't recover from) pauses with
-`RetriesExhausted` (`UsageLimit` at a plan limit), under the pausing error policies.
-Every pause, also one taken after a turn (a tool error under `PauseAndAwaitApproval`, a
-completion a verifier couldn't review, the execution middleware's `PauseTask`), is
-reported as in arko's own runtime, with the pause's state change and then the
-`ErrorEncountered` a host answers. A workflow's error recovery policy decides it by its
-cause. Under `ErrorRecoveryPolicy::Automatic` a session that can't start, sign in, bill
-its account or make the request (or a standing refusal) fails the run, with the cause and
-kind in `TaskState::Failed`, and a failed session is resumed after the policy's wait.
+- `Authentication` means the CLI isn't signed in or the login expired or was revoked.
+  Claude Code can start without a login. The first turn then returns an API error with
+  `error` set to `authentication_failed` or a result with `api_error_status` 401.
+- `Billing` means the account can't be billed (`billing_error`, `account_on_hold`, or
+  HTTP 402).
+- `Permission` means the organization or plan doesn't allow the request
+  (`oauth_org_not_allowed` or HTTP 403).
+
+Under a pausing policy, other session failures pause with `RetriesExhausted`
+(`UsageLimit` at a plan limit). Examples include a CLI exit or a turn that fails
+despite Claude Code's retries.
+
+Both runtimes report a state change and then `ErrorEncountered` for the host to
+answer on every pause. A turn can end in a pause after a tool error under
+`PauseAndAwaitApproval`, a completion the verifier couldn't review, or `PauseTask`
+from the middleware.
+
+Workflow error recovery depends on the cause. Under `ErrorRecoveryPolicy::Automatic`,
+the run fails if the session can't start, sign in, bill the account, or make the
+request, or if a refusal stands. `TaskState::Failed` records the cause and kind. For
+other session failures the workflow resumes the session after the policy's wait.
 
 ### Refusals
 
-By default Claude Code retries a refused request on a fallback model it
-chooses. The runtime reports it as `RefusalReceived` then `RefusalFallback`, and a model
-switch for availability as `ModelRerouted`. Claude Code keeps the rest of that session on
-the fallback model (for example from Opus 5.5 to Opus 4.8 after a `cyber` classifier refusal).
-Each call's `ModelCallUsage` names the model that served it, and the list-price estimate
-uses that model's prices. A handover starts a new session, on the configured model. The
-refused call's `ModelCallUsage` has `stop_reason` `"refusal"` and the API's `stop_details`,
-and `RefusalReceived` takes its explanation from them when Claude Code's message leaves
-it out. A refusal that stands (no retry ran) is
-`RefusalReceived`. With `refusal_fallback` (a Claude Code model), the session switches to
-that model (`set_model`) for one turn, asks it to continue, and switches back, and a
-refusal on that turn stands. Without it, the task pauses with `ErrorRecoveryCause::Refusal`
-under the pausing policies. The refused request stays in Claude Code's conversation, so
-`ResolveRefusal` doesn't apply. It is answered with an `ErrorEncountered` needing a
-decision, and the task keeps waiting.
+By default Claude Code retries a refused request on a fallback model of its choice.
+The runtime emits `RefusalReceived` followed by `RefusalFallback`. A model switch for
+availability triggers `ModelRerouted` instead. Claude Code keeps the fallback for the
+rest of the session. For example, it may switch from Opus 5.5 to Opus 4.8 after a
+`cyber` classifier refusal. Each `ModelCallUsage` names the serving model and the
+list-price estimate uses that model's prices. A handover starts a new session with
+the configured model.
+
+The refused call's `ModelCallUsage` records `stop_reason` as `"refusal"` and includes
+the API's `stop_details`. If Claude Code's message omits the explanation,
+`RefusalReceived` uses those details.
+
+If Claude Code doesn't retry, the runtime emits `RefusalReceived`. With a Claude Code
+model configured as `refusal_fallback`, the session switches to it with `set_model`,
+asks it to continue for one turn, and switches back. A refusal on that turn stands.
+Without a fallback, pausing policies pause with `ErrorRecoveryCause::Refusal`.
+
+The refused request stays in Claude Code's conversation. `ResolveRefusal` doesn't
+apply and triggers another `ErrorEncountered` requiring a decision. The task keeps
+waiting.
 
 ### Handovers
 
-With `handover` set, the threshold is checked against each request of the
-main conversation as Claude Code reports it. Once reached, the model's next tool call is
-refused with the report request as its result (or, if its turn ends first, the request is
-sent as a message). The report is the turn's text, and a fresh Claude Code session starts
-from the seed and the report. Claude Code's own auto-compaction is off for such an
-agent (`autoCompactEnabled: false`), so it never replaces the conversation first. A turn
-that goes over the model's input limit hands over without its last step, as in arko's own
-runtime. The session resumes at the message that ended the last request Claude Code
-answered (the CLI's `--resume-session-at`), and the report request there starts with
-`STEP_LEFT_OUT`. This happens once per handover, so a report request that goes over the
-limit as well ends the run on the error.
+With `handover` enabled, the runtime checks each main conversation request against the
+threshold as Claude Code reports it. At the threshold the runtime rejects the next tool
+call and returns the report request as its result. If the turn ends first, it sends
+the request as a message. The agent's text for that turn becomes the report. A fresh
+session starts from the seed and report. Claude Code auto-compaction is disabled
+(`autoCompactEnabled: false`) so it can't replace the conversation first.
+
+If a turn exceeds the model's input limit, handover omits the last step as in arko's
+own runtime. The session resumes at the message ending the last answered request
+(`--resume-session-at`). The report request starts with `STEP_LEFT_OUT`. This happens
+only once per handover. If that request also exceeds the limit, the error ends the run.
 
 ### Compaction
 
-With `HandoverConfig::compact_in_claude_code`, the agent compacts instead
-of handing over, at the same threshold (and on `RequestHandover`). Once the threshold is
-reached, the model's next tool call is held and its turn interrupted, and the runtime
-then sends Claude Code's own `/compact` into the session. The agent goes on in the same
-session from Claude Code's summary, with a message that names the calls held and asks it
-to continue. A conversation whose last turn ended over the threshold compacts as its next
-session starts, before the new input, and so does a request sent while no session runs
-(commands sent then are handled as the next session starts). A turn that fails over the
-model's input limit compacts at once. When Claude Code doesn't compact (no
-`compact_boundary` before the `/compact` turn ends), the agent hands over instead, and
-leaves out its last step as above when the report request goes over the limit too. Each
-compaction, the runtime's or Claude Code's own, is reported as `ConversationCompacted`
-with the size before and after, and the task's conversation keeps every message. Tools
-observing the conversation start over, the cache monitor judges the compacted
-conversation alone, and `HandoverHook::on_compaction` can give the agent context again
-(arko_workflows gives it the standing notes), sent with its next input.
+Set `HandoverConfig::compact_in_claude_code` to compact instead of handing over at the
+same threshold or on `RequestHandover`. At the threshold the runtime holds the next tool
+call, interrupts the turn, and sends `/compact`. The agent continues in the same session
+from Claude Code's summary. A message lists the held calls and asks the agent to continue.
 
-A task moved to another directory (`Task::move_to`) keeps its Claude Code session in the
-directory the session started in, where Claude Code finds it, and the CLI gets the new
-directory with `--add-dir`. The runtime changes each call of Claude Code's own tools so that
-it runs in the new directory, where the command guard and the path policy judge it. A `Bash`
-command starts with a `cd` into the directory (`Set-Location` for `PowerShell`), a `Glob` or
-`Grep` without a `path` searches it, and a relative `path` is made absolute from it. The
-change travels in the answer to Claude Code's `PreToolUse` hook (`updatedInput`), or in the
-approval for a call that waits for one, and the host still sees those calls as the model
-wrote them. Claude Code makes the `file_path` of `Read`, `Edit` and `Write` (and the
-`notebook_path` of `NotebookEdit`) absolute from the session's directory before the hook runs.
-The runtime maps a path under that directory and outside the task's workspace to the same path
-under the task's directory, and the path policy, the host and the CLI all see the mapped path.
-A path inside the workspace stays as it is. The match resolves links as the path policy does,
-so a link to the session's directory counts as the directory, and on Windows so do another
-case and a `\\?\` prefix. The part of the path below it keeps its names as written.
+If the previous turn ended above the threshold or a request arrived between sessions,
+compaction runs at the next session start before new input. A turn that exceeds the
+input limit triggers immediate compaction. If `/compact` ends without `compact_boundary`,
+the runtime hands over instead. If the report request also exceeds the limit, it omits
+the last step as above.
 
-`examples/claude_code_agent.rs` runs an agent with Claude Code's read-only tools and a
-handover threshold, printing its calls, usage and handovers (with `--compact`, Claude Code
-compacts at the threshold instead). `examples/claude_code_move.rs` moves a task after its
-first run and prints where `Bash`, `Glob`, `Grep` and `Read` run, then where the framework's
-`terminal_start` runs. On Windows it adds `PowerShell` and runs `terminal_start` with cmd.exe
-and with PowerShell. With `--ask`, each call waits for an approval. They use the CLI's login
-and count against its plan usage. The tests run a scripted fake CLI
-(`tests/fixtures/fake_claude_agent.py`) and need Python 3 (`ARKO_TEST_PYTHON` selects the
-interpreter).
+`ConversationCompacted` reports the size before and after each compaction, whether
+initiated by the runtime or Claude Code. The task keeps all messages. Tools observing
+the conversation start over and the cache monitor evaluates only the compacted
+conversation. `HandoverHook::on_compaction` can restore context with the next input.
+arko_workflows uses it to restore standing notes.
+
+#### Moving the workspace
+
+`Task::move_to` leaves the session in its original directory so Claude Code can find it.
+The CLI gets the new directory through `--add-dir`. The runtime redirects built-in tool
+calls there and applies the command guard and path policy in the new directory.
+
+- `Bash` commands start with `cd` into the new directory (`Set-Location` for `PowerShell`).
+  `Glob` and `Grep` default to searching it and resolve relative `path` values against
+  it. The runtime passes the changes in `updatedInput` in the `PreToolUse` reply or in
+  the approval if one is required. The host sees the original calls.
+- Before the hook runs, Claude Code resolves `file_path` for `Read`, `Edit`, and `Write`
+  and `notebook_path` for `NotebookEdit` against the session directory. For paths under
+  that directory but outside the workspace, the runtime substitutes the task directory
+  and preserves the remaining components as written. The path policy, host, and CLI all
+  see the mapped path. Paths already inside the workspace stay unchanged.
+
+The directory match resolves links just like the path policy. A link to the session
+directory counts as that directory, as do case variants and a `\\?\` prefix on Windows.
+
+`examples/claude_code_agent.rs` runs an agent with Claude Code's read-only tools and
+prints calls, usage, and handovers. Pass `--compact` to compact at the threshold instead.
+
+`examples/claude_code_move.rs` moves a task after its first run and prints where `Bash`,
+`Glob`, `Grep`, and `Read` run, then where the framework's `terminal_start` runs. On Windows
+it adds `PowerShell` and runs `terminal_start` with cmd.exe and PowerShell. With `--ask`,
+each call waits for approval.
+
+Both examples use the CLI's login and count against plan usage. Tests use a scripted
+fake CLI (`tests/fixtures/fake_claude_agent.py`). They require Python 3. Set
+`ARKO_TEST_PYTHON` to choose the interpreter.
 
 ## Conversation handover
 
-A long task's conversation grows until its cost and quality suffer. A handover replaces
-the conversation, in the same task, with a fresh one that starts from the task and a
-report the agent writes. The task keeps its ID, state, budget and usage history, so a
-host that addresses the agent by name or task ID sees no restart.
+As a conversation grows, costs rise and response quality can suffer. A handover starts
+a fresh conversation from the task and a report written by the agent. The task keeps
+its ID, state, budget, and usage history. A host addressing the agent by name or task ID
+sees no restart.
 
 ```rust
 use arko_agents::HandoverConfig;
 
 let config = AgentConfig::builder(id, name, llm_config)
     // ...
-    // Hand over at 40% of the model's input limit, or 200K tokens, whichever is lower.
+    // The lower threshold takes precedence.
     .handover(HandoverConfig {
         at_input_tokens: Some(200_000),
         at_context_fraction: Some(0.4),
         report_request: None,
+        compact_in_claude_code: false,
     })
     .build()?;
 ```
 
 ### The request
 
-Before a model request, once that request is estimated to have at
-   least the threshold's input tokens (the lower of `at_input_tokens` and
-   `at_context_fraction` of the model's input limit, and the fraction is ignored for a model
-   whose limit is unknown), or after a host sent
-   `UserCommand::RequestHandover`, the runtime adds a user message asking for the report
-   (`DEFAULT_REPORT_REQUEST` for an agent that gives it with the `handover_report` tool,
-   `DEFAULT_TEXT_REPORT_REQUEST` for one that replies with it, or `report_request` for
-   either, at most `MAX_REPORT_REQUEST_BYTES`, 8,000 bytes, so it fits a Claude Code hook)
-   and emits `HandoverRequested`. It waits
-   for a boundary where a user message can go, so not while calls wait for results, and not
-   for a refusal fallback's request. A conversation whose first request was already over
-   the threshold doesn't hand over (the fresh one would start over it too). A warning is
-   logged once. The estimate is the latest request's reported input plus what the
-   conversation gained since, the reply (at least its reported output tokens) and the
-   turn's tool results, at the bytes-per-token ratio calibrated from the task's own
-   requests (the [overflow guard](#tool-result-size)'s calibrated estimate, not the
-   10-bytes-per-token lower bound it decides by). So a turn whose results take the
-   conversation over the threshold hands over before the request that would carry them,
-   not one request later. `HandoverRequested` and the record keep the latest request's
-   reported input. The Claude Code runtime checks the latest request's input, as Claude
-   Code reports it.
+Before each model request the runtime estimates the input size. Handover starts when
+the estimate reaches the lower of `at_input_tokens` and `at_context_fraction` of the
+model's input limit. The runtime ignores the fraction if the limit is unknown. A host
+can also request handover with `UserCommand::RequestHandover`.
+
+If the conversation's first request was already over the threshold, a fresh conversation
+would start over it too. The runtime logs one warning and skips automatic handover.
+
+The estimate starts with the latest request's reported input. The runtime adds the
+reply (at least its reported output tokens) and the turn's tool results. It uses the
+[overflow guard](#tool-result-size)'s bytes-per-token ratio calibrated from the task's
+requests, not the guard's lower bound of one token per 10 bytes. If the results push
+the conversation over the threshold, handover starts before the request that would
+include them. `HandoverRequested` and the handover record use the latest request's
+reported input. Claude Code checks that reported count directly.
+
+The runtime waits for a boundary that accepts a user message. It skips requests with
+outstanding tool results and refusal fallback requests. It then adds a user message
+asking for the report and emits `HandoverRequested`. The default request is
+`DEFAULT_REPORT_REQUEST` for agents with `handover_report` and `DEFAULT_TEXT_REPORT_REQUEST`
+for agents that reply in text. Set `report_request` to override either. The maximum is
+`MAX_REPORT_REQUEST_BYTES` (8,000 bytes) so the request fits a Claude Code hook.
+
 ### The report turn
 
-With native tool calling, an agent with `handover` set is
-   offered the `handover_report` tool from its first request and gives the report as the
-   tool's `report` argument. An agent told that every response must call a tool can keep
-   to that while it writes the report. Other agents (output-based tool calling, Claude
-   Code, and a host's request to an agent without `handover`) reply with the report as
-   plain text. The request asks for the task, what was done and the evidence, decisions,
-   where it stopped, the next steps, what it is still waiting for and from whom (such as
-   a reply to a question it sent), and every message it hasn't fully answered, with what
-   it meant to reply. Context that arrives from the moment the report is requested (injected
-   context, the turn-context source's, file-tree changes) is held in
-   `Task::pending_context_injections` and added to the fresh conversation, not the one
-   being replaced, so a message that needs a reply is read in full after the handover.
-   Other tool calls in this turn are rejected with a result saying the report is due,
-   except `complete_task`, so a task that is done completes instead. A reply without the
-   report gets a note, and the request stands. For an agent offered the tool that is a
-   reply without a tool call, and for the others a reply without text. A `handover_report` call
-   made when no report is due, or without a report, is rejected. The tools offered don't
-   change, so the request keeps its cache prefix. A report given with the tool waits in
-   `HandoverRequest::report` until the next turn boundary, once the turn's results are in,
-   so a task stopped in between still hands over when it runs again.
+With native tool calling and `handover` enabled, the agent gets `handover_report` from
+the first request. It passes the report in the `report` argument, so it can still follow
+instructions to call a tool in every response. Output-based agents, Claude Code agents,
+and agents responding to a host request without `handover` configured use plain text.
+
+The request asks the agent to describe:
+
+- The task, work done, evidence, and decisions.
+- Where it stopped and what to do next.
+- What it's waiting for and from whom, including answers to questions.
+- Every message it hasn't fully answered and the reply it intended to send.
+
+From that point on, `Task::pending_context_injections` holds incoming context for the
+fresh conversation. This includes injected context, turn-context updates, and file-tree
+changes. The agent can then read any messages needing replies in full after handover.
+
+The runtime rejects other tool calls with a reminder that the report is due, except
+`complete_task` so a finished task can complete instead. If an agent with the tool
+replies without a call, or another agent replies without text, the runtime adds a note
+and keeps the report request open. It rejects `handover_report` calls without a report
+or when none is due. The tool list stays the same to preserve the cache prefix.
+
+`HandoverRequest::report` stores a report submitted by tool until the next turn boundary
+after the results arrive. If the task stops in between, it hands over when it resumes.
+
 ### The fresh conversation
 
-`Task::start_fresh_conversation` clears the messages (and
-   what refers to them, such as runtime-message indices, a refused input, the ChatGPT turn
-   state and the user-message count) and keeps the system prompt, the pending context injections,
-   and the task's usage. Its first message is the seed's text, framed as a task prompt
-   (with the initial environment details and reminder), by default the task's
-   `initial_task_prompt`, then `# Handover report`, a sentence saying the conversation
-   was replaced, and the report, followed by the task's images (`Task::initial_images`). The
-   runtime then resets what it tracks about the old
-   conversation. Tools observing the conversation start over
-   (`Tool::reset_context`), the file tree is sent in full again, and the cache monitor
-   judges only the fresh conversation's calls (`Task::conversation_usage_start`). The
-   first call of the fresh conversation has no input delta. `ConversationHandedOver`
-   carries the report, and `Task::handovers` records each handover
-   (`HandoverRecord { at, input_tokens, replaced_messages, report }`).
+`Task::start_fresh_conversation` clears the messages and associated state, including
+runtime-message indices, refused input, ChatGPT turn state, and the user-message count.
+It keeps the system prompt, pending context injections, and usage.
+
+The first message contains:
+
+1. The seed text as a task prompt with initial environment details and reminder. The
+   default seed uses `initial_task_prompt`.
+2. `# Handover report`, a sentence explaining that the conversation was replaced, and
+   the report itself.
+3. The task's images (`Task::initial_images`).
+
+The runtime resets conversation tracking. Tools start over with `Tool::reset_context`,
+the file tree goes out in full again, and the cache monitor evaluates only calls in the
+fresh conversation (`Task::conversation_usage_start`). The first call has no input delta.
+`ConversationHandedOver` includes the report. `Task::handovers` stores a
+`HandoverRecord { at, input_tokens, replaced_messages, report }` for each handover.
 
 `Task::initial_task_prompt` is not changed. A task saved during the report turn keeps
 `Task::handover_requested` and hands over when it runs again. Continuing a completed task
@@ -1996,57 +2235,72 @@ clears it.
 
 ### Chats
 
-A chat (`AgentToolConfig::chat`, see [Tool calling modes](#tool-calling-modes))
-hands over without a tool, so its requests stay without tools. It is never offered
-`handover_report`, even with `handover` set, and replies with the report in text. The
-report request is `DEFAULT_CHAT_REPORT_REQUEST` (or `report_request`, read through
-`HandoverConfig::chat_report_request`), which asks for a summary of the conversation that
-leaves the user's latest message unanswered. The fresh conversation starts from that message
-instead of the task's first one. `HandoverSeed::for_chat` restates the user's messages since the
-model's last reply (`handover::unanswered_user_messages`), followed by the summary, and
-their images go into the same first message. The model then answers that message from the
-summary, and its reply ends the task as usual. The workflow engine's hook does the same for
-these agents. A host turns it on as for any agent, with `handover` and a threshold, a
-`HandoverThreshold`, or `UserCommand::RequestHandover`. A chat on a Claude Code model writes
-its summary at the start of its next run, before the host's new message, because its turns end
-with a reply and no tool call, so the report request can't reach it during one. The new message
-waits for the fresh session, which answers it.
+A chat (`AgentToolConfig::chat`, see [Tool calling modes](#tool-calling-modes)) writes
+its report in plain text. It gets no tools, not even `handover_report` with `handover`
+enabled. `HandoverConfig::chat_report_request` uses `report_request` or
+`DEFAULT_CHAT_REPORT_REQUEST`. The default asks for a summary that leaves the user's
+latest message unanswered.
+
+The fresh conversation starts with that message rather than the task's original prompt.
+`HandoverSeed::for_chat` repeats the user's messages since the model's last reply
+(`handover::unanswered_user_messages`), followed by the summary. Their images go in the
+same first message. The model uses the summary to answer the user and the reply ends
+the task as usual. The workflow engine's hook works the same way.
+
+The host can configure `handover` with a threshold, supply a `HandoverThreshold`, or
+send `UserCommand::RequestHandover`. A Claude Code chat ends each turn with a reply
+and no tool call, so it can't receive a report request during the turn. It writes the
+summary at the start of the next run before receiving the host's new message. The fresh
+session receives and answers that message.
 
 ### Hosts
 
-`AgentRuntime::with_handover_hook` takes a `HandoverHook`, whose
-`on_handover(task, report)` is called while the task still holds the old conversation and
-returns the `HandoverSeed { task_prompt, context }` that starts the fresh one
-(`HandoverSeed::for_task` is the default). A host that tracks what a conversation holds
-(messages delivered into it, files it read) updates its records there, and can restate
-the task without material the report covers and add context after the report. Its
-`on_compaction(task)` is called after Claude Code compacted a Claude Code agent's
-conversation, and returns context the agent gets again with its next input. Its
-`handover_config(task)` can give the fresh conversation another configuration with the
-task's model, such as the one a host now runs the agent with where the task keeps an older
-one it was saved with. Its tools and a system prompt written from it apply from the fresh
-conversation's first request, which writes the prompt cache afresh anyway, and the task
-keeps it. Its skills are loaded and set up again when they differ from the task's, with a new
-`load_skill` and the prompt's skills section, or neither without skills. One with another model,
-one that isn't valid, or one whose skills don't load is left out with a warning. The
-arko_workflows engine does all three for every agent it runs.
+Pass a `HandoverHook` to `AgentRuntime::with_handover_hook`. The arko_workflows engine
+uses all three hooks for every agent it runs:
 
-`Task::request_report(request)` asks for the report alone, without a handover, such as before
-the work goes on in another conversation on another model. The task's next run sends `request`
-(by default `DEFAULT_REPORT_ONLY_REQUEST`, or `DEFAULT_TEXT_REPORT_ONLY_REQUEST` where the report
-is a reply, and at most `MAX_REPORT_REQUEST_BYTES`) and rejects every other call, `complete_task` included, until the report comes. The
-task then completes with the report as its summary, and the conversation keeps the request and the
-report. Context that arrives meanwhile waits for the task's next run. A Claude Code agent writes it
-in a copy of its session (a fork) that the task goes on in, so the session is left as it was for a
-host that puts the task back, also when it compacts in Claude Code, and neither runtime waits for a
-plan's usage limit to reset during it. An error that ends the request pauses the task for error-recovery
-approval whatever the `LLMErrorPolicy`, so the host hears its cause. It takes a task that is
-completed, awaiting the user's answer, or cancelled, whose open turn is settled first, and calls
-the task was running when it stopped are answered as in doubt, not run again. The copy of the
-session is a Claude Code transcript like any other, which Claude Code's own cleanup removes after
-`cleanupPeriodDays` of its user settings (30 days by default). Claude Code skips that cleanup in
-the runtime's sessions, which start with `--setting-sources=`, so a later Claude Code process that
-reads the user's settings does it.
+- `on_handover(task, report)` runs while the task still holds the old conversation.
+  It returns a `HandoverSeed { task_prompt, context, ids }` for the fresh conversation
+  (default `HandoverSeed::for_task`). Use it to update records of delivered messages
+  and files read, restate the task without material covered by the report, or add
+  context after the report.
+- `on_compaction(task)` runs after Claude Code compacts the conversation. It returns
+  context to restore with the agent's next input.
+- `handover_config(task)` can replace an older saved configuration with a new one
+  using the same model. The task keeps it. The new tools and system prompt apply from
+  the first request in the fresh conversation, when the prompt cache is rewritten
+  anyway.
+
+If the skills change, the runtime reloads them and updates `load_skill` and the skills
+section of the prompt. A configuration without skills gets neither. The runtime warns
+and skips an invalid configuration, one with a different model, or one whose skills
+fail to load.
+
+#### Requesting only a report
+
+Use `Task::request_report(request)` to get a report without handing over, for example
+before continuing in another conversation with a different model. The task must be
+completed, awaiting the user's answer, or cancelled. The runtime resolves any open turn
+first. It treats calls in progress when the task stopped as in doubt instead of running
+them again.
+
+The next run sends `request` (at most `MAX_REPORT_REQUEST_BYTES`). The default is
+`DEFAULT_REPORT_ONLY_REQUEST` or `DEFAULT_TEXT_REPORT_ONLY_REQUEST` for a text reply.
+The runtime rejects every other call, including `complete_task`, until the report
+arrives. The task then completes with the report as its summary. The conversation keeps
+the request and report. New context waits for the next run.
+
+Neither runtime waits for a plan usage reset during a report-only request. If an error
+ends the request, the task pauses for error-recovery approval regardless of
+`LLMErrorPolicy` so the host gets the cause.
+
+Claude Code writes the report in a session fork. The task continues in the fork even
+when configured for Claude Code compaction. The original session stays intact in case
+the host restores the task. Claude Code cleans up the fork like any other transcript
+after `cleanupPeriodDays` in the user's settings (30 days by default). Runtime sessions
+start with `--setting-sources=` and skip cleanup. A later Claude Code process that reads
+the user's settings performs it.
+
+#### Changing the threshold
 
 `AgentRuntime::with_handover_threshold` lets the host change when tasks hand over. Use
 `HandoverThreshold::set` to change the shared threshold on every clone, or `with_each` to
@@ -2058,76 +2312,88 @@ task.
 
 ## Refusals
 
-A refusal is never retried unchanged. The runtime emits `RefusalReceived` with the
-`arko_ai::Refusal`, then `RefusedInput`, and handles the refusal as an error that can't
-be retried, so the task pauses or is returned `Interrupted`, as the error policy decides.
+The runtime emits `RefusalReceived` with the `arko_ai::Refusal`, then `RefusedInput`.
+It treats the refusal as nonretryable. Depending on the error policy the task pauses or
+returns as `Interrupted`. The runtime doesn't retry the same request unchanged.
 
-A model's own refusal (`RefusalSource::Model`, such as an OpenAI structured refusal) stays
-in history, so the model can see what it declined. Its tool calls are not run (announced
-calls get `ToolRejected` with the reason `turn refused`) and are not kept. In native mode
-the refusal explanation becomes the turn's text when the turn has none. In output-based
-mode the explanation replaces the text, or without one, the text is kept without its
-tool-call markup. A turn left without text is not kept. Classifier and content-filter
-refusals are removed from history.
+A model's own refusal (`RefusalSource::Model`, for example an OpenAI structured refusal)
+stays in history so the model can see what it declined. The runtime discards tool calls
+without running them. Announced calls get `ToolRejected` with reason `turn refused`.
+
+In native mode the explanation supplies the turn's text if none was present. In
+output-based mode it replaces the text. If there's no explanation, output-based mode
+keeps the text without tool-call markup. The runtime discards turns left without text
+and removes classifier and content-filter refusals from history.
 
 ### Changing the refused input
 
-`RefusedInput` lists the user messages after the last
-assistant turn, each a `RefusedMessage` with its `message_index`, `runtime` and
-`runtime_text` flags, `tool_results` (by provider call ID), and image count (images inside
-its tool results included). It is also
-kept in `Task::refused_input` until the refusal is resolved, recovery is approved, or a
-later turn completes. Messages the runtime added (file-tree updates, error and recovery
-notes, requests to continue) are marked `runtime` and cannot be changed, and neither can
-a recovery note beside native tool results (`runtime_text`). While the task awaits
-recovery approval, `UserCommand::ResolveRefusal { changes }` applies a list of changes.
-For a task returned interrupted, call `Task::resolve_refusal(changes)` before running it
-again. The changes apply together or not at all. An invalid one emits `ErrorEncountered`,
-and the task keeps waiting.
+`RefusedInput` lists user messages after the last assistant turn. Each `RefusedMessage`
+includes `message_index`, the `runtime` and `runtime_text` flags, `tool_results` by
+provider call ID, and the image count including images inside tool results.
+`Task::refused_input` keeps the list until the refusal is resolved, recovery is approved,
+or a later turn completes.
+
+You can't edit messages marked `runtime` (file-tree updates, error and recovery notes,
+requests to continue) or a recovery note beside native tool results (`runtime_text`).
+
+While the task awaits recovery approval, send `UserCommand::ResolveRefusal { changes }`.
+For an interrupted task, call `Task::resolve_refusal(changes)` before running it again.
+The changes apply together or not at all. An invalid change triggers `ErrorEncountered`
+and the waiting task stays paused.
 
 | `RefusalResolution` | Effect |
 | --- | --- |
 | `RephraseUserMessage { message_index, text }` | Replaces the message's text and keeps the sections the runtime appended to it (`# Initial Environment Information`, `# Current Environment Information (updated this turn)`, `# Reminder`). In a message with tool results, it replaces the text beside them, such as a native `ask_user` answer. The text must not be empty. Rephrasing the task prompt applies its `output_based_only` markers and updates `Task::initial_task_prompt`. |
 | `RemoveUserMessage { message_index }` | Removes a message without tool results. At least one user message not added by the runtime must remain. |
-| `RemoveImages { message_index }` | Removes a message's images, such as tool screenshots, both those inside its tool results (which keep their text) and its own, with the descriptions the runtime added before them. |
+| `RemoveImages { message_index }` | Removes all images from the message and its tool results, including screenshots and any descriptions added by the runtime. Tool results keep their text. |
 | `RedactToolResults { call_ids, replacement }` | Replaces tool outputs' text. Each call stays paired with its result. Images inside the results stay. Remove them with `RemoveImages`. |
 
-The refused input must still be the conversation's last input, followed at most by the
-kept refused turn. The refused turn is removed, the changed input is sent as it is, and
-tools that track the conversation observe it from the start again. Change a task's input
-this way rather than with arko_ai's `Conversation` methods (`rephrase_last_user_turn`,
-`remove_last_user_turn`, `redact_tool_result`), which do not update the task's record of
-runtime messages or its refused input. `ApproveErrorRecovery` continues without a change.
-After a model's own refusal, which stays in history, the next input is then usually only
-the runtime's recovery note, which cannot be changed if the model refuses again.
+The refused input must still be last, apart from any retained refusal. The runtime
+removes the refused turn and sends the changed input as supplied. Tools tracking the
+conversation observe it again from the start.
+
+Use the task methods rather than arko_ai's `Conversation` methods
+(`rephrase_last_user_turn`, `remove_last_user_turn`, `redact_tool_result`). The latter
+don't update the task's records of runtime messages or refused input.
+
+`ApproveErrorRecovery` continues without changing the input. The model's own refusal
+stays in history, so the next input is usually just the runtime's recovery note.
+You can't edit that note if the model refuses again.
 
 ### Fallback model
 
-The opt-in `AgentConfig::refusal_fallback` is an `AgentLLMConfig` on
-the configured model's provider. A fallback on another provider is rejected, since
-providers cannot replay each other's turns. A refusal from the configured model is
-reported (with its `RefusedInput`), and the same input goes once to the fallback model
-(`RefusalFallback`). The refused turn is not kept. The fallback's response continues the
-task, and later turns use the configured model again. The pending fallback is saved with
-the task (`Task::fallback_for`), survives a monitor pause, and holds back context updates
-(saved with the task too) and file-tree changes until it has answered. If the fallback
-also refuses, the refusal stands and can be resolved as above. A fallback request that
-fails otherwise is recovered from like any request, by its own error. A dropped
-connection, server error or rate limit is retried to the fallback model, and when
-recovery ends the task pauses with that error's cause (`RetriesExhausted`,
-`NonRetryable`, ...) with the fallback still pending, so continuing
-(`ContinueAfterError` or `ApproveErrorRecovery`) sends its request again, unchanged. No
-error note is added, and a note or message given with the command waits as context
-until the fallback has answered. Resolving the refusal instead sends the changed input
-to the configured model.
+To enable fallback, set `AgentConfig::refusal_fallback` to an `AgentLLMConfig` for
+the same provider as the configured model. The runtime rejects other providers because
+they can't replay one another's turns.
 
-Across the two models, the ChatGPT turn-state token of one is not sent with the other's
-requests. OpenAI reasoning is replayed between them only when both are `Provider::OpenAI`
-models of one Codex compaction family (the GPT-5.6 and GPT-6 models). Otherwise it is
-dropped, together with the IDs of that response's other items, which the Responses API
-would reject without their reasoning. Anthropic thinking is kept. Gemini thought
-signatures and OpenRouter `reasoning_details`, including those of `openai/*` models, are
-replayed unchanged, and a different model of the same provider may not accept them.
+The runtime reports the configured model's refusal and `RefusedInput`, discards the
+refused turn, and sends the same input once to the fallback (`RefusalFallback`). Its
+response continues the task. Later turns use the configured model. If the fallback
+also refuses, the refusal stands and you can resolve it as above.
+
+`Task::fallback_for` saves the pending fallback across monitor pauses. Context updates
+and file-tree changes wait for the answer. The task saves pending context updates too.
+
+Other failures follow normal recovery for that error. Dropped connections, server
+errors, and rate limits retry on the fallback model. If recovery ends, the task pauses
+with the error's cause (`RetriesExhausted`, `NonRetryable`, ...) and the fallback stays
+pending. `ContinueAfterError` and `ApproveErrorRecovery` resend the fallback request
+unchanged without adding an error note. Any note or message supplied with the command
+waits as context until the fallback answers. Resolving the refusal instead sends the
+changed input to the configured model.
+
+Replay between models depends on the provider:
+
+- Each model keeps its own ChatGPT turn-state token. Requests never use the other
+  model's token.
+- OpenAI reasoning is replayed only between `Provider::OpenAI` models in the same Codex
+  compaction family (the GPT-5.6 and GPT-6 models). Otherwise the runtime drops the
+  reasoning and the IDs of the response's other items. The Responses API would reject
+  those IDs without the reasoning.
+- Anthropic thinking is preserved.
+- Gemini thought signatures and OpenRouter `reasoning_details` (including those of
+  `openai/*` models) are replayed unchanged. Another model from the same provider may
+  reject them.
 
 ## Saved tasks and configurations
 

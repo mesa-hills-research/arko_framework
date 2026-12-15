@@ -1,26 +1,26 @@
 # Context management
 
-Arko keeps an agent's context accurate and compact with four mechanisms:
-versioned memory reads, file-tree change notices, opt-in tool-result distillation,
-and background shell jobs with completion notices. Large tool results have a safety
-net too, the overflow guard described below. State that changes during a run
-is delivered as exact, deterministic changes. Model-written summaries are reserved
-for bulk tool output, and only where a workflow opts in by naming the agents and
-tools to distill. The original output is reported in the interception events (and
-kept in the event log when the workflow persists its run). An agent that needs the
-exact text of a distilled result (for example a distilled `read_file`) can't get it
-by calling the tool again.
+Arko sends exact changes to shared memory and the file tree during a run.
+Background shell jobs report when they finish, and an overflow guard limits large
+tool results.
+
+A workflow can also use a model to summarize bulk tool output. Only the agents and
+tools you select use these summaries. Interception events include the original
+output, and workflows that persist their runs keep it in the event log. If an
+agent needs the exact text of a distilled result like `read_file`, calling the
+same tool again won't recover it.
 
 ## Memory reads
 
 In an agent runtime, the `read_memory` tool from
 [arko_workflows](../arko_workflows/README.md) returns a full, versioned snapshot on
 the first read of a tier. Later reads return the exact change since the last
-snapshot the agent received, or an unchanged record. `full: true` requests a fresh
-snapshot. When the new text extends the previous text, as appends do, the change
-is the exact appended text. Otherwise it is a single line replacement, which can
-include deletions. When a full snapshot would be no larger than the change, the
-tool returns the snapshot instead.
+snapshot the agent received or an unchanged record. Request a fresh snapshot with
+`full: true`.
+
+If the text grew by appending, the change contains just the appended text.
+Otherwise the change replaces one range of lines and can include deletions. If a
+full snapshot is no larger than the change, the tool returns the snapshot instead.
 
 Responses are JSON records with `tier`, `version`, and `kind`:
 
@@ -30,23 +30,23 @@ Responses are JSON records with `tier`, `version`, and `kind`:
 | `append` | Append `content` to the text at `base_version`. |
 | `replace` | At `base_version`, replace `delete_lines` lines starting at zero-based `start_line` with `content`. |
 | `unchanged` | The text is unchanged. Adopt the returned `version`. |
-| `partial` | `max_chars` truncated the text, and `content` is the trailing window of `total_chars` characters. |
+| `partial` | `content` contains the last `max_chars` characters. `total_chars` is the length before truncation. |
 
 Lines keep their newline terminators, so applying a change reproduces the current
 text byte for byte. A version counts the tier's accepted writes. A `partial`
 response is not a complete snapshot and does not establish a baseline. The
 [API index](../arko_workflows/INDEX.md#memory) documents the full record contract.
 
-Baselines are kept per task and tier, and advance only once the exact result has
-entered that task's conversation. Reads still waiting on a tool batch do not
-advance them. Restarting or resuming a runtime resets its baselines, so the next
-read is full. A conversation handover (`AgentConfig::handover`) resets them in
-place, so the fresh conversation's next read is full too. An application that
-replaces or compacts a conversation by other means should start a new runtime. Custom runners reproduce this lifecycle with
-`Tool::reset_context(task_id)` and `Tool::observe_context(task_id, message)`,
-passing the actual messages sent to the model. Without observations, reads
-conservatively return full snapshots. Both callbacks are synchronous and only
-track delivery.
+The runtime keeps a baseline for each task and tier. It advances only when the
+exact result enters the task's conversation, not while the tool batch is pending.
+After a restart, resume, or conversation handover (`AgentConfig::handover`), the
+next read returns a full snapshot. A handover resets the baselines in place. Start
+a new runtime if your application replaces or compacts a conversation another way.
+
+Custom runners can track delivery with two synchronous callbacks. Call
+`Tool::reset_context(task_id)` to reset the baselines and pass the actual messages
+sent to the model to `Tool::observe_context(task_id, message)`. Without
+observations, reads return full snapshots.
 
 Memory read results bypass result interceptors, including distillers. The
 versioned protocol belongs to the agent tool, while `MemoryStore::read` and the Python
@@ -67,55 +67,58 @@ tree at the configured placement instead. Agents can call `list_files` for a ful
 listing at any time, and a restarted or resumed runtime starts from a new full
 snapshot.
 
-Tree entries are sorted. The scanner does not follow symlinked directories or read
-file contents, so the notices describe the visible inventory, not edits to file
-contents. On Unix, moves are detected from filesystem identity and metadata when
-the match is unambiguous. Other platforms, and uncertain matches, report a removal
-and an addition. Changing ignore rules or depth also changes the visible
-inventory. A failed scan keeps the last successful baseline. The runtime reports
-the failure and scans again before the next call.
+The scanner sorts entries without following symlinked directories or reading file
+contents. Notices track changes to the visible tree, including changes due to
+ignore rules or depth, but not edits inside files. On Unix the scanner detects
+moves when filesystem identity and metadata give an unambiguous match. On other
+platforms or for ambiguous matches, it reports a removal and an addition. If a
+scan fails, the runtime reports the failure, keeps the last successful baseline,
+and tries again before the next call.
 
 ## Large tool results
 
-A tool result goes into the conversation whole. `read_file` returns the whole file and
-`list_files` the whole tree, and command and MCP tools return everything they print.
-An 8 MB data file is about two million tokens, more than any model takes, and a request
-that carries it fails.
+By default, `read_file` returns the whole file, `list_files` returns the whole
+tree, and command and MCP tools return everything they print. An 8 MB file
+contains about two million tokens. A request that includes the whole file exceeds
+every model's input limit.
 
 ### Read big files through the terminal
 
-An agent with the
-[terminal tools](interactive-terminals.md) should look at a large or generated file
-(data, logs, minified code, generated sources) in parts, with `wc -l` for its size,
-`grep -n` to find what it needs, `head`, `sed -n '100,200p'` for a range, or a short
-script that prints only what matters. Terminal output is already bounded (a window of
-recent output, with the full log on disk), so this never floods the context. When an
-agent is offered both `read_file` and the terminal tools, `read_file`'s description says
-so in one sentence. Say it in the role's instructions too where large files are
-expected.
+Use the [terminal tools](interactive-terminals.md) to read large or generated
+files in parts. For data, logs, minified code, or generated sources, use `wc -l`
+to count lines, `grep -n` to locate matches, and `head` or `sed -n '100,200p'` for
+a range. A short script can print just the relevant data.
+
+Terminal responses contain only a window of recent output. The full log stays on
+disk. When agents have both the terminal tools and `read_file`, its description
+includes this advice. Add it to the role instructions too if you expect large
+files.
 
 ### The overflow guard is the safety net
 
-The overflow guard is the safety net (`AgentToolConfig::result_limits`, on by
-default in arko's own runtime with native tool calling). It changes nothing until a
-turn's results would certainly put the next request over the model's input limit
-(on ChatGPT OAuth the model's window there, counting what the turn added at 10 bytes
-per token, more than any text packs into one, so a request that may fit is sent and the
-provider decides). Then it shortens the largest results to a head-and-tail preview with
-a notice that names terminal commands for the rest (without a terminal, `read_file`'s
-line ranges when they are on, or else it asks for less), and if the provider still
-finds the request too long, it shortens the largest
-new result further and resends, at most twice. It isn't a strategy. A result just
-under the limit is kept whole and fills the context for one turn, then the next
-handover discards it. The handover check estimates the request about to be sent, so a
-turn whose results take the conversation over the handover threshold hands over before
-that request.
+Arko's own runtime enables the overflow guard (`AgentToolConfig::result_limits`)
+by default for native tool calls. The guard uses the model's input limit, including
+the window specific to ChatGPT OAuth. To estimate a lower bound on request size, it counts the turn's
+additions at 10 bytes per token, more than a token ordinarily holds. If the
+request might fit, the provider decides.
 
-Tighter caps are opt-in, for roles that should never pull large outputs or for one
-tool that returns too much, with `ToolResultLimits::max_result_tokens` for every tool, or
-`PerToolConfigOverride::max_result_tokens` for one. A capped result keeps its head and
-tail up to the cap, with the same notice. Prefer a cap to a hook that refuses large
-reads, because the notice already tells the agent how to get the rest. See
+If the next request would certainly exceed the limit, the guard keeps just the
+beginning and end of the largest results. A notice suggests terminal commands for
+reading the rest. Without a terminal, it suggests `read_file` line ranges if
+enabled or asks the agent to request less. If the provider still rejects the
+request as too long, the guard shortens the largest new result further and resends
+up to twice.
+
+A result just under the limit stays intact. It can fill the context for one turn
+before the next handover discards it. The runtime estimates the size of the next
+request before sending it. If the results push the conversation past the handover
+threshold, the handover happens first.
+
+To keep a role from receiving large outputs, set
+`ToolResultLimits::max_result_tokens` for all tools or
+`PerToolConfigOverride::max_result_tokens` for one. Capped results keep the
+beginning and end up to the cap. Prefer a cap to a hook that refuses large reads
+because the same notice tells the agent how to get the rest. See
 [Tool result size](arko_agents-guide.md#tool-result-size) for the settings and the
 notice text.
 
@@ -128,15 +131,15 @@ large files and have no terminal.
 
 ## Tool-result distillation
 
-Distillers are opt-in and registered with `WorkflowBuilder::distiller`. Each one
-selects its model, reasoning, target agents and tools, minimum input size (in
-Unicode characters), maximum output tokens, and instructions. Target agents are
-the names the agents are registered under with `WorkflowBuilder::agent`, not
-their `AgentConfig::name`, and `build` rejects a target that is not a registered
-agent. A distiller needs at least one target agent and one target tool, and `build`
-rejects one without. Any tool whose results may be intercepted can be a target,
-`read_file` included, for a large file an agent wants specific details from. The
-agent then works from the summary, so target it only where that suits.
+Register an optional distiller with `WorkflowBuilder::distiller`. Choose the
+model, reasoning, target agents and tools, minimum input size in Unicode
+characters, maximum output tokens, and instructions.
+
+Use the names registered with `WorkflowBuilder::agent`, not `AgentConfig::name`.
+`build` rejects unregistered agents and requires at least one target agent and one
+target tool per distiller. Any tool that supports interception can be a target.
+For example, target `read_file` to extract specific details from a large file if
+the agent can work from a summary.
 
 ```rust,ignore
 use arko_ai::{Model, OpenAIEffort, ReasoningConfig};
@@ -158,20 +161,20 @@ let workflow = Workflow::builder()
     .build()?;
 ```
 
-Defaults are 8,000 input characters and, without a set output limit, 16,000 output
-tokens (or the model's output limit, when smaller) where the provider takes a limit.
-Without an explicit reasoning setting, the provider's default applies. The reasoning
-configuration must match the model's provider, and the output limit must be
-positive. Prompt caching is turned off for distillation requests where the provider
-allows it, since each is a one-off. On ChatGPT OAuth, which caches implicitly and
-rejects an output limit, neither setting is sent unless the limit is set
-explicitly.
+The default minimum input is 8,000 characters. Providers that accept an output
+limit get 16,000 tokens or the model's maximum, whichever is smaller. An explicit
+limit must be positive. Reasoning defaults to the provider's setting. If you
+specify reasoning, it must match the provider.
 
-Reasoning tokens count against the output limit with OpenAI API keys and on
-Anthropic, and some models reason by default (for example GPT-5.5 and later, and
-Claude Opus 5.5). Leave room for reasoning as well as the summary, as the example does by
-setting the model's own limit. A limit that is too small produces truncated
-summaries, which are billed but not used.
+Each request is independent, so distillation disables prompt caching when the
+provider allows it. ChatGPT OAuth caches implicitly and rejects output limits. By
+default the workflow sends neither setting on this backend. It sends an output
+limit if you set one explicitly.
+
+Reasoning tokens count toward the output limit on Anthropic and with OpenAI API
+keys. GPT-5.5 and later and Claude Opus 5.5 reason by default. Leave room for both
+reasoning and the summary. The example uses the model's own limit. A smaller limit
+can truncate the summary. Truncated summaries are billed but discarded.
 
 A distiller sees the task prompt, the tool name and parameters, and the raw
 result. Its output is model-written, not a guaranteed-accurate transformation, so
@@ -181,25 +184,24 @@ Use a hook to retain source artifacts when needed.
 
 Only a finished summary replaces the tool result, and every call is billed:
 
-- A refusal, or a summary cut off by the output limit, keeps the raw result
-  without a retry, because a retry would most likely end the same way.
-- Any other early stop (including an unreported stop reason) or an empty summary
-  is an interceptor error. The workflow's interception failure policy may retry it
-  before falling back to the result the distiller was given (the output of any
-  interceptors before it, which don't run again).
+- If the model refuses or reaches the output limit, the workflow keeps the raw
+  result without retrying. A retry would most likely have the same outcome.
+- Any other early stop, a missing stop reason, or an empty summary counts as an
+  interceptor error. The interception failure policy may retry the request before
+  falling back to the distiller's input. Earlier interceptors don't run again.
 
-Once the workflow run is stopped, cancelled or aborted by a hook, distillers make
+Once the workflow run is stopped, cancelled, or aborted by a hook, distillers make
 no further requests and leave tool output unchanged.
 
-The order is the tool's output, then interceptors, then distillers, then the
-agent's overflow guard, then the request. A distiller never sends a request over its
-own model's input limit. An output that large is kept unchanged and unbilled, a record
-notes the skip, and the overflow guard shortens it if the agent's own model can't take
-it either. To distill very large outputs, give the distiller a model with a large input
-limit, or bound the output in the tool.
+The workflow applies interceptors to the tool output, then distillers, then the
+agent's overflow guard before sending the request. A distiller skips requests that
+exceed its own model's input limit. It records the skip, leaves the result
+unchanged, and incurs no charge. The overflow guard shortens the result if it's
+too large for the agent's model too.
 
-If a raw fallback would be unsuitable for very large outputs, bound the output in
-the tool that produces it. `complete_task` and `ask_user` results are never
+For very large outputs, choose a model with a larger input limit or limit output
+in the tool itself. Use a tool limit if the raw fallback would be unsuitable.
+`complete_task` and `ask_user` results are never
 distilled, and `load_skill` results only when the agent's skills configuration
 opts in (`SkillsConfig::load_skill_interception` in arko_agents). The
 [API index](../arko_workflows/INDEX.md#tool-result-distillation) documents
@@ -211,32 +213,30 @@ The [interactive terminal tools](interactive-terminals.md) in
 `arko_agents::terminal` run commands as background jobs on Linux, macOS, and
 Windows, accept input while they run, and notify the owning agent on completion.
 
-A workflow that provides its own shell tool should follow the same pattern. Long
-commands start in the background and return a job handle immediately, while quick
-commands stay convenient through a short, configurable foreground wait that
-returns the handle when it expires. The foreground wait and the execution deadline
-are separate settings. The host runtime owns background jobs, so they outlive the
-tool call that started them. A complete design provides:
+Follow the same pattern for a custom shell tool. Return a job handle immediately
+for long commands. For quick commands, allow a short, configurable foreground wait
+and return the handle if the wait expires. Set the execution deadline separately.
+The host runtime owns background jobs so they outlive the tool call. Include these
+features:
 
 - Starting a job returns a stable job ID, status, working directory, and log or
   artifact paths. Concurrency limits and execution deadlines are configurable.
-- A completion notice is compact, with the job ID, final status, exit
-  code, relevant diagnostic excerpts, and log or artifact references, preserving
-  failure and cancellation details. Truncation is reported, logs support bounded
-  range or cursor reads, and repeated progress reads return only new output.
+- Send a short completion notice with the job ID, final status, exit code,
+  relevant diagnostics, and log or artifact references. Preserve failure and
+  cancellation details and report truncation. Support bounded range or cursor
+  reads for logs and return only new output on repeated progress reads.
 - The host monitors jobs and delivers notices through
   `SharedContext.messages` (`MessageBus::send` for a named recipient, or
   `inject_task` for an active task). A queued message does not start a model run
   on its own, so an idle owner needs a host continuation policy. Agents should not
   poll in a loop, and no separate polling agent is needed.
-- Workflows that support resume persist job ownership and
-  notification IDs, checkpoint queued deliveries before acknowledging them,
-  deduplicate replayed notices by job or event ID, and reconcile interrupted jobs
-  against recorded state and artifacts before retrying commands with side effects.
-- The controls are status, bounded wait, log reads, and cancellation, with documented
-  pause and shutdown behavior, a statement of which shell state persists between
-  invocations, and explicit termination of owned processes when cancellation
-  requires it.
+- For resumable workflows, persist ownership and notification IDs. Checkpoint
+  queued deliveries before acknowledging them and deduplicate replayed notices by
+  job or event ID. Before retrying commands with side effects, reconcile
+  interrupted jobs against recorded state and artifacts.
+- Provide status, bounded waits, log reads, and cancellation. Document pause and
+  shutdown behavior and which shell state persists between invocations. Explicitly
+  terminate owned processes when cancellation requires it.
 
 Reusable agent instructions:
 
