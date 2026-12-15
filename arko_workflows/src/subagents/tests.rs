@@ -1246,7 +1246,8 @@ async fn saved_worker_error(
         .map(|entry| entry.path())
         .filter(|path| {
             path.file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with("checkpoint-"))
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("checkpoint-") && name.ends_with(".json"))
         })
         .find(|path| {
             let state: WorkflowState =
