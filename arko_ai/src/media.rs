@@ -131,7 +131,6 @@ pub(crate) fn extension(mime: &str) -> Option<&'static str> {
         "video/mp4" => "mp4",
         "video/quicktime" => "mov",
         "video/x-matroska" => "mkv",
-        "video/x-msvideo" => "avi",
         _ => return None,
     })
 }
@@ -281,6 +280,12 @@ impl Model {
             _ => extension(mime).is_some(),
         };
         if !mime.starts_with(name) || !supported {
+            if self.provider == Provider::OpenAI
+                && kind == Kind::Video
+                && matches!(mime, "video/x-msvideo" | "video/avi")
+            {
+                return Err("OpenAI needs MP4, MOV, MKV or WebM video instead of AVI".into());
+            }
             return Err(format!(
                 "model '{}' doesn't take {name} in {mime} format",
                 self.id
@@ -448,6 +453,28 @@ mod tests {
                     assert!(refusal.contains(expected), "{refusal}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hosted_reads_only_accept_video_containers_that_return_frames() {
+        let astra = Model::openai_gpt_6_3_astra();
+        for (mime, ext) in [
+            ("video/mp4", "mp4"),
+            ("video/quicktime", "mov"),
+            ("video/x-matroska", "mkv"),
+            ("video/webm", "webm"),
+        ] {
+            astra.check_recording(Kind::Video, mime, 123).unwrap();
+            assert_eq!(extension(mime), Some(ext));
+        }
+        for mime in ["video/x-msvideo", "video/avi"] {
+            let reason = astra.check_recording(Kind::Video, mime, 123).unwrap_err();
+            assert!(reason.contains("AVI") && reason.contains("MP4"), "{reason}");
+            assert_eq!(extension(mime), None);
+            Model::google_gemini_4_neon()
+                .check_recording(Kind::Video, mime, 123)
+                .unwrap();
         }
     }
 
