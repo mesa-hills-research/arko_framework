@@ -25,7 +25,7 @@ pub enum UserTurnKind {
     Prompt,
     /// A later message, either a follow-up or an answer to the agent's question.
     Message,
-    /// A `# Workflow context update` with notes, messages and other context the
+    /// A `# Workflow context update` with notes, messages, and other context the
     /// host added while the task ran.
     ContextUpdate,
 }
@@ -49,7 +49,7 @@ pub(crate) const CONTEXT_UPDATE: &str = "# Workflow context update";
 
 impl Task {
     /// The messages of the current conversation the host sent, oldest
-    /// first, including the task's prompt, later messages and context updates. The
+    /// first, including the task's prompt, later messages, and context updates. The
     /// runtime's own messages (requests to continue, notes on errors) and
     /// tool results are left out. Messages before a handover are not in
     /// the conversation any more.
@@ -108,30 +108,33 @@ impl Task {
                 .all(|content| content.as_tool_result().is_none())
     }
 
-    /// Cuts the conversation back to just before message `index`, one of
-    /// [`user_turns`](Self::user_turns), to send it again or a changed one
-    /// in its place. Everything from it on goes, which is the later
-    /// messages, the calls and results waiting with the task, context taken
-    /// and not yet added, and a refusal or handover under way. The task's usage stays, and
-    /// its context size is unknown until its next request. The task is then
-    /// `Completed` (with the last reply kept as its summary), so a follow-up
-    /// continues it
-    /// ([`prepare_for_resumption_from_completed`](Self::prepare_for_resumption_from_completed)).
-    /// Cut back to its first message (`0`), it is `Pending` with no
-    /// conversation, and runs from [`initial_task_prompt`](Self::initial_task_prompt)
-    /// (which the host replaces) like a new task. A task with no
-    /// conversation (a [`branch`](Self::branch) at its first message) is cut
-    /// back to `0` too.
+    /// Rewinds the conversation to just before message `index` so the host
+    /// can resend or replace it. Choose an index from
+    /// [`user_turns`](Self::user_turns) while the task isn't running.
     ///
-    /// A Claude Code task's session resumes at the last entry before the
-    /// cut, and the host's messages after that entry go with the next input
-    /// ([`claude_code_resume_at`](Self::claude_code_resume_at)). A cut that
-    /// would leave the model's work without its entry (a task recorded
-    /// before entries were, or a compaction in between) is refused with
-    /// `InvalidTaskState`, as is an index that isn't a user turn. An
-    /// Antigravity task's next run starts a new session from the record
-    /// ([`antigravity_session`](Self::antigravity_session)). The host cuts
-    /// back a task its runtime isn't running.
+    /// Removes the selected message and everything after it, including
+    /// pending calls and results, context received but not yet added, and any
+    /// refusal or handover in progress. The task keeps its usage. Its context
+    /// size stays unknown until the next request.
+    ///
+    /// - At index `0` the conversation is empty and the task is `Pending`.
+    ///   The host replaces [`initial_task_prompt`](Self::initial_task_prompt)
+    ///   and runs the task as a new one. This also works for an empty
+    ///   conversation, as in a [`branch`](Self::branch) at the first message.
+    /// - Otherwise the task is `Completed` with the last reply as its
+    ///   summary. A follow-up continues it
+    ///   ([`prepare_for_resumption_from_completed`](Self::prepare_for_resumption_from_completed)).
+    ///
+    /// Claude Code resumes the session at the last entry before the cut. Host
+    /// messages after that entry go with the next input
+    /// ([`claude_code_resume_at`](Self::claude_code_resume_at)). The cut
+    /// fails with `InvalidTaskState` if it would retain the model's work
+    /// without a corresponding entry. This can happen after compaction or
+    /// with tasks saved before entries were recorded. The same error applies
+    /// to an index that isn't a user turn.
+    ///
+    /// Antigravity starts a new session from the record on the next run
+    /// ([`antigravity_session`](Self::antigravity_session)).
     pub fn cut_back(&mut self, index: usize) -> Result<(), ArkoAgentsError> {
         if index == 0 && self.conversation.messages.is_empty() {
             return self.cut_at(0);
@@ -150,23 +153,23 @@ impl Task {
         self.cut_at(index)
     }
 
-    /// A copy of the task, as a new task (its own ID, no usage, no parent)
-    /// whose conversation is cut back to just before message `index`, as
-    /// [`cut_back`](Self::cut_back) does, or holds all of it with `index`
-    /// the conversation's length. The original stays as it is. A Claude Code
-    /// task's copy forks the session when it first runs
-    /// ([`claude_code_fork_of`](Self::claude_code_fork_of)), so both
-    /// conversations go on apart. A whole copy of a task stopped while its
-    /// last turn's calls ran answers each of them, so the copy's next
-    /// request pairs every call with a result, as providers require.
+    /// Copies the task with a new ID, no usage, and no parent. As with
+    /// [`cut_back`](Self::cut_back), the copy's conversation ends just before
+    /// message `index`. Pass the conversation length to keep all messages.
+    /// The original task stays unchanged.
     ///
-    /// At its first message (`0`), the copy has no conversation but keeps
-    /// the rest, such as its [`handovers`](Self::handovers), whose latest
-    /// report a host may start the branch's conversation from. It is
-    /// `Completed` with an empty summary, for the host to import, and the
-    /// host continues it cut back to its first message
-    /// (`ContinueOptions::cut_back_to(0)` in `arko_workflows`), which
-    /// starts it over from the host's message as a new task starts.
+    /// A Claude Code copy forks the session on its first run
+    /// ([`claude_code_fork_of`](Self::claude_code_fork_of)) so the
+    /// conversations continue independently. If the task stopped during its
+    /// last turn's tool calls, a full copy supplies a result for every call.
+    /// Providers require these pairs on the next request.
+    ///
+    /// At index `0` the copy has no conversation but retains the rest of the
+    /// task, including [`handovers`](Self::handovers). The host can start the
+    /// branch from the latest report. It imports the copy as `Completed` with
+    /// an empty summary and continues it from the first message
+    /// (`ContinueOptions::cut_back_to(0)` in `arko_workflows`). The host's
+    /// message starts the conversation as for a new task.
     pub fn branch(&self, index: usize) -> Result<Task, ArkoAgentsError> {
         let mut branch = self.clone();
         branch.id = Uuid::new_v4();
@@ -308,10 +311,10 @@ impl Task {
         Ok(())
     }
 
-    /// Where a cut back to just before message `index` leaves the Claude
-    /// Code session, resumed at the last entry before it, with the host's
-    /// messages after that entry sent again, or, with no entry before it,
-    /// a new session.
+    /// Determines where to resume Claude Code after cutting back to just
+    /// before message `index`. Resume at the last preceding entry and resend
+    /// any later host messages. Without a preceding entry, start a new
+    /// session.
     fn cut_claude_code_session(&mut self, index: usize) -> Result<(), ArkoAgentsError> {
         if self.claude_code_session.is_none() {
             self.claude_code_synced = self.claude_code_synced.min(index);
@@ -356,7 +359,7 @@ impl Task {
 
     /// Leaves out the step the conversation took from message `start` on,
     /// as a runtime does when the step's request was over the model's input
-    /// limit. The model's replies, their results and the runtime's own
+    /// limit. The model's replies, their results, and the runtime's own
     /// messages go. A message holding context the task recorded stays, so
     /// the record keeps what it says, and one that also holds the step's
     /// results (an answer beside them) stays without them, since their calls
@@ -436,7 +439,7 @@ mod tests {
 
     /// A conversation of two turns and a runtime note. The first turn is the
     /// prompt (with environment details) and a reply. The second is a
-    /// follow-up with an image, a call, its result, a context update and a
+    /// follow-up with an image, a call, its result, a context update, and a
     /// reply.
     fn conversation(task: &mut Task) {
         let messages = &mut task.conversation;
@@ -600,9 +603,9 @@ mod tests {
         assert_eq!(unknown.conversation.messages.len(), 8);
     }
 
-    /// A whole branch of a task stopped while its last turn's calls ran
-    /// answers each of them, with the result the task holds, as a call a
-    /// restarted task settles, or as one that never ran.
+    /// If the task stopped during tool calls, a full branch answers each call
+    /// with a saved result, a result settled as on restart, or a notice that
+    /// the call never ran.
     #[test]
     fn a_branch_answers_the_calls_its_last_turn_left_open() {
         let mut task = task();

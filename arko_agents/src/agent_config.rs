@@ -164,13 +164,14 @@ pub enum PathSafetyPolicy {
 pub struct PerToolConfigOverride {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_approve_tool_use: Option<bool>,
-    /// Whether this tool's calls may run at the same time as other
-    /// parallel-safe calls of a response, instead of the tool's own
+    /// Whether calls to this tool can run alongside other parallel-safe calls
+    /// in the same response. Overrides
     /// [`ToolDefinition::parallel_safe`](crate::tool::ToolDefinition::parallel_safe).
-    /// See [`AgentToolConfig`]. A configuration saved with the former
-    /// `allow_batched_calls` (which let a tool's calls share a response,
-    /// run one after another) loads `false` here and ignores `true`, so no
-    /// old setting makes calls run at the same time.
+    /// See [`AgentToolConfig`].
+    ///
+    /// The former `allow_batched_calls` let calls share a response but ran
+    /// them in sequence. Loading an old configuration preserves `false` and
+    /// ignores `true` so an old setting can't enable parallel execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_safe: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,51 +225,61 @@ impl From<PerToolConfigOverrideRepr> for PerToolConfigOverride {
     }
 }
 
-/// Host-side limits on what tool results add to an agent's conversation
-/// ([`AgentToolConfig::result_limits`]). None of them is shown to the
-/// model, which sees only a shortened result's notice.
+/// Host-side limits on how much tool results add to the conversation
+/// ([`AgentToolConfig::result_limits`]). The model sees only the notice after
+/// a shortened result, not the limits themselves.
 ///
-/// **The overflow guard** (on by default) acts only when the next request
-/// would certainly be over the model's input limit
-/// ([`LLMClient::max_input_tokens`](arko_ai::LLMClient::max_input_tokens),
-/// which is the model's limit, or 272,000 tokens on ChatGPT OAuth). It runs once per
-/// turn, over all of the turn's tool results (parallel calls included),
-/// after result interceptors and distillers, as the results go into the
-/// conversation. It decides by a lower bound on the next request, without
-/// a tokenizer. This is the latest request's reported input tokens, plus every
-/// byte added since (the reply and the results) at 10 bytes per token,
-/// more than any content measured packs into a token (code 3.6 to 4.8
-/// bytes per o200k token, English 3.8 to 4.3, padded tables 8.6, Claude's
-/// tokenizer counts more tokens for the same text). Only when even that is
-/// over the limit does it act. The largest results are shortened first,
-/// each to a head-and-tail preview (about 2% of the input limit, between
-/// 4,000 and 16,000 tokens), until the overflow is no longer certain. If
-/// the previews leave it certain (a nearly full context), the room left is
-/// shared between the results above 500 tokens, by a bytes-per-token ratio
-/// calibrated from the task's own reported usage, keeping
-/// [`margin_tokens`](Self::margin_tokens) free. A shortened result is
-/// followed by a notice. With a terminal tool offered, the notice names
-/// commands to look at the rest (`wc -l`, `head`, `grep -n`,
-/// `sed -n 'a,bp'`, a short script). Without one, with
-/// [`AgentToolConfig::read_file_line_ranges`] on, a `read_file` result's
-/// notice names its line ranges. Otherwise it says the output was too
-/// large and to ask for less. When the results may fit, none is changed
-/// (unless their text packs more than 10 bytes into a token, as long runs
-/// of spaces can), a result no larger than about 500 tokens is never
-/// shortened, and none is replaced by a larger notice, so the guard
-/// changes nothing in normal use. With the model's limit unknown (an
-/// OpenRouter model without catalog data), the guard does nothing.
+/// The overflow guard is on by default. It acts only if a lower bound on the
+/// next request exceeds
+/// [`LLMClient::max_input_tokens`](arko_ai::LLMClient::max_input_tokens).
+/// That's the model's input limit or 272,000 tokens on ChatGPT OAuth. If the
+/// limit is unknown (for example, an OpenRouter model without catalog data),
+/// the guard does nothing.
 ///
-/// If the provider still answers that the request is over the model's
-/// input limit ([`ErrorKind::ContextOverflow`](arko_ai::ErrorKind::ContextOverflow)),
-/// the largest tool result added since the last successful request is
-/// shortened further and the request sent again, at most twice. Then an
-/// agent that hands over (with `handover`, or a host's
-/// [`HandoverThreshold`](crate::handover::HandoverThreshold)) leaves out the
-/// step that request added (the reply and its results) and hands over from
-/// the conversation of the last answered request, told that the step was
-/// left out ([`STEP_LEFT_OUT`](crate::handover::STEP_LEFT_OUT)). Otherwise
-/// the task stops on the error, its kind recorded.
+/// Once per turn the guard checks all tool results, including parallel calls,
+/// as they enter the conversation after interceptors and distillers. It
+/// starts with the reported input tokens of the latest request and adds the
+/// reply and results at 10 bytes per token. This avoids running a tokenizer.
+///
+/// The estimate allows more bytes per token than any measured content. With
+/// o200k, code used 3.6 to 4.8 bytes per token, English 3.8 to 4.3 and padded
+/// tables 8.6. Claude's tokenizer counts more tokens for the same text.
+/// Results that might fit stay unchanged unless the text packs more than 10
+/// bytes per token, as long runs of spaces can.
+///
+/// If the bound exceeds the limit, the guard shortens the largest results
+/// first. It keeps a preview of the beginning and end of each result (about
+/// 2% of the input limit, between 4,000 and 16,000 tokens). It stops as soon
+/// as overflow is no longer certain.
+///
+/// In a nearly full context the lower bound can still exceed the limit after
+/// these cuts. The guard then divides the remaining space among results above
+/// 500 tokens using a bytes-per-token ratio calibrated from the task's
+/// reported usage. It leaves [`margin_tokens`](Self::margin_tokens) free. It
+/// never shortens results of about 500 tokens or less or replaces a result
+/// with a larger notice. In normal use the guard changes nothing.
+///
+/// A notice follows each shortened result:
+///
+/// - If the agent has a terminal tool, the notice suggests commands to
+///   inspect the rest (`wc -l`, `head`, `grep -n`, `sed -n 'a,bp'`, or a short
+///   script).
+/// - Without a terminal, if [`AgentToolConfig::read_file_line_ranges`] is on,
+///   a `read_file` notice lists the line ranges.
+/// - Otherwise the notice says the output was too large and asks the agent to
+///   request less.
+///
+/// If the provider still reports
+/// [`ErrorKind::ContextOverflow`](arko_ai::ErrorKind::ContextOverflow), the
+/// runtime further shortens the largest tool result added since the last
+/// successful request and retries. It does this at most twice.
+///
+/// If the request still fails, an agent with `handover` or a host
+/// [`HandoverThreshold`](crate::handover::HandoverThreshold) hands over from
+/// the last request the provider answered. The runtime omits the latest step
+/// (the reply and its results) and tells the agent what it omitted
+/// ([`STEP_LEFT_OUT`](crate::handover::STEP_LEFT_OUT)). Without handover the
+/// task stops on the error and records its kind.
 ///
 /// The guard covers native tool calling in arko's own runtime. Output-based
 /// (legacy) tool calling and Claude Code agents are not guarded. Claude
@@ -531,63 +542,66 @@ pub struct AgentToolConfig {
     /// already points to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_file_line_ranges: bool,
-    /// Treats a reply in plain text, without a tool call, as a message to the
-    /// user, and the task carries on. Off by default. When off, a native
-    /// response with text but no tool call is a response the runtime can't
-    /// use. It goes through error recovery (an `ErrorEncountered` and a
-    /// `RetryScheduled` event, and the runtime's note that the response
-    /// called no tool, which counts against the recovery's attempts).
+    /// Whether a plain-text reply without a tool call sends a message to the
+    /// user and leaves the task open. Off by default. When off, a native
+    /// response of this kind triggers error recovery. The runtime emits
+    /// `ErrorEncountered` and `RetryScheduled` and adds a note that the
+    /// response called no tool. This counts against the recovery attempt
+    /// limit.
     ///
-    /// On, in native mode, the runtime sends the text to the host as
+    /// When enabled in native mode, the runtime sends the text to the host as
     /// [`AgentEvent::MessageToUser`](crate::AgentEvent::MessageToUser)
-    /// (without a `tool_call_id`), adds a note that the user has the message
-    /// and the task is still open, and asks again, without an error event.
-    /// Only the first such reply since the agent's last tool call or new
-    /// message is a message. Another one right after it is handled as with
-    /// the setting off, so a model that keeps replying in text still reaches
-    /// the recovery's attempt limit. The native system prompt tells the
-    /// model that a reply in plain text reaches the user. A Claude Code
-    /// agent's turn that ends without `complete_task` sends its final text
-    /// as `MessageToUser` before the runtime's note. Output-based mode
-    /// ignores the setting because its format asks for a tool call in every
-    /// response.
+    /// without a `tool_call_id`. It adds a note that the user received the
+    /// message and the task is still open, then asks again without emitting
+    /// an error.
+    ///
+    /// Only the first such reply since the last tool call or new message
+    /// reaches the user. A second consecutive reply triggers normal recovery,
+    /// so a model that keeps replying in text still reaches the attempt
+    /// limit.
+    ///
+    /// The native system prompt tells the model that plain text reaches the
+    /// user. If a Claude Code turn ends without `complete_task`, the runtime
+    /// sends the final text as `MessageToUser` before adding its note.
+    /// Output-based mode ignores this setting because every response must
+    /// include a tool call.
     ///
     /// The built-in `message_user` tool sends a message without this
     /// setting, when `available_tool_names` lists it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_reply_as_message: bool,
-    /// Treats a reply in plain text, without a tool call, as the agent's final
-    /// reply and ends the task. Off by default. It acts as if the agent had called
-    /// `complete_task` with that text as the summary. The agent is not
-    /// offered `complete_task`, even where `available_tool_names` lists it,
-    /// and text written beside tool calls stays part of a
-    /// response that goes on with its calls.
+    /// Whether a plain-text reply without a tool call ends the task as the
+    /// agent's final reply. Off by default. When enabled, the agent isn't
+    /// offered `complete_task` even if `available_tool_names` lists it. Text
+    /// alongside tool calls remains part of the ongoing response.
     ///
-    /// On, in native mode, a response with text and no tool call completes
-    /// the task with the text (trimmed) as the summary. The task's state is
-    /// `Completed { summary }` and the host gets the
-    /// `TaskStateChanged` event a `complete_task` call sends (the text
-    /// itself has streamed as `AssistantResponseChunk`). A response without
-    /// text or a tool call is still a response the runtime can't use, with
-    /// a note that asks for a tool call or a reply. A handover report that
-    /// is due comes first. A reply then is the report (or, for an agent
-    /// offered `handover_report`, gets the note asking for that call), and
-    /// the task ends with a reply in the fresh conversation. A reply cut off
-    /// at the output-token limit ends the task too, after
-    /// `OutputTokenLimitReached`. A Claude Code agent's turn that ends with
-    /// text completes the task the same way, except a turn Claude Code was
-    /// told to end without tools (after `ask_user`, or for a handover or a
-    /// `/compact`), and a turn that ends without text gets the runtime's
-    /// note. Output-based mode ignores the setting because its format asks for a
-    /// tool call in every response, and `complete_task` ends the task.
+    /// In native mode the runtime trims the reply and uses it as the summary.
+    /// The task enters `Completed { summary }` and the host receives the same
+    /// `TaskStateChanged` event as for `complete_task`. The text has already
+    /// streamed as `AssistantResponseChunk`. Even a reply cut off at the
+    /// output-token limit ends the task after `OutputTokenLimitReached`.
     ///
-    /// Unlike a `complete_task` call, a reply in text needs no approval and
-    /// runs through no execution middleware, so a host's checks of
-    /// `complete_task` calls don't see it. arko_workflows refuses the
-    /// setting on an agent a completion verifier reviews, and on a
-    /// verifier agent. [`AgentConfig::validate`] refuses it together with
-    /// [`text_reply_as_message`](Self::text_reply_as_message), which gives
-    /// the same reply another meaning.
+    /// If the response contains neither text nor tool calls, the runtime adds
+    /// a note asking for a tool call or reply. A finished response with
+    /// `Task::reply_optional` set completes the task with an empty summary
+    /// instead.
+    ///
+    /// A pending handover takes precedence. The reply becomes the report
+    /// unless the agent has `handover_report`, in which case a note asks it
+    /// to call that tool. A reply in the new conversation then ends the task.
+    ///
+    /// Claude Code turns ending in text complete the task the same way unless
+    /// the CLI was told to end without tools (after `ask_user`, during
+    /// handover, or for `/compact`). A turn without text normally gets the
+    /// runtime's note. Output-based mode ignores the setting. Every response
+    /// must include a tool call and `complete_task` ends the task.
+    ///
+    /// Text replies bypass approval and execution middleware, so the host's
+    /// `complete_task` checks don't see them. arko_workflows rejects this
+    /// setting for completion verifiers and the agents they review.
+    /// [`AgentConfig::validate`] rejects it in combination with
+    /// [`text_reply_as_message`](Self::text_reply_as_message) because the
+    /// settings assign different meanings to the same reply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_reply_ends_task: bool,
     /// The agent is a chat (off by default, and the `AgentToolConfig::chat()`
@@ -595,7 +609,7 @@ pub struct AgentToolConfig {
     /// reply in text ends its task, as with
     /// [`text_reply_ends_task`](Self::text_reply_ends_task). Hosts give it
     /// none of their own tools either. A workflow adds neither its
-    /// messaging, memory and subagent tools nor its workflow-wide and
+    /// messaging, memory, and subagent tools nor its workflow-wide and
     /// agent tools, and lists no agents to message. A handover asks it for
     /// a summary in text, and the fresh conversation answers the user's
     /// latest message ([`HandoverSeed::for_chat`](crate::handover::HandoverSeed::for_chat)).
@@ -755,14 +769,14 @@ impl AgentToolConfig {
             .any(|name| name == tool_name)
     }
 
-    /// A tool's definition as an agent with this configuration is shown it,
-    /// directly or in a definition that describes it, with the built-in
-    /// `read_file`, `write_file` and `ask_user` as the agent's tools shape
-    /// them (see
+    /// Returns the tool definition this agent sees, either directly or as
+    /// part of another definition. The agent's tools determine the form of
+    /// the built-in `read_file`, `write_file`, and `ask_user` definitions. See
     /// [`read_file::offered_definition`](crate::tool::builtins::read_file::offered_definition),
-    /// [`write_file::offered_definition`](crate::tool::builtins::write_file::offered_definition)
-    /// and [`ask_user::offered_definition`](crate::tool::builtins::ask_user::offered_definition)).
-    /// Any other definition is returned unchanged.
+    /// [`write_file::offered_definition`](crate::tool::builtins::write_file::offered_definition),
+    /// and
+    /// [`ask_user::offered_definition`](crate::tool::builtins::ask_user::offered_definition).
+    /// Other definitions are returned unchanged.
     pub fn offered_tool_definition(
         &self,
         definition: crate::tool::ToolDefinition,
@@ -1078,29 +1092,30 @@ pub struct LLMRetryConfig {
     /// None retains bounded recovery. Some retries explicit capacity errors until
     /// success or cancellation, without consuming the ordinary recovery budget.
     pub capacity_retry: Option<LLMCapacityRetryConfig>,
-    /// On by default. Short rate limits (HTTP 429, `rate_limit_exceeded`,
-    /// `slow_down`) and, unless `capacity_retry` is set, capacity errors
-    /// (`server_is_overloaded`, ...) are retried after the provider's delay
-    /// (with jitter), until success or cancellation, without consuming the
-    /// ordinary recovery budget or adding to the conversation. `None` (JSON
-    /// `null`) handles them with ordinary bounded recovery.
+    /// Retry policy for short rate limits (HTTP 429, `rate_limit_exceeded`,
+    /// `slow_down`). It also covers capacity errors like
+    /// `server_is_overloaded` unless `capacity_retry` is set. By default the
+    /// runtime retries after the provider's delay with jitter until success
+    /// or cancellation. These retries neither use the ordinary recovery
+    /// budget nor add to the conversation. `None` (JSON `null`) uses ordinary
+    /// bounded recovery instead.
     pub rate_limit_retry: Option<LLMRateLimitRetryConfig>,
     /// What happens when a plan usage limit is reached (ChatGPT
     /// `usage_limit_reached`, or a rate limit whose reset is further off than
     /// [`LLMRateLimitRetryConfig::max_wait_ms`]). Pauses by default.
     pub usage_limit_policy: UsageLimitPolicy,
-    /// An opt-in limit that cuts a streamed model response off once no data
-    /// has arrived for this long (arko_ai's
-    /// [`LLMClient::with_stream_idle_timeout`](arko_ai::LLMClient::with_stream_idle_timeout),
-    /// applied to this agent's requests). `None`, the default, waits as long
-    /// as the connection stays open because models can
-    /// reason silently for a long time (GPT Pro models for over an hour),
-    /// and a stream may carry nothing until the reasoning ends. A value
-    /// shorter than that cuts healthy responses off. The cut surfaces as a
-    /// truncated stream, which ordinary recovery sends again, paying for the
-    /// work again. If you set one, make it generous (for example two hours).
-    /// Only the gaps between data count, with no total deadline. Never
-    /// sent to the model.
+    /// Maximum time between data arrivals in a streamed response. Applies
+    /// arko_ai's
+    /// [`LLMClient::with_stream_idle_timeout`](arko_ai::LLMClient::with_stream_idle_timeout)
+    /// to this agent's requests. The default (`None`) waits as long as the
+    /// connection stays open. There's no overall deadline and the model never
+    /// receives the setting.
+    ///
+    /// Models can reason silently for a long time (over an hour for GPT Pro)
+    /// without sending any data. A shorter timeout can truncate a healthy
+    /// response. Ordinary recovery retries a truncated stream and pays for
+    /// the work again. If you set a limit, allow plenty of time (for example,
+    /// two hours).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_idle_timeout_ms: Option<u64>,
 }
@@ -1176,12 +1191,13 @@ pub enum UsageLimitPolicy {
     /// is interrupted (returned to the host) otherwise.
     #[default]
     Pause,
-    /// Opt into waiting until the limit resets (plus a 1-second margin and up to
-    /// 30 seconds of jitter) and retry unchanged, when the provider says
-    /// when that is and the whole wait, margin and jitter included, fits in
-    /// `max_wait_ms`. Otherwise pause. Applies under every error policy
-    /// (`PauseAndAwaitApproval` and `InformAgentAndContinue` too). The wait
-    /// is cancellable and reported with `AgentEvent::UsageLimitReached`.
+    /// Waits until the provider's reset time and retries the request
+    /// unchanged. The wait includes a 1-second margin and up to 30 seconds of
+    /// jitter. If the reset time is unknown or the total exceeds
+    /// `max_wait_ms`, the task pauses. The wait is cancellable and reported
+    /// through `AgentEvent::UsageLimitReached`. This applies under every
+    /// error policy, including `PauseAndAwaitApproval` and
+    /// `InformAgentAndContinue`.
     ///
     /// A wait longer than the model's prompt-cache lifetime (see
     /// [`PlanUsageAction`]) makes the retried request read the whole context
@@ -1369,32 +1385,38 @@ pub struct PlanUsageThreshold {
 
 /// What a [`PlanUsageThreshold`] does.
 ///
-/// Neither action saves usage. The task's requests count the same against
-/// the plan whenever they are made. What differs is whether the task keeps
-/// going as the limit nears. Choose with the window's reset in mind (the
-/// threshold event carries it) and the prompt cache. A request made after
-/// the cache has expired reads the whole context again as uncached input,
-/// which uses more of the plan than cached input, more than any wait saves. [`prompt_cache_lifetime`](arko_ai::prompt_cache::prompt_cache_lifetime)
-/// gives the model's lifetime, which is 5 minutes for Anthropic by default (1 hour
-/// with `AnthropicCacheTtl::OneHour` or `long_prompt_cache`), 30 minutes for
-/// OpenAI GPT-5.6 and later with an API key (12 hours with
-/// `long_prompt_cache`), a conservative 5 minutes for earlier OpenAI models,
-/// and 30 minutes over ChatGPT OAuth. For a Claude Code
-/// model, the TTL asked for when set (Claude Code's
-/// `promptCacheTtl`), otherwise Claude Code's choice of 1 hour on a Claude
-/// subscription within its usage limits, 5 minutes on an API key. Claude
-/// Code's subagents (its `Agent` tool) and helper requests cache for 5
-/// minutes whatever the main conversation's TTL, so a stop of more than
-/// about 4½ minutes loses their caches even when the main conversation's
-/// lasts an hour.
+/// Neither action saves usage. Requests count the same against the plan
+/// whenever they run. The choice is whether to keep working as the limit
+/// approaches. Consider the window's reset time (in the threshold event) and
+/// the prompt cache. After the cache expires, the next request reads the
+/// entire context as uncached input. The extra usage over cached input costs
+/// more than waiting saves.
+///
+/// [`prompt_cache_lifetime`](arko_ai::prompt_cache::prompt_cache_lifetime)
+/// returns the model's cache lifetime:
+///
+/// - Anthropic defaults to 5 minutes or 1 hour with
+///   `AnthropicCacheTtl::OneHour` or `long_prompt_cache`.
+/// - With an API key, OpenAI GPT-5.6 and later use 30 minutes or 12 hours
+///   with `long_prompt_cache`. The estimate for earlier models is a
+///   conservative 5 minutes.
+/// - ChatGPT OAuth uses 30 minutes.
+/// - Claude Code uses the requested `promptCacheTtl` if set. Otherwise Claude
+///   Code chooses 1 hour on a Claude subscription within its usage limits and
+///   5 minutes on an API key.
+///
+/// Claude Code subagents (the `Agent` tool) and helper requests always cache
+/// for 5 minutes. A pause longer than about 4½ minutes loses those caches
+/// even when the main conversation's cache lasts an hour.
 ///
 /// - If the reset is far off, use [`Pause`](Self::Pause), so the rest of the
 ///   window isn't spent before someone decides. The request that resumes
 ///   after the cache expired reads the context uncached, once.
-/// - If the reset is close, let the task run, with
-///   [`UsageLimitPolicy::WaitUntilReset`] to wait out the limit if it is
-///   reached first (again, one uncached read once the wait ends), or
-///   [`SlowDown`](Self::SlowDown) to stretch what is left until the reset.
+/// - If the reset is close, let the task run. Use
+///   [`UsageLimitPolicy::WaitUntilReset`] to wait if the task reaches the
+///   limit first (again, one uncached read after the wait). Alternatively,
+///   use [`SlowDown`](Self::SlowDown) to spread the remaining usage over the
+///   time until reset.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub enum PlanUsageAction {
     /// Pause once per window and reset, like exhausted recovery (awaiting
@@ -1505,18 +1527,21 @@ pub struct AgentConfig {
     pub llm_error_policy: LLMErrorPolicy,
     #[serde(default)]
     pub llm_retry_config: LLMRetryConfig,
-    /// An opt-in timeout (default `None`, no limit). A task awaiting a command (an
-    /// approval, an answer, or error recovery) that has no decision this
-    /// many seconds after the wait started is returned `Interrupted`, and
-    /// calls awaiting approval get a result saying so. At least 1
-    /// ([`validate`](Self::validate)). The deadline is set
-    /// once per wait. `InjectContext` and commands the wait ignores don't
-    /// move it, and a decision ends the wait (the next wait gets its own).
-    /// A wait the host says it is deciding
+    /// Optional timeout in seconds for approvals, answers, and error recovery.
+    /// `None` (the default) sets no limit. A timeout must be at least 1
+    /// second ([`validate`](Self::validate)). If the deadline passes without
+    /// a decision, the task returns `Interrupted` and calls awaiting approval
+    /// get a result explaining why.
+    ///
+    /// Each wait starts a new deadline. Neither `InjectContext` nor ignored
+    /// commands reset it. A decision ends the wait.
+    ///
+    /// The timeout doesn't apply if the host takes responsibility for the
+    /// current decision
     /// ([`UserCommand::HostDeciding`](crate::runtime::command::UserCommand::HostDeciding))
-    /// isn't timed, nor is any wait of a run whose host decides all of them
-    /// ([`HostDecisions`](crate::runtime::HostDecisions), which a workflow
-    /// sets for the runs it drives, it isn't saved with the task).
+    /// or all decisions in the run
+    /// ([`HostDecisions`](crate::runtime::HostDecisions)). A workflow sets
+    /// the latter for runs it drives. The setting isn't saved with the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_command_timeout_seconds: Option<u64>,
     /// Optional user-provided reminder to reinforce instructions the agent may stray from.
@@ -1539,21 +1564,23 @@ pub struct AgentConfig {
     /// paused with that error's cause and the fallback still pending). Off
     /// by default.
     ///
-    /// The fallback must use the configured model's provider ([`validate`](AgentConfig::validate)
-    /// rejects others) because providers can't replay each other's assistant turns.
-    /// Its `tool_config` is sent with its requests (in native mode, its
-    /// `tool_choice` and `parallel_tool_calls`), but the calls of its
-    /// response run under the agent's settings, one at a time only when
-    /// [`AgentToolConfig::one_tool_call_per_turn`] or the configured model's
-    /// `tool_config` asks for it.
-    /// Its ChatGPT turn-state token is kept apart from the configured
-    /// model's, and OpenAI reasoning is replayed between the two models only
-    /// when both are in one Codex compaction family (the GPT-5.6 and GPT-6
-    /// models of `Provider::OpenAI`). Otherwise it is dropped, with the ids of
-    /// that response's other items. Anthropic thinking is kept (a model that
-    /// can't read another model's thinking ignores it). Replaying Gemini
-    /// thought signatures and OpenRouter `reasoning_details` to another model
-    /// of the same provider is unverified.
+    /// Providers can't replay each other's assistant turns, so
+    /// [`validate`](AgentConfig::validate) requires the fallback to use the
+    /// configured model's provider. Requests use the fallback's `tool_config`
+    /// (`tool_choice` and `parallel_tool_calls` in native mode). Calls in the
+    /// response run under the agent's settings. They run one at a time only
+    /// if [`AgentToolConfig::one_tool_call_per_turn`] or the configured
+    /// model's `tool_config` requires it.
+    ///
+    /// Each model keeps its own ChatGPT turn-state token. OpenAI reasoning
+    /// replays between models only within the same Codex compaction family
+    /// (the GPT-5.6 and GPT-6 models of `Provider::OpenAI`). Otherwise the
+    /// runtime drops the reasoning and the IDs of the response's other items.
+    ///
+    /// Anthropic thinking is retained. A model that can't read another
+    /// model's thinking ignores it. Replay of Gemini thought signatures and
+    /// OpenRouter `reasoning_details` across models of the same provider is
+    /// unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal_fallback: Option<AgentLLMConfig>,
     /// An opt-in handover. Once the context reaches a threshold, the agent writes a
@@ -1659,7 +1686,7 @@ impl AgentConfig {
     /// A tool's definition as the agent is shown it, in either tool calling
     /// mode, with [`complete_task_summary_prompt_override`](Self::complete_task_summary_prompt_override)
     /// as `complete_task`'s `summary` description, and the built-in
-    /// `read_file`, `write_file` and `ask_user` as the agent's tools shape
+    /// `read_file`, `write_file`, and `ask_user` as the agent's tools shape
     /// them ([`AgentToolConfig::offered_tool_definition`]).
     ///
     /// The definition follows from the configuration alone, so the same
@@ -1706,17 +1733,20 @@ impl AgentConfig {
         self.tool_config.tool_calling_mode == ToolCallingMode::Native
     }
 
-    /// Checks the same settings as the builder, including retry timing, monitors, the
-    /// handover (and, beside it in native mode, no agent tool named
-    /// `handover_report`), a command timeout and reminder frequency of at
-    /// least 1, a forced tool
-    /// choice only where the model takes it
-    /// ([`Model::supports_forced_tool_choice`](arko_ai::Model::supports_forced_tool_choice),
-    /// for the configured model and the refusal fallback), and a refusal
-    /// fallback on the configured model's provider. The runtime checks them
-    /// again when a task starts, since configs can be built or loaded
-    /// without the builder (a saved task holding a rejected value loads,
-    /// and running it fails with this error until the value is changed).
+    /// Checks the same settings as the builder:
+    ///
+    /// - Retry timing, monitors, and handover. With native handover, agent
+    ///   tools can't use the name `handover_report`.
+    /// - A command timeout and reminder frequency of at least 1.
+    /// - A forced tool choice is valid only if the model supports it
+    ///   ([`Model::supports_forced_tool_choice`](arko_ai::Model::supports_forced_tool_choice)).
+    ///   This check applies separately to the configured model and the
+    ///   refusal fallback.
+    /// - The same provider for the configured model and the fallback.
+    ///
+    /// Configurations can bypass the builder, so the runtime repeats these
+    /// checks at task startup. A saved task with an invalid value can load,
+    /// but starting it returns this error until the value changes.
     pub fn validate(&self) -> Result<(), ArkoAgentsError> {
         self.llm_retry_config.validate()?;
         self.monitoring.validate()?;

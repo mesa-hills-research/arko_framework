@@ -1,8 +1,8 @@
 # DeepCoder example
 
-A sequential coding workflow built from `arko_workflows` primitives. An orchestrator
-splits a specification into small coder tasks, every coder completion is checked
-by verifier agents, and a final verifier gates the end of the run.
+DeepCoder runs coding tasks in sequence with `arko_workflows`. An orchestrator splits
+a specification into small tasks. Verifiers check each coder's work and a final
+verifier decides whether the workflow can finish.
 
 ```text
 orchestrator
@@ -15,18 +15,20 @@ orchestrator
   -> complete
 ```
 
-The orchestrator runs slices one at a time. Each accepted slice becomes the
-verified base for the next, and small slices keep individual agent tasks
-manageable. The example uses no graph or parallel scheduler.
+The orchestrator runs one slice at a time. Each accepted slice gives the next
+one a verified starting point. Small slices keep individual tasks manageable
+without a graph or parallel scheduler.
 
-Each verification gate starts with a fresh, comprehensive review. When a gate
-requests a repair, the same verifier conversation continues with its previous
-verdict and a bounded summary of the tracked file and memory changes, so it can
-reuse unchanged evidence and run focused checks. The final gate runs
-automatically, because workflow-service target restrictions allow the orchestrator to
-call only the coder and the researcher, never a verifier. Verifiers may make several
-read-only calls in one response, which run together. `run_shell` isn't parallel-safe, so
-it runs only after the calls before it have finished.
+Each verifier starts with a fresh review of the entire task. After a repair it
+continues in the same conversation with its previous verdict and a bounded
+summary of tracked changes to files and memory. It can reuse evidence for
+unchanged work and focus its checks on the repair. The final review starts
+automatically because the workflow service lets the orchestrator call only the
+coder and the researcher, not the verifiers.
+
+Verifiers can make several read-only calls in one response. Those calls run
+together. `run_shell` isn't safe to run in parallel, so it waits for all earlier
+calls to finish.
 
 ## Run
 
@@ -40,10 +42,11 @@ The example uses OpenAI models only. Credentials are tried in this order:
    export OPENAI_OAUTH_ACCOUNT_ID=...
    ```
 
-2. A Codex login at `$CODEX_HOME/auth.json` or `~/.codex/auth.json`, shared with
-   Codex. Every token refresh reads the file again first, adopting tokens Codex
-   refreshed in the meantime, and rotated tokens are saved to it at once (see
-   [ChatGPT OAuth credentials](../../../docs/arko_ai-guide.md#chatgpt-oauth-credentials)).
+2. A Codex login in `$CODEX_HOME/auth.json` or `~/.codex/auth.json`. DeepCoder
+   shares this file with Codex. Before each token refresh it rereads the file
+   and adopts any tokens Codex has refreshed. It saves rotated tokens to the
+   file immediately. See
+   [ChatGPT OAuth credentials](../../../docs/arko_ai-guide.md#chatgpt-oauth-credentials).
 3. An OpenAI API key:
 
    ```bash
@@ -71,15 +74,15 @@ cargo run -p arko_workflows --example deepcoder -- \
 | `--ephemeral` | off | Disable checkpoints and run artifacts. Cannot be combined with `--resume`. |
 | `--dangerously-allow-all-commands` | off | Turn off the `run_shell` command guard, so every command runs as written. |
 
-Budgets count billed cost. ChatGPT OAuth calls are billed at $0, so `--budget`
-and the reported total cost only constrain API-key runs.
+The budget and reported total count billed costs. ChatGPT OAuth calls cost $0,
+so `--budget` limits only API-key runs.
 
 With persistence enabled, each run gets a uniquely named directory under
-`.arko-deepcoder-runs` next to the workspace. `--resume` accepts either a
-checkpoint file or a run directory containing a `latest-checkpoint` pointer. A
-small input manifest records the canonical workspace path and the specification
-hash, so a run cannot be resumed against different inputs by accident. A state
-directory inside the workspace is rejected.
+`.arko-deepcoder-runs` next to the workspace. DeepCoder rejects state directories
+inside the workspace. Pass `--resume` a checkpoint file or a run directory with a
+`latest-checkpoint` pointer. A small manifest records the canonical workspace
+path and the specification hash to prevent accidental resumes with different
+inputs.
 
 ## Shared memory
 
@@ -95,19 +98,22 @@ verification records, messages, freshness state, event logs, and costs.
 
 ## Shell tool and isolation
 
-The example's `run_shell` tool runs local commands in the workspace with a
-timeout and a cap on returned output, and only the coder and verifier roles
-receive it. It removes common token, key, and secret variables from the child
-environment. It refuses commands that would delete, move, overwrite or reformat a
-protected path (the filesystem root, the home directory or its parents, system
-directories, devices) or a path outside the workspace, using the
-[terminal command guard](../../../docs/interactive-terminals.md#command-guard).
-`--dangerously-allow-all-commands` turns that off. It isn't a sandbox for untrusted code. Role prompts tell verifiers
-to stay read-only and coders to avoid deployment or publication, but shell
+Only the coder and verifiers get `run_shell`. It runs local commands in the
+workspace with a timeout and a limit on the output it returns. It removes common
+token, key, and secret variables from the child environment.
+
+The [terminal command guard](../../../docs/interactive-terminals.md#command-guard)
+refuses commands that would delete, move, overwrite, or reformat a protected path
+or a path outside the workspace. Protected paths are the filesystem root,
+the home directory and its parents, system directories, and devices.
+`--dangerously-allow-all-commands` disables the guard.
+
+The guard isn't a sandbox for untrusted code. Role prompts tell verifiers to
+stay read-only and coders to avoid deployment or publication, but shell
 commands can reach anything the host process can.
 
-The example has no isolated workspace copies or rollback-protected merges. Run it
-in a disposable checkout, or add an application-specific isolation and merge layer
-when untrusted changes, concurrent coders, or transactional rollback matter. Shell
-output is truncated deterministically rather than distilled by a model, so
-verifier evidence is never rewritten.
+The example doesn't isolate workspace copies or support rollback on merge.
+Use a disposable checkout. If you need to handle untrusted changes, concurrent
+coders, or transactional rollback, you can also add isolation and merge logic
+for your application. Shell output is truncated deterministically. A model
+never rewrites verifier evidence to shorten it.

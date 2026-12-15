@@ -1,6 +1,5 @@
-//! The turn boundary before a model request, and what it adds to the
-//! conversation, namely context taken from the host, the file tree's changes, a user
-//! turn to answer, and the runtime's own messages.
+//! Before each model request the runtime adds host context, file tree
+//! changes, a user turn to answer, and its own messages to the conversation.
 
 use super::*;
 
@@ -235,23 +234,22 @@ impl AgentLoop {
             && (self.is_native_mode() || self.task.pending_text_tool_results.is_empty())
     }
 
-    /// Whether a user message can join the conversation as the loop stops when
-    /// no native call waits for its result (a user message between a call
-    /// and its result breaks the next request for every provider), no
-    /// command is awaited (whose answer, such as tool results, comes first),
-    /// and no refusal is pending, because a refusal fallback answers exactly the
-    /// refused input, and [`Task::resolve_refusal`] needs the refused input
-    /// to be the conversation's last input.
+    /// Checks whether a user message can enter the conversation as the loop
+    /// stops. Every provider rejects a user message between a native call and
+    /// its result. If a command is pending, its answer (for example, tool
+    /// results) must come first. A pending refusal also blocks new messages.
+    /// The fallback must answer the exact refused input and
+    /// [`Task::resolve_refusal`] needs that input to be last.
     pub(super) fn context_can_be_added_now(&self) -> bool {
         !self.results_pending()
             && self.task.fallback_for.is_none()
             && self.task.refused_input.is_none()
     }
 
-    /// Whether the last turn's results are not all in the conversation yet, which holds when
-    /// the task awaits a command (an approval, an answer, or a recovery
-    /// decision), results wait with it, or the conversation ends on a native
-    /// turn whose calls have none.
+    /// Checks whether the last turn still has results to add. The task may be
+    /// waiting for approval, an answer, or a recovery decision. Results can
+    /// be pending with that wait or missing after a final native turn with
+    /// calls.
     pub(super) fn results_pending(&self) -> bool {
         let open_turn = self
             .task
@@ -292,10 +290,11 @@ impl AgentLoop {
         self.details_sent_with = self.task.conversation.messages.len().checked_sub(1);
     }
 
-    /// The turn boundary before a model request, covering a stop or the end of the
-    /// task, the commands queued meanwhile, then the handover, context and
-    /// file tree, a user turn to answer, and the monitors and the host's
-    /// hold, any of which can end the pass instead of the request.
+    /// Handles the turn boundary before a model request. Checks for a stop or
+    /// task completion and processes queued commands. Then handles handover,
+    /// context, the file tree, and a user turn to answer. Monitors and the
+    /// host's hold come last. Any step can end the pass instead of sending
+    /// the request.
     pub(super) async fn turn_boundary(&mut self) -> Result<Flow, ArkoAgentsError> {
         // A suspension while approved calls ran stops the loop here.
         if self.stop_requested {
@@ -380,11 +379,11 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// Before a model request, a conversation that ends on an assistant
-    /// turn (output kept from an interrupted stream, or a kept refusal, in a
-    /// task resumed without a new message) gets a user message asking to
-    /// continue, since several providers reject a request that ends on an
-    /// assistant turn (Claude 4.6 and later reject prefill).
+    /// Adds a user message asking the model to continue if the conversation
+    /// ends on an assistant turn. This can happen on resume without a new
+    /// message after an interrupted stream or a refusal. Several providers
+    /// reject requests ending on assistant turns. Claude 4.6 and later reject
+    /// prefill.
     fn ensure_user_turn_before_request(&mut self) -> Result<(), ArkoAgentsError> {
         let ends_on_assistant_text =
             self.task

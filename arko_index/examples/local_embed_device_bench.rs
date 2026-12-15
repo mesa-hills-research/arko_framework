@@ -1,21 +1,26 @@
-//! Throughput of a local embedding model on a device and precision, over a fixed
-//! corpus of rendered chunks (`--features local-embed`, with `local-embed-gpu` or
-//! `local-embed-cuda` for GPUs).
+//! Measures local embedding throughput on a fixed corpus for a given device
+//! and precision. Enable `local-embed` and, for GPUs, `local-embed-gpu` or
+//! `local-embed-cuda`.
 //!
-//! `corpus` chunks source trees, renders each chunk's embedded text the way an index
-//! build does, and writes an even sample of each tree's distinct texts as JSON lines:
+//! `corpus` splits source trees into chunks and renders each chunk as it
+//! would appear in an index build. It takes an evenly spaced sample of the
+//! distinct texts in each tree and writes them as JSON lines:
 //!
 //! ```sh
 //! cargo run --release -p arko_index --features local-embed --example local_embed_device_bench -- \
 //!     corpus --out corpus.jsonl [--per-root N] ROOT...
 //! ```
 //!
-//! `run` embeds the corpus on one device in one precision, at each `--batch-tokens`
-//! budget, with a first pass (kernel compilation and tuning included, reported apart), then
-//! timed passes in requests packed as a build packs them. It prints and appends to
-//! `--out` one JSON line per budget, with texts and tokens per second (median, lowest and
-//! highest of the timed passes), the forward passes and their padding, the process's
-//! peak memory and, with `nvidia-smi`, the GPU memory in use.
+//! `run` embeds the corpus on one device at one precision for each
+//! `--batch-tokens` budget. The first pass includes any kernel compilation
+//! and tuning. The benchmark reports it separately and packs requests for
+//! the timed passes as it would for an index build. With `--repeats 0`, the
+//! first pass supplies the measurement.
+//!
+//! For each budget the benchmark prints one JSON line and appends it to
+//! `--out`. It reports the median, minimum, and maximum rates in texts and
+//! tokens per second. It also records forward passes, padding, peak process
+//! memory, and GPU memory use when `nvidia-smi` is available.
 //!
 //! ```sh
 //! cargo run --release -p arko_index --features local-embed-cuda --example local_embed_device_bench -- \
@@ -24,12 +29,17 @@
 //!     [--only-sample] [--save-sample FILE] [--reference FILE] [--out results.jsonl] [--label TEXT]
 //! ```
 //!
-//! The sample (`--sample N`, every k-th text, and `--long N` texts of corpus chunks
-//! joined to near the model's token limit) is what precisions are compared on.
-//! `--save-sample FILE` writes its vectors, `--reference FILE` compares them with a
-//! saved run's (cosine similarity per text). `--only-sample` embeds just the sample, for
-//! a slow reference such as the CPU in `f32`. `--limit N` runs an even subset of the
-//! corpus.
+//! Use `--limit N` to run on an evenly spaced subset of the corpus.
+//!
+//! To compare precisions, `--sample N` selects evenly spaced texts.
+//! `--long N` adds up to N longer texts by joining chunks until they approach
+//! the model's token limit.
+//!
+//! - `--save-sample FILE` writes the sample vectors.
+//! - `--reference FILE` compares the vectors with a saved run using cosine
+//!   similarity for each text.
+//! - `--only-sample` embeds only the sample. Use it for a slow reference run
+//!   like `f32` on the CPU.
 mod support;
 
 use arko_index::{
@@ -393,8 +403,9 @@ fn embed_all(e: &LocalEmbedder, texts: &[&str], counts: &[u64]) -> Result<Vec<Ve
     Ok(vectors)
 }
 
-/// Cosine similarity of each sample text's vectors (unit length), over the corpus sample
-/// (`real` texts) and the long texts after it, each lowest, 1st percentile, median, mean.
+/// Computes cosine similarity for each pair of unit vectors. Reports the
+/// minimum, first percentile, median, and mean separately for the corpus
+/// sample (the first `real` texts) and the long texts that follow.
 fn cosine_stats(reference: &[Vec<f32>], got: &[Vec<f32>], real: usize) -> Value {
     let sims: Vec<f64> = reference
         .iter()

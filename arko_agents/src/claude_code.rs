@@ -5,13 +5,13 @@
 //! runs in a session of the user's installed Claude Code CLI, under its login,
 //! instead of through [`LLMClient`](arko_ai::LLMClient) requests. Claude Code
 //! runs the agent loop. The arko runtime drives the session and keeps the task,
-//! its events, commands, approvals and handovers as for any other agent:
+//! its events, commands, approvals, and handovers as for any other agent:
 //!
 //! - The agent's arko tools (`complete_task`, `ask_user`, a workflow's
 //!   `send_message`, custom tools) are served to Claude Code in-process, as
 //!   the MCP server `arko`. The model sees them as `mcp__arko__<name>`. They
 //!   run as they do for any agent, with the execution middleware, result
-//!   interception and time limits.
+//!   interception, and time limits.
 //! - Claude Code's own tools ([`BUILT_IN_TOOLS`], such as `Read`, `Edit`, `Bash`)
 //!   are offered when `available_tool_names` lists them, and only then. Every
 //!   call, built-in or arko, first passes the runtime's gate for auto-approval or
@@ -21,7 +21,7 @@
 //!   apply. [`AgentConfig::validate`](crate::AgentConfig::validate) rejects
 //!   those settings for built-ins.
 //! - Environment details, reminders, the system prompt (appended to Claude
-//!   Code's, or replacing it), workflow context updates and handovers work as
+//!   Code's, or replacing it), workflow context updates, and handovers work as
 //!   for other agents.
 //! - Instead of handing over, the agent can have Claude Code compact its
 //!   conversation in the session, with Claude Code's own `/compact`
@@ -156,9 +156,9 @@ pub struct ClaudeCodeSettings {
     /// (`cli_path` `node`, `cli_args` `["cli.js"]`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cli_args: Vec<String>,
-    /// The user's settings files the session loads (`user`, `project`,
-    /// `local`), with their `CLAUDE.md`, hooks, MCP servers and skills. Empty
-    /// by default, so none are loaded and the agent behaves the same on any machine.
+    /// The settings files to load (`user`, `project`, `local`) along with
+    /// their `CLAUDE.md`, hooks, MCP servers, and skills. The default empty
+    /// list loads none so the agent behaves the same on any machine.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub setting_sources: Vec<String>,
     /// Replace Claude Code's system prompt with the agent's, instead of
@@ -171,7 +171,7 @@ pub struct ClaudeCodeSettings {
     pub env: BTreeMap<String, String>,
     /// Commands the `Bash` and `PowerShell` tools run pass arko's terminal
     /// command guard (see [`CommandGuard`](crate::terminal::CommandGuard)).
-    /// A command that would delete, move, overwrite or reformat a protected path
+    /// A command that would delete, move, overwrite, or reformat a protected path
     /// (a root, the home directory, system directories) or a path outside the
     /// workspace is refused. This allows destructive commands outside the
     /// workspace. Protected paths stay refused.

@@ -303,15 +303,20 @@ fn is_search_command(line: &str) -> bool {
         })
 }
 
-/// Removes descriptions of searches from an answer before the grader sees
-/// it, so the grader can't tell the arms apart. A line is dropped when it
-/// is a search command itself (`$ rg -n retry src`, `arko_index outline
-/// src/net`), names the arms' search tools in a way only a command can
-/// (`$ARKO_INDEX_STATE`, `arko_index_dense`), or names a search command
-/// (`arko_index search2`, `rg -n`, `grep -r`, `git grep`, ...) with words
-/// describing a search ("I ran", "searched", "using `rg"). Other mentions
-/// stay, so answers about the code of these tools keep their content. The
-/// same rule applies to every arm.
+/// Removes descriptions of searches before grading so the grader can't
+/// identify the arm. Apply the same rule to every arm. Drop a line if it
+/// meets one of these conditions:
+///
+/// - The line is a search command (`$ rg -n retry src` or
+///   `arko_index outline src/net`).
+/// - It mentions a tool in command-specific terms (`$ARKO_INDEX_STATE` or
+///   `arko_index_dense`).
+/// - It names a search command (`arko_index search2`, `rg -n`, `grep -r`,
+///   `git grep`, or similar) with wording like `I ran`, `searched`, or
+///   ``using `rg``.
+///
+/// Keep other mentions so answers about the tools' own code retain their
+/// content.
 pub fn scrub_for_grader(text: &str) -> (String, bool) {
     const TOOL_ONLY: [&str; 2] = ["ARKO_INDEX_STATE", "arko_index_dense"];
     const COMMANDS: [&str; 7] = [

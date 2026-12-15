@@ -11,10 +11,10 @@
 //! [`Own`](ToolBackground::Own) tool sees [`TaskContext::moved`](super::TaskContext::moved)
 //! fire and moves itself.
 //!
-//! [`TaskContext::context_arrived`](super::TaskContext::context_arrived)
-//! tells a call that waits (for other agents, for a message, for a job)
-//! that a note, a terminal update or other context arrived for its task, so
-//! it can return and let the model read it.
+//! A call waiting for other agents, a message, or a job can use
+//! [`TaskContext::context_arrived`](super::TaskContext::context_arrived) to
+//! return when a note, terminal update, or other context arrives. The model
+//! can then read it.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

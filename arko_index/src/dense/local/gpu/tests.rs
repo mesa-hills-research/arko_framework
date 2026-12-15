@@ -119,14 +119,15 @@ fn attention_in_blocks_matches_one_block() {
     result.unwrap();
 }
 
-/// A device with small buffers gets smaller batches, the query, key and value
+/// A device with small buffers gets smaller batches, the query, key, and value
 /// projection and the feed-forward layer in blocks of tokens and attention in blocks of
 /// a few query rows, and the same vectors.
 #[test]
 fn small_buffers_split_the_work_alike() {
-    // 8,192 f32 values (the tiny Nomic model's largest weight), which is 512 tokens of hidden
-    // states per pass, blocks of 16 to 170 tokens for the projections, and 5 to 10
-    // query rows per attention block of the longest texts.
+    // The largest weight in the tiny Nomic model takes 8,192 f32 values. That
+    // limit fits 512 tokens of hidden states per pass, 16 to 170 tokens per
+    // projection block, and 5 to 10 query rows per attention block for the
+    // longest texts.
     matches_cpu(
         || Choice::NdArray { max_buffer: 32768 },
         Precision::F32,

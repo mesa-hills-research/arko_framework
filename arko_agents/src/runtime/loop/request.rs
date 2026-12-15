@@ -10,13 +10,15 @@ pub(super) type ScriptedStreamResult =
     Result<futures::stream::BoxStream<'static, Result<ai::StreamEvent, ai::Error>>, ai::Error>;
 
 impl AgentLoop {
-    /// The tools of a native request, namely the agent's offered tools, then
-    /// `handover_report` for an agent with `handover` set (from the first
-    /// request, so the list doesn't change when the report is asked for),
-    /// with the configured tool choice (none, the provider's `auto`, by
-    /// default, so tool use is optional) and parallel-call setting. One call
-    /// per turn ([`AgentConfig::asks_one_tool_call_per_turn`]) disables
-    /// parallel calls where the provider can.
+    /// Builds a native request's tool list with the configured tool choice
+    /// and parallel-call setting. The default leaves the choice unset so the
+    /// provider's `auto` makes tool use optional.
+    /// [`AgentConfig::asks_one_tool_call_per_turn`] disables parallel calls
+    /// where supported.
+    ///
+    /// Lists the agent's tools first. If `handover` is set, includes
+    /// `handover_report` from the first request so the list stays the same
+    /// when a report is due.
     pub(super) fn build_native_tool_config(
         &self,
         model: &ai::Model,

@@ -1,22 +1,22 @@
 # arko_ai
 
-arko_ai is a Rust client for language models from OpenAI, Anthropic, Google Gemini and
-OpenRouter, for Claude models run through an installed Claude Code CLI, and for Voyage text
-embeddings. One `LLMClient` sends a `Conversation` to the provider of its model and returns
-the same response type for every provider, with text and reasoning, tool calls, stop reasons
-and refusals, token usage and cost.
+arko_ai is a Rust client for OpenAI, Anthropic, Google Gemini, and OpenRouter. It also runs
+Claude models through an installed Claude Code CLI and supports Voyage text embeddings.
 
-- OpenAI with an API key or a ChatGPT sign-in (OAuth, also from a Codex `auth.json`),
-  Anthropic, Google Gemini and OpenRouter
+One `LLMClient` routes each `Conversation` to the provider for the selected model. Every
+provider returns the same response type. It includes text and reasoning, tool calls, stop
+reasons and refusals, token usage, and cost.
+
+- OpenAI with an API key or a ChatGPT sign-in (OAuth, also from a Codex `auth.json`)
 - Streaming, native tool calls, images in user messages and tool results, and reasoning
   settings for each provider
-- Prompt caching on by default, with each provider's reasoning replayed in later turns
-- A model registry with context limits and prices, and the cost of every call
-- Errors sorted into kinds (rate limits, capacity, authentication, context overflow and more)
-  with retry hints
-- Claude Code as a provider, with in-process tools, hooks and resumable sessions
-- Antigravity as a provider, with a private profile and the host’s tools over MCP
-- Voyage embeddings, with tokens counted locally
+- Prompt caching by default and replay of each provider's reasoning on later turns
+- A registry of model prices and context limits, plus cost per call
+- Retry hints and error kinds including rate limits, capacity, authentication, and context
+  overflow
+- Claude Code as a provider with in-process tools, hooks, and resumable sessions
+- Antigravity as a provider with a private profile and access to the host's tools over MCP
+- Local token counts for Voyage embeddings
 
 ## Install
 
@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["full"] }
 futures = "0.3"    # for consuming response streams
 ```
 
-Building needs Rust 1.89 or later and a C compiler, for AWS-LC (through rustls) and for ring
+Use Rust 1.89 or later. You'll need a C compiler for AWS-LC (through rustls) and for ring
 and Oniguruma (through tokenizers).
 
 ## Example
@@ -51,7 +51,7 @@ async fn main() -> Result<(), arko_ai::Error> {
     println!("Billed: ${:.6}", response.usage.billed());
     conversation.add_assistant_message_from_response(response);
 
-    // The same conversation, streamed.
+    // Stream the next reply in the same conversation.
     conversation.add_user_message("And what is a lifetime?");
     let mut stream = client.generate_stream(&conversation, config.clone()).await?;
     while let Some(event) = stream.next().await {
@@ -67,9 +67,9 @@ async fn main() -> Result<(), arko_ai::Error> {
 }
 ```
 
-This example needs `ANTHROPIC_API_KEY`. The guide's
-[Providers and credentials](../docs/arko_ai-guide.md#providers-and-credentials) lists the
-variables of every provider and the builder methods that take credentials directly.
+Set `ANTHROPIC_API_KEY` for this example. See
+[Providers and credentials](../docs/arko_ai-guide.md#providers-and-credentials) for each
+provider's environment variables and the builder methods that take credentials directly.
 
 The `llm_client_cli` example is a command-line chat with any configured provider:
 
@@ -81,7 +81,7 @@ cargo run -p arko_ai --example llm_client_cli -- models
 
 - The [arko_ai guide](../docs/arko_ai-guide.md) covers providers and credentials, models,
   generation settings and tool calls, images, stop reasons and refusals, ChatGPT OAuth, usage
-  and cost, errors and retries, Voyage embeddings, OpenRouter and Claude Code.
+  and cost, errors and retries, Voyage embeddings, OpenRouter, and Claude Code.
 - The [reference map](../docs/reference-map.md#arko_ai) lists every public type with its
   defaults and the file that defines it.
 

@@ -1,37 +1,41 @@
-//! A test-only trace of the agent loop, with every event it emits and every task
-//! it reports at a safe point, one line each, normalized so that two runs of
-//! a test give the same lines. It pins the order of events and snapshots,
-//! and the task at each snapshot, for changes to the loop that must keep its
-//! behaviour.
+//! The test trace records every event the agent loop emits and every task
+//! snapshot it reports at a safe point. Compare traces to check the order of
+//! events and snapshots and the task state at each snapshot. The trace
+//! normalizes values that can change between runs of the same test.
 //!
-//! A loop is traced when its test is, which means a test that calls [`record`], or
-//! every test when one of these variables is set:
+//! Call [`record`] to trace a single test. To trace every test, set one of
+//! these variables:
 //!
-//! - `ARKO_LOOP_TRACE_DIR=<dir>` sends each test's trace to
-//!   `<dir>/<test>.trace`, appended line by line (clear the folder first).
-//! - `ARKO_LOOP_TRACE_STDOUT=1` sends each line to standard output as
-//!   `@@looptrace <test> <line>`, past libtest's capture, for a run whose
-//!   files stay on another machine.
+//! - `ARKO_LOOP_TRACE_DIR=<dir>` appends one line at a time to
+//!   `<dir>/<test>.trace`. Clear the directory before each run.
+//! - `ARKO_LOOP_TRACE_STDOUT=1` writes `@@looptrace <test> <line>` to
+//!   standard output, bypassing libtest's capture. Use it when the trace
+//!   files would stay on another machine.
 //!
-//! `ARKO_LOOP_TRACE_FULL=1` keeps long strings whole and prints each
-//! snapshot's task in full instead of its hash, to find what differs.
+//! Each line represents one event, snapshot, request, or note:
 //!
-//! A line is `E <event>` (the event as JSON), `S <counts> state=<state>
-//! task=<hash>`, where the hash covers the whole task except its agent
-//! configuration (and its model, named by id), or `R msgs=<count>
-//! model=<id> request=<hash>` for each model request, the hash covering the
-//! conversation and generation settings sent. A test can add `N <text>`
-//! lines of its own ([`TestTrace::note`]). Normalizing sorts JSON keys,
-//! replaces UUIDs with `id0`, `id1`, … in the order a test's trace first
-//! shows them, masks wall-clock times, the time to a usage-limit reset, the
-//! durations a test on the real clock measures (a test that pauses tokio's
-//! clock keeps them) and the awaiting state a command timeout prints with
-//! `{:?}` (its maps print in a different order each run), and shortens
-//! strings over [`LONG_STRING`] characters to their head and a hash.
+//! - `E <event>` gives the event as JSON.
+//! - `S <counts> state=<state> task=<hash>` records a snapshot. The hash
+//!   covers the task except for its agent configuration. It uses the
+//!   conversation model's ID in place of the full model.
+//! - `R msgs=<count> model=<id> request=<hash>` records a model request. The
+//!   hash covers the conversation and generation settings sent.
+//! - A test can add `N <text>` with [`TestTrace::note`].
 //!
-//! The test is the thread the loop is created on, because libtest runs each test on
-//! a thread named after it, and the loop's tests use tokio's current-thread
-//! runtime. The loops a test creates share its trace (and its UUID labels).
+//! The trace sorts JSON keys and replaces UUIDs with `id0`, `id1`, and so on
+//! in order of first appearance. It masks wall-clock times, the time until a
+//! usage limit resets, and durations measured on the real clock. Tests that
+//! pause Tokio's clock keep those durations. The trace also masks the
+//! awaiting state in command timeout messages because `{:?}` can print its
+//! maps in a different order each run.
+//!
+//! For strings longer than [`LONG_STRING`] characters, the trace keeps the
+//! beginning and a hash. Set `ARKO_LOOP_TRACE_FULL=1` to keep whole strings
+//! and see the normalized snapshot and request data instead of hashes.
+//!
+//! The thread that creates a loop identifies its test. Libtest names each
+//! thread after its test, and loop tests use Tokio's current-thread runtime.
+//! All loops in a test share a trace and UUID labels.
 
 use crate::runtime::event::AgentEvent;
 use crate::task::Task;
@@ -228,9 +232,9 @@ impl TestTrace {
         self.push(&mut state, line);
     }
 
-    /// A model request as the loop makes it, with the conversation's message
-    /// count and model, and a hash of the conversation and generation
-    /// settings sent (the model named by id).
+    /// Records the message count, model ID, and a hash of the conversation
+    /// and generation settings. The hash uses the model ID in place of the
+    /// full model.
     fn request(&self, conversation: &ai::Conversation, config: &ai::GenerationConfig) {
         let mut state = self.state.lock().unwrap();
         state.real_time = !clock_paused();
@@ -285,9 +289,9 @@ fn file_name(test: &str) -> String {
     test.replace("::", ".")
 }
 
-/// What a snapshot's hash covers, the task without its agent configuration,
-/// which a run doesn't change, and with its conversation's model named by
-/// id (model data such as prices changes between versions).
+/// Returns the task data to hash. Omits the agent configuration because it
+/// doesn't change during a run. Uses the model ID in place of model data like
+/// prices that can change between versions.
 fn task_digest(task: &Task) -> Value {
     let mut value = serde_json::to_value(task).expect("a task serializes");
     if let Some(task) = value.as_object_mut() {

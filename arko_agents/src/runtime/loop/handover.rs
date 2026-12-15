@@ -63,11 +63,11 @@ impl AgentLoop {
         }
     }
 
-    /// Answers a `handover_report` call with `arguments`, offered to this
-    /// agent, `Ok` with its result when the report is taken (kept in the
-    /// task's handover request for the next turn boundary, a second report
-    /// in the same turn is answered as received and ignored), `Err` with the
-    /// reason it was rejected (no report is due, or the call has none).
+    /// Handles an offered `handover_report` call with `arguments`. Stores the
+    /// report in the task's handover request for the next turn boundary and
+    /// returns `Ok` with the result. A second report in that turn is
+    /// acknowledged but ignored. Returns `Err` with the reason if no report
+    /// is due or the call supplies none.
     pub(super) fn take_report_call(
         &mut self,
         arguments: &HashMap<String, Value>,

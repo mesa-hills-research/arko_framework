@@ -133,7 +133,8 @@ pub struct PreparedRepo {
     pub files: usize,
     pub bytes: u64,
     pub files_by_language: BTreeMap<String, usize>,
-    /// The arko_index build, wall time and its summary lines.
+    /// Wall time in milliseconds for the arko_index build. The summary lines
+    /// follow in `index_summary`.
     pub index_build_ms: u64,
     pub index_summary: String,
     /// SHA-256 of the arko_index CLI binary that built the index.
@@ -423,7 +424,7 @@ fn build_index(cli: &Path, checkout: &Path, index: &Path, id: &str) -> BenchResu
     Ok((elapsed, summary))
 }
 
-/// Files, bytes and files per language under `root`, outside `.git`.
+/// Files, bytes, and files per language under `root`, outside `.git`.
 pub fn tree_stats(root: &Path) -> BenchResult<(usize, u64, BTreeMap<String, usize>)> {
     let mut files = 0;
     let mut bytes = 0;

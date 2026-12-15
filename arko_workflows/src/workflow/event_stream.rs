@@ -1,11 +1,11 @@
 //! A subscription to a workflow's events that loses none of them
 //! ([`Workflow::subscribe_events_lossless`](crate::Workflow::subscribe_events_lossless)).
 //!
-//! Each subscriber has a queue of its own. While it keeps up, it gets the
-//! events as they come. While it lags, a streamed chunk of text or
-//! reasoning joins the chunk of the same kind and run waiting at the end of
-//! its queue, so the queue grows with the lifecycle events only and the
-//! text arrives whole, in fewer pieces.
+//! Each subscriber has its own queue. Subscribers that keep up get events as
+//! they arrive. For a slow subscriber, a streamed text or reasoning chunk
+//! joins the last queued chunk if both have the same kind and run. Only
+//! lifecycle events then grow the queue. Subscribers still receive all the
+//! text in fewer pieces.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};

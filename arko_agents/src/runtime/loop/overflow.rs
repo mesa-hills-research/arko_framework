@@ -1,6 +1,6 @@
-//! The size of the next request and the tool results that would put it over
-//! the model's input limit, covering the overflow guard, the opt-in caps, and the
-//! recovery from a request the provider found too large.
+//! Estimates the next request's size and identifies tool results that would
+//! exceed the model's input limit. Handles the overflow guard, optional caps,
+//! and recovery when the provider rejects an oversized request.
 
 use super::*;
 
@@ -119,11 +119,10 @@ impl AgentLoop {
             .max(latest.map_or(0, |usage| usage.input_tokens + usage.output_tokens))
     }
 
-    /// For a task that runs again with requests in its current
-    /// conversation, its latest request, as the conversation shows it (the
-    /// messages before the model's latest reply), with the task's ratio
-    /// calibrated from its reported input, so the next request is estimated
-    /// as in the run that made it. `None` without such a request.
+    /// Reconstructs the latest request in the current conversation from
+    /// messages before the model's last reply. Calibrates the bytes per token
+    /// from reported input so a restarted task estimates the next request as
+    /// the original run did. Returns `None` without a previous request.
     pub(super) fn saved_request_mark(&mut self) -> Option<RequestMark> {
         let input = self.task.current_conversation_context_size()?;
         let conversation = &self.task.conversation;
@@ -319,19 +318,19 @@ impl AgentLoop {
             .max_by_key(|(_, _, bytes)| *bytes)
     }
 
-    /// A request the provider found over the model's input limit
-    /// ([`ai::ErrorKind::ContextOverflow`]). With the overflow guard on, in
-    /// native tool calling, the largest tool result added since the latest
-    /// answered request is shortened (to a preview, or one already that
-    /// small to its notice alone) and the request is sent again, at most
-    /// [`MAX_OVERFLOW_RECOVERIES`] times in a row. When that can't help
-    /// (after those attempts, or with no result large enough to have caused
-    /// it), an agent that hands over does so without the step that made the
-    /// request too large. See
-    /// [`hand_over_without_the_step`](Self::hand_over_without_the_step).
-    /// Returns whether a request is sent again. Otherwise recovery goes on
-    /// as for any error that retrying can't fix, and the task stops with
-    /// the error's kind.
+    /// Handles a request over the model's input limit
+    /// ([`ai::ErrorKind::ContextOverflow`]). With the overflow guard on in
+    /// native tool mode, shortens the largest tool result added since the
+    /// last answered request. Replaces it with a preview or, if it's already
+    /// that small, just the notice. Retries up to [`MAX_OVERFLOW_RECOVERIES`]
+    /// times in a row.
+    ///
+    /// If retries run out or no result is large enough to explain the
+    /// overflow, an agent with handover enabled leaves out the step that
+    /// caused it (see
+    /// [`hand_over_without_the_step`](Self::hand_over_without_the_step)).
+    /// Returns whether another request is sent. Otherwise recovery proceeds
+    /// as for a non-retryable error and the task stops with the error kind.
     pub(super) async fn recover_from_overflow(
         &mut self,
         error: &ai::Error,
@@ -380,7 +379,7 @@ impl AgentLoop {
         if tokens < result_budget::MIN_KEPT_TOKENS {
             return self.hand_over_without_the_step(error).await;
         }
-        // A preview first, and one shortened before (by the guard, a cap or the
+        // A preview first, and one shortened before (by the guard, a cap, or the
         // previous attempt) keeps its notice alone.
         let keep = if tokens > preview && !shortened_before {
             preview
@@ -433,18 +432,20 @@ impl AgentLoop {
         Ok(true)
     }
 
-    /// The last step of [`recover_from_overflow`](Self::recover_from_overflow),
-    /// for an agent that hands over (it has `handover`, or the host set a
-    /// threshold). The step the request added since the latest answered
-    /// request, which fit, is left out (the model's reply, its results, and
-    /// the runtime's messages after them, such as a report request), and the
-    /// report is asked for at the next turn boundary from the conversation
-    /// as it was, with [`STEP_LEFT_OUT`](crate::handover::STEP_LEFT_OUT)
-    /// before the request. Context updates added since stay, as they hold what
-    /// the host sent. Returns whether a request is sent again. It isn't without
-    /// a handover, without an answered request in this conversation, with a
-    /// report already given, or with no reply or results to leave out (the
-    /// report request itself was too large).
+    /// Tries a handover as the last step of
+    /// [`recover_from_overflow`](Self::recover_from_overflow). Requires
+    /// `handover` or a threshold set by the host.
+    ///
+    /// Restores the conversation from the last request that fit and got an
+    /// answer. Omits the reply, its results, and subsequent runtime messages
+    /// like a report request. Keeps later context updates because they
+    /// contain host input. At the next turn boundary asks for a report with
+    /// [`STEP_LEFT_OUT`](crate::handover::STEP_LEFT_OUT) before the request.
+    ///
+    /// Returns whether a request is sent again. Skips the retry without a
+    /// handover, without an answered request in this conversation, after a
+    /// report was already given, or if there's no reply or result to omit
+    /// (the report request itself was too large).
     async fn hand_over_without_the_step(
         &mut self,
         error: &ai::Error,

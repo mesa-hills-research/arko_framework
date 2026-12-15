@@ -29,13 +29,11 @@ const TIME_LIMIT_STOP: &str = "The call reached its time limit.";
 /// returned.
 const DROPPED_STOP: &str = "The call was stopped.";
 
-/// A call's own stop, which fires when the call ends before its tool
-/// returns: at its time limit, or when the call is dropped (its task, or
-/// the call that made it, stopped). A tool that hands work to a thread of
-/// its own and watches [`TaskContext::stop`] then ends that work too. A
-/// call whose tool returned leaves it unfired, since work the tool handed
-/// on to go on after the call (an index build in the background) is meant
-/// to.
+/// A stop signal for a call that ends before its tool returns. It fires on
+/// timeout or if the call is dropped because the task or parent call stopped.
+/// A tool watching [`TaskContext::stop`] can then stop work on its own thread
+/// too. The signal stays unset when the tool returns normally so background
+/// work (for example, an index build) can continue.
 struct UnlessFinished {
     source: StopSource,
     finished: bool,
@@ -63,7 +61,7 @@ impl Drop for UnlessFinished {
     }
 }
 
-/// Owned copies of what tools, middleware and interceptors see of the task.
+/// Owned copies of what tools, middleware, and interceptors see of the task.
 pub(super) struct RunEnvironment {
     pub task_id: Uuid,
     pub agent_name: String,
@@ -105,7 +103,7 @@ pub(super) struct RunEnvironment {
     pub prompt_cache: std::sync::Mutex<crate::tool::PromptCacheWindow>,
 }
 
-/// What a call sees of a stop, a move and context arriving.
+/// What a call sees of a stop, a move, and context arriving.
 struct CallSignals {
     stop: StopSignal,
     moved: MoveSignal,
@@ -283,13 +281,14 @@ pub(super) async fn run_tool(
     Ok(execute(environment, run, signals, None, false).await)
 }
 
-/// Runs a call made from inside a call ([`NestedCalls`]) with `stop`, the
-/// outer call's stop signal. The middleware's `before` and `after` see it,
-/// and it runs under its time limit, in the foreground, with no images
-/// kept, no interception and no [`NestedCalls`] of its own. Its context
-/// signal is `context_arrived`, the outer call's, so a call that waits ends
-/// as the outer call would. `starting` is called once `before` lets it run,
-/// as the tool starts.
+/// Runs a nested call ([`NestedCalls`]) in the foreground under its own time
+/// limit. The middleware's `before` and `after` hooks see the call. It shares
+/// the outer call's `stop` and `context_arrived` signals, so a wait ends as
+/// it would in the outer call.
+///
+/// The runtime calls `starting` as the tool starts, once `before` allows it
+/// to run. The nested call keeps no images, skips interception, and gets no
+/// [`NestedCalls`] of its own.
 pub(super) async fn run_nested(
     environment: Arc<RunEnvironment>,
     run: ToolRun,
@@ -392,14 +391,17 @@ async fn before(environment: &RunEnvironment, run: &ToolRun) -> Option<RunOutcom
     }
 }
 
-/// The rest of a call the middleware let run, namely the tool under the host's
-/// time limit, the image sink, the middleware's `after` and interception.
-/// It owns what it uses, so a call that moves to the background goes on as
-/// a job. Once `adopted` is set (the call moved), its images are kept as
-/// the tool returned them, since the turn's image room no longer applies.
-/// A call that isn't `nested` gets [`NestedCalls`] when the environment has
-/// a gate, and a stop or pause one of them met is the call's own once it
-/// returns. A `nested` call gets none, and keeps no images.
+/// Runs the tool under the host's time limit after the middleware allows the
+/// call. Handles the image sink, the middleware's `after` hook, and
+/// interception.
+///
+/// The call owns everything it needs to keep running as a background job.
+/// Once it moves to the background (`adopted`), the turn's image budget no
+/// longer applies. Images are kept as the tool returned them.
+///
+/// If the environment has a gate, the call gets [`NestedCalls`]. When the
+/// call returns, any stop or pause from a nested call applies to it too. A
+/// `nested` call gets no such access and keeps no images.
 fn execute(
     environment: Arc<RunEnvironment>,
     run: ToolRun,
@@ -463,9 +465,9 @@ fn halted(outcome: RunOutcome, halt: Halt) -> RunOutcome {
     }
 }
 
-/// The tool under the host's time limit, the image sink (not for a
-/// `nested` call), the middleware's `after` and interception. `calls` are
-/// the call's [`NestedCalls`].
+/// Runs the tool under the host's time limit. Handles the image sink (except
+/// for `nested` calls), the middleware's `after` hook, and interception.
+/// `calls` holds the call's [`NestedCalls`].
 async fn execute_tool(
     environment: &Arc<RunEnvironment>,
     run: &ToolRun,

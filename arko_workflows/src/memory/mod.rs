@@ -54,10 +54,10 @@ pub struct MemoryEntry {
     pub content: String,
 }
 
-/// One write to a tier, as the tier stores it. Its text is stored once, as
-/// a range of the tier's `content` while it is there (every write of an
-/// append-only tier, and the latest of a full-edit tier), otherwise here
-/// (an earlier version of a full-edit tier).
+/// A single write to a tier. The text is stored once. A range in the tier's
+/// `content` identifies every write in an append-only tier or the latest
+/// write in a full-edit tier. Earlier versions in a full-edit tier store
+/// their text here instead.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MemoryWrite {
     pub id: uuid::Uuid,
@@ -518,7 +518,7 @@ impl MemoryConfig {
 
     /// The store of a resumed run, with the configured tiers, each with the
     /// content and history the checkpoint saved under its name (or under a
-    /// name `renames` maps to it). Access, limit and write mode come from
+    /// name `renames` maps to it). Access, limit, and write mode come from
     /// this configuration. A configured tier the checkpoint lacks starts as
     /// configured. A checkpoint tier matching no configured tier is an error
     /// unless `dropped` names it (it is then discarded).

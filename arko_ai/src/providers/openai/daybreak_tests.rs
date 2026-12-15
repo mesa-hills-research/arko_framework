@@ -1,7 +1,7 @@
-//! Daybreak on the ChatGPT login, checked against a local server that plays
-//! the catalog and the Responses API: which program each request names,
-//! when the catalog is fetched, and that a slow or failed catalog doesn't
-//! hold a request up past its timeout.
+//! A local server simulates the catalog and Responses API for Daybreak with a
+//! ChatGPT login. Checks which program each request identifies, when the
+//! client fetches the catalog, and whether slow or failed catalog requests
+//! respect the timeout.
 
 use super::super::oauth_recovery_tests::{api_key_client, client, completed_response};
 use super::*;
@@ -304,7 +304,7 @@ fn clones_can_change_and_read_their_models_at_once() {
     assert_eq!(settings.model_settings().len(), 4);
 }
 
-/// Each case's catalog, the setting and the program the request names. The
+/// Each case's catalog, the setting, and the program the request names. The
 /// catalog is read with the login's credentials and Codex's version.
 #[tokio::test]
 async fn requests_name_the_program_the_catalog_lists() {

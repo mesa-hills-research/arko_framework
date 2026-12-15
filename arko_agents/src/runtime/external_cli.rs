@@ -1,13 +1,14 @@
 //! The shared host for agents whose models run in a CLI. See
 //! [`crate::claude_code`] and [`crate::antigravity`].
 //!
-//! Claude Code runs the agent loop in a session of the installed CLI. This
-//! runtime starts the session, sends it the task's user messages, answers
-//! its hooks and permission requests (the gate every tool call passes),
-//! serves the agent's arko tools in-process, and turns what the session
-//! reports into the task's conversation, usage and events. The conversation
-//! the task keeps mirrors the session's. It is a record for hosts (a
-//! workflow reads which messages it holds), not what the model is sent.
+//! Claude Code runs the agent loop in a session of the installed CLI. Arko
+//! starts the session, sends user messages, and handles hooks and permission
+//! requests for every tool call. It serves Arko tools in-process and
+//! translates session output into the task's conversation, usage, and events.
+//!
+//! The task's conversation mirrors the session for hosts. For example, a
+//! workflow checks which messages it contains. Claude Code sends the model
+//! its own session rather than the task's copy.
 //!
 //! The session lives while the task is in progress. A wait (for an answer,
 //! or an error-recovery decision) ends it, and the task resumes it
@@ -858,7 +859,7 @@ struct PendingUsage {
 }
 
 impl PendingUsage {
-    /// A request's whole input (uncached, cache reads and cache writes).
+    /// A request's whole input (uncached, cache reads, and cache writes).
     fn input(usage: &Value) -> usize {
         [
             "input_tokens",
@@ -1115,7 +1116,7 @@ pub(super) struct ExternalCliRun {
     agy_retried: bool,
     /// The input of the current conversation's latest and first requests
     /// (the first also when an earlier run made it). A conversation is
-    /// current from its start, its handover or its latest compaction.
+    /// current from its start, its handover, or its latest compaction.
     context_size: Option<usize>,
     first_context_size: Option<usize>,
     open_turns: u32,
@@ -1520,18 +1521,18 @@ impl ExternalCliRun {
         Ok(())
     }
 
-    /// Before a session resumes after the task stopped while tool calls ran
-    /// (its host stopped after saving it, or Claude Code exited), Claude
-    /// Code settles the calls its transcript holds as interrupted, without
-    /// running them again, and its transcript can lack calls arko already
-    /// ran. The task's record of them is what counts. The resumed session's
-    /// input tells the model each call's outcome. A call whose result arko
-    /// had is reported completed, with its result. An arko call whose tool
-    /// is [`Rerun`](ToolRecovery::Rerun) or [`Resume`](ToolRecovery::Resume)
-    /// runs again now (with
-    /// [`TaskContext::recovering`](crate::tool::TaskContext::recovering)
-    /// set), and its result is reported. Any other call's outcome is
-    /// unknown.
+    /// Resolves tool calls interrupted when the host stopped after saving the
+    /// task or Claude Code exited. Claude Code marks calls in its transcript
+    /// as interrupted without rerunning them. The transcript may omit calls
+    /// Arko already ran, so the task record determines what the resumed
+    /// session tells the model:
+    ///
+    /// - A call with a saved result completed. Include its result.
+    /// - An Arko tool with [`Rerun`](ToolRecovery::Rerun) or
+    ///   [`Resume`](ToolRecovery::Resume) runs again with
+    ///   [`TaskContext::recovering`](crate::tool::TaskContext::recovering)
+    ///   set. Include the new result.
+    /// - All other outcomes are unknown.
     async fn recover_open_calls(&mut self) -> Result<(), ArkoAgentsError> {
         if (!self.task.agent_config.runs_in_antigravity()
             && self.task.claude_code_session.is_none())
@@ -2108,13 +2109,14 @@ impl ExternalCliRun {
         waits
     }
 
-    /// The turn context source's update joins the task's pending context,
-    /// its content and the part the user typed ([`TurnContext::user_content`])
-    /// each an item with its own ids, and its marks rise in the same step.
-    /// Its images join the task's pending images. During a turn (`in_turn`),
-    /// where a hook's context is text, the update says that its images come
-    /// with the next input, and the typed part goes as the user's message
-    /// (see [`Delivery`]).
+    /// Adds a turn context update to the task's pending context and advances
+    /// its marks in the same step. The content and the user's text
+    /// ([`TurnContext::user_content`]) get separate entries with their own
+    /// IDs. The images join the task's pending images.
+    ///
+    /// During a turn (`in_turn`), a hook can deliver only text. The update
+    /// says the images will arrive with the next input. The user's text goes
+    /// in a user message (see [`Delivery`]).
     fn take_update(&mut self, in_turn: bool) {
         let Some(update) = self
             .turn_context
@@ -2228,13 +2230,12 @@ impl ExternalCliRun {
         text
     }
 
-    /// Adds the context waiting for the model to the conversation as the next
-    /// input's update, with its images, and records what it holds, namely every
-    /// item, from what earlier parts gave, and the source's update. The hooks
-    /// Claude Code didn't acknowledge are dropped first, their items still
-    /// pending, so they go now. Returns the update's text, `None` when
-    /// nothing waits, and while context waits for a later input (see
-    /// [`context_waits`](Self::context_waits)).
+    /// Adds pending context and images to the conversation for the next
+    /// input. First drops hooks Claude Code hasn't acknowledged so their
+    /// pending items go into this update. Records every item delivered,
+    /// including earlier parts and the source's update. Returns the update
+    /// text or `None` if no context is pending or it's deferred to a later
+    /// input (see [`context_waits`](Self::context_waits)).
     fn add_all_context(&mut self) -> Option<String> {
         if self.context_waits() {
             return None;
@@ -2551,10 +2552,9 @@ impl ExternalCliRun {
         Ok((CliSession::Claude(Box::new(session)), receiver))
     }
 
-    /// The task's input the session hasn't received, namely user messages added
-    /// since it last ran (the task prompt, a follow-up, an answer, a note),
-    /// and context waiting for the model. A resumed session with nothing new
-    /// is asked to continue.
+    /// Collects input the session hasn't seen. This includes pending context
+    /// and new user messages (the task prompt, a follow-up, an answer, or a
+    /// note). A resumed session with nothing new gets a request to continue.
     fn unsent_input(&mut self) -> Result<Value, ArkoAgentsError> {
         let synced = self
             .task
@@ -2696,11 +2696,11 @@ impl ExternalCliRun {
         if self.task.claude_code_synced == 0 && self.compaction == Some(Compaction::Due) {
             self.compaction = None;
         }
-        // A chat over the handover size (or asked to hand over) writes its
-        // summary first. Its turns end with a reply and no tool call, so the
-        // report request can't reach it during a turn, so it goes alone at the
-        // start of the next one, and the host's messages since the last reply
-        // wait for the fresh conversation, which answers them
+        // A chat writes its summary first if it exceeds the handover
+        // threshold or receives a handover request. Chat turns end with
+        // replies rather than tool calls, so the report request can't arrive
+        // mid-turn. Send it alone at the start of the next turn. The fresh
+        // conversation answers host messages sent since the last reply
         // (`HandoverSeed::for_chat`).
         let chat_reports = self.is_chat()
             && self.compaction.is_none()
@@ -3388,9 +3388,9 @@ impl ExternalCliRun {
         self.admit(&name, built_in, call, &input, session).await
     }
 
-    /// The input an allowed call of Claude Code's own tools runs with, when
-    /// the CLI doesn't run in the task's working directory (the task moved
-    /// and the session stayed where it started) and the call depends on it.
+    /// Adjusts input to an approved Claude Code tool if it depends on the
+    /// working directory and the task moved while the CLI session stayed in
+    /// its original directory.
     fn input_in_task_directory(&self, served: &str, input: &Value) -> Option<Value> {
         if self.task.claude_code_directory.is_none() || arko_name(served).is_some() {
             return None;
@@ -3979,12 +3979,12 @@ impl ExternalCliRun {
         Ok(text.map_or_else(cc::Hook::proceed, |text| add_context(&text)))
     }
 
-    /// Tells arko calls what the delivery of the pending context means for
-    /// them, after a hook or a word from the CLI. Once Claude Code has it
-    /// all, calls that start count newer context only. A note sent as the
-    /// user's message isn't the model's until the CLI takes it in, which it
-    /// does after every call of the response, so until then a call that
-    /// starts, such as a wait in the same response, counts it as arrived.
+    /// Updates Arko calls after a hook or CLI notification. Once Claude Code
+    /// has the pending context, new calls count only later arrivals. A note
+    /// sent as a user message reaches the model only after the CLI takes it
+    /// in, after all calls in that response. Until then a new call (for
+    /// example, a wait in the same response) counts that note as newly
+    /// arrived.
     fn delivery_moved(&self) {
         let list = &self.task.pending_context_injections;
         if self.delivery.caught_up(list) && !self.delivery.notes_unsettled() {
@@ -4518,8 +4518,8 @@ impl ExternalCliRun {
             self.task.id
         );
         let kind = ai::ErrorKind::from_claude_code(error, status, None, "");
-        // What failed. The retry that follows says when it goes again, on
-        // which attempt and of how many.
+        // Report the failure first. The retry event gives the timing, attempt
+        // number, and maximum number of attempts.
         self.emit(AgentEvent::ErrorEncountered {
             error_message: format!("Claude Code's request failed ({what})."),
             requires_approval_to_retry: false,
@@ -4696,9 +4696,9 @@ impl ExternalCliRun {
                     Some(QuestionCall::Closed { ids, why, .. }) if !ids.is_empty() => {
                         self.emit(AgentEvent::QuestionsClosed { ids, why }).await?;
                     }
-                    // A host's own ask_user, whose input the runtime
-                    // couldn't read, asks its result, numbered and recorded
-                    // as any ask is. It waits, as such a call always did.
+                    // If the runtime couldn't parse the input to the host's
+                    // `ask_user`, take the questions from the result. Number and
+                    // record them as usual and wait for a reply.
                     None if name == ASK_USER_TOOL_NAME => {
                         let (questions, wait) = crate::tool::builtins::ask_user::read_call(&raw);
                         let last = crate::handover::last_question_number(
@@ -4829,7 +4829,7 @@ impl ExternalCliRun {
     ) -> Result<(), ArkoAgentsError> {
         if parent.is_none() {
             // Anthropic's input counts are exclusive, so the uncached input,
-            // cache reads and cache writes add up to the whole input.
+            // cache reads, and cache writes add up to the whole input.
             let input = PendingUsage::input(&usage);
             self.context_size = Some(input);
             self.first_context_size.get_or_insert(input);
@@ -4874,11 +4874,11 @@ impl ExternalCliRun {
         Ok(())
     }
 
-    /// A request's response started (`message_start`, as early as Claude
-    /// Code shows a request), reported with the conversation's size for its
-    /// own requests, which, with the input the response reports, calibrates
-    /// the bytes per token reported with the next. Returns the time it is
-    /// reported with, which stands for when it was sent.
+    /// Reports `message_start`, the earliest request notification Claude Code
+    /// provides. For the main session the event includes conversation size.
+    /// That size and the response's input token count calibrate the bytes per
+    /// token reported on the next request. Returns the event time as an
+    /// estimate of when the request was sent.
     async fn request_started(
         &mut self,
         message: &Value,
@@ -5130,10 +5130,10 @@ impl ExternalCliRun {
         extra.decimal_places = read.decimal_places;
     }
 
-    /// Asks Claude Code for its usage data, which holds the amounts of extra
-    /// usage, when this run last asked more than [`USAGE_READ_EVERY`] ago (a
-    /// run asks when its turn starts, and an event asks again when due). The
-    /// answer comes in the turn's messages, so nothing waits for it.
+    /// Requests Claude Code usage data, including extra usage, if the last
+    /// request was more than [`USAGE_READ_EVERY`] ago. The run checks at turn
+    /// start and again on events. The response arrives in the turn's
+    /// messages, so the run doesn't wait for it.
     async fn ask_usage_if_due(&mut self, session: &CliSession) {
         let interval = if self.task.agent_config.runs_in_antigravity() {
             Duration::from_secs(60)
@@ -6010,10 +6010,9 @@ impl ExternalCliRun {
         self.pause(reason, ErrorRecoveryCause::BudgetExceeded).await
     }
 
-    /// Pauses for an error-recovery decision, reported as arko's own
-    /// runtime reports one, with the state change that gives the pause's cause,
-    /// then the error a host answers (a workflow decides the pause once it
-    /// has both).
+    /// Pauses for an error-recovery decision. As in Arko's own runtime, the
+    /// state change gives the cause first and the error for the host follows.
+    /// A workflow decides once it receives both.
     async fn pause(
         &mut self,
         message: String,
@@ -6218,20 +6217,22 @@ impl ExternalCliRun {
             .await
     }
 
-    /// A turn went over the model's input limit, for an agent that hands
-    /// over (it has `handover`, or the host set a threshold), as the native
-    /// runtime's `hand_over_without_the_step` does. The step that took the
-    /// conversation there (the model's reply, its results, and the runtime's
-    /// messages after them, such as a report request) is left out, and the
-    /// report is asked for from the conversation as the last request Claude
-    /// Code answered had it, with [`STEP_LEFT_OUT`](crate::handover::STEP_LEFT_OUT)
-    /// before the request. The next session resumes the session at the
-    /// message that ended that request (Claude Code's `--resume-session-at`),
-    /// and the context updates delivered since go again with the request.
-    /// Returns whether it does. It doesn't without a handover, without tool results
-    /// since the last answered request (a message took it over, such as the
-    /// report request itself), or once a step was left out for this
-    /// handover, so a report request that fails as well ends the run.
+    /// Handles input overflow by omitting the last step, as
+    /// `hand_over_without_the_step` does in the native runtime. This requires
+    /// an agent with `handover` or a threshold set by the host.
+    ///
+    /// Requests the report from the conversation as it stood at the last
+    /// request Claude Code answered. Omits the model reply, its results, and
+    /// later runtime messages like the report request. The next session
+    /// resumes at the message that ended the answered request
+    /// (`--resume-session-at`). Context updates delivered since then go again
+    /// with the request. [`STEP_LEFT_OUT`](crate::handover::STEP_LEFT_OUT)
+    /// precedes the report request.
+    ///
+    /// Returns whether the run retries. It doesn't retry without a handover
+    /// or if no tool results followed the last answered request (for example,
+    /// the report request itself was too large). Only one step can be omitted
+    /// per handover. If the report request still fails, the run ends.
     async fn hand_over_without_the_step(&mut self, error: &str) -> Result<bool, ArkoAgentsError> {
         let hands_over = self.handover_threshold.enabled(&self.task);
         let Some(answered) = self.answered.take().filter(|answered| {

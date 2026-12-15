@@ -68,7 +68,7 @@ pub struct AcpOptions {
     /// Arguments before agy's own, such as a script run by an interpreter.
     pub prefix_args: Vec<String>,
     /// agy's settings directory (`--gemini-dir`). A new one keeps the user's
-    /// sign-in, plan and models.
+    /// sign-in, plan, and models.
     pub profile_dir: PathBuf,
     /// The custom agent the profile defines (`--agent`).
     pub agent: Option<String>,
@@ -91,7 +91,7 @@ pub struct ClientInfo {
 }
 
 impl AcpOptions {
-    /// Options with no agent, no log file and no extra environment.
+    /// Options with no agent, no log file, and no extra environment.
     pub fn new(
         program: impl Into<PathBuf>,
         profile_dir: impl Into<PathBuf>,
@@ -281,7 +281,7 @@ pub struct ToolCall {
     pub id: String,
     /// The tool's name as the model sees it, such as `mcp_arko_read_file`.
     pub name: Option<String>,
-    /// `pending`, `in_progress`, `completed` or `failed`.
+    /// `pending`, `in_progress`, `completed`, or `failed`.
     pub status: Option<String>,
     /// The arguments (`rawInput`).
     pub raw_input: Option<Value>,
@@ -366,13 +366,13 @@ pub struct QuotaReached {
     pub resets_in: Option<Duration>,
 }
 
-/// Whether a failed turn's `reason` ([`turn_failure`]) says the plan's quota
-/// is reached, in agy's words for it: "Individual quota reached. Please
-/// upgrade your subscription to increase your limits. Resets in 4h30m50s.".
-/// Waiting until the reset is the only way past it, so the turn isn't sent
-/// again before. Another message that names a quota, such as a short
-/// per-minute limit, is no plan quota. `reason` may also be the warning as
-/// agy sends it, with its `⚠`.
+/// Checks whether a failed turn's `reason` ([`turn_failure`]) reports that
+/// the plan quota is exhausted. For example, agy reports "Individual quota
+/// reached. Please upgrade your subscription to increase your limits. Resets
+/// in 4h30m50s." The warning may include agy's `⚠`.
+///
+/// A plan quota requires waiting for the reset before retrying. Other quota
+/// messages (for example, a per-minute limit) don't count as plan quotas.
 pub fn quota_reached(reason: &str) -> Option<QuotaReached> {
     let reason = reason.rsplit_once('⚠').map_or(reason, |(_, after)| after);
     // (ASCII lower case keeps every byte where it was.)
@@ -389,7 +389,7 @@ pub fn quota_reached(reason: &str) -> Option<QuotaReached> {
 }
 
 /// The time at the start of `text` as agy writes it, such as `4h30m50s`,
-/// `117h23m2s` or `45m`. Every number needs its unit, and the time ends at
+/// `117h23m2s`, or `45m`. Every number needs its unit, and the time ends at
 /// the end of `text` or at a character that is neither a letter nor a digit,
 /// with no more numbers after it ("1s 35m"). Anything else isn't read, rather
 /// than read in part.
@@ -427,9 +427,9 @@ fn agy_duration(text: &str) -> Option<Duration> {
     (parts > 0 && number.is_none()).then(|| Duration::from_secs(seconds))
 }
 
-/// Whether agy's log says it couldn't load `agent` and ran its default agent
-/// instead, with its own tools, prompt and the project's customizations.
-/// agy writes it while it handles `session/new`, and it is the only sign.
+/// Checks agy's log for a failure to load `agent`. In that case agy runs its
+/// default agent with its own tools, prompt, and project customizations. A
+/// log entry during `session/new` is the only indication.
 pub fn agent_fell_back(log: &str, agent: &str) -> bool {
     log.contains(&format!(
         "Agent \"{agent}\" not found, falling back to default"
@@ -470,7 +470,7 @@ pub struct PermissionRequest {
 pub struct PermissionOption {
     pub option_id: String,
     pub name: String,
-    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
+    /// `allow_once`, `allow_always`, `reject_once`, or `reject_always`.
     pub kind: String,
 }
 
@@ -1198,8 +1198,8 @@ impl Router {
                 PermissionDecision::Allow,
             ),
             None => {
-                // ACP's order: cancel the turn, then answer what it left
-                // waiting with `cancelled`.
+                // ACP requires cancelling the turn before answering
+                // outstanding requests with `cancelled`.
                 self.send(json!({
                     "jsonrpc": "2.0",
                     "method": "session/cancel",

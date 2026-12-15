@@ -4,7 +4,7 @@
 //! `arko_ai::EmbeddingClient`, retries what arko_ai classifies as transient, and
 //! reports the tokens Voyage billed.
 //!
-//! The file depends only on arko_ai, arko_index and tokio, so the arko integration
+//! The file depends only on arko_ai, arko_index, and tokio, so the arko integration
 //! (the code-search tool) can move it, unchanged, into the crate that hosts the tool.
 use arko_ai::{
     BackoffPolicy, EmbeddingClient, EmbeddingConfig, EmbeddingModelDetails,

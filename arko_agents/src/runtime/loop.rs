@@ -412,7 +412,7 @@ impl AgentLoop {
         self.start().await?;
 
         loop {
-            // Every turn boundary, pause and wait passes here.
+            // Every turn boundary, pause, and wait passes here.
             self.report_task(false).await;
             step!(self.pass_start().await?);
 

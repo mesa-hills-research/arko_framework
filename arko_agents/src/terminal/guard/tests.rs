@@ -1008,7 +1008,7 @@ fn a_background_list_runs_in_a_subshell() {
 #[test]
 fn a_group_or_compound_command_in_a_pipeline_keeps_its_directory() {
     // A pipeline's member runs in a subshell whatever it is (a subshell, a
-    // `{ … }` group or a loop). In the shell itself, a group's `cd` lasts.
+    // `{ … }` group, or a loop). In the shell itself, a group's `cd` lasts.
     expect_ruled(
         &scratch_rules(),
         &linux(),
@@ -1505,7 +1505,7 @@ fn windows_top_level() -> Host {
 }
 
 /// A workspace right under a drive's root, such as `D:\Work`, holds its
-/// files like any other. Commands write, move and delete inside it, while
+/// files like any other. Commands write, move, and delete inside it, while
 /// other top-level directories and the drive's root stay protected.
 #[test]
 fn a_workspace_at_the_top_of_a_drive_holds_its_files() {
@@ -1776,7 +1776,7 @@ fn a_home_working_directory_allows_changes_deep_in_its_folders() {
 
 /// Started in the home directory, commands can't delete or move it, the
 /// folders in it or the folders in those, which may hold whole projects.
-/// Its hidden folders and files hold settings, keys and installed programs,
+/// Its hidden folders and files hold settings, keys, and installed programs,
 /// so they stay refused too.
 #[test]
 fn a_home_working_directory_keeps_its_top_and_hidden_entries() {
@@ -2288,12 +2288,14 @@ impl Drop for Scratch {
     }
 }
 
-/// A home directory in a [`Scratch`] directory, with `.ssh`,
-/// `Desktop/app/src`, the link `Desktop/app/keys` to `.ssh`, the link
-/// `Desktop/app/gone` to a missing file, in `Desktop/app/a` the links `d` to
-/// `Desktop/app/b`, `link` to `.ssh` and `etc` to `/etc`, and beside the
-/// home `app-link` to `Desktop/app` and `scratch`, which the host lists as
-/// its temporary directory. The host is started in `start`, below the home.
+/// A home directory inside [`Scratch`]. It contains `.ssh` and
+/// `Desktop/app/src`. Under `Desktop/app`, `keys` links to `.ssh` and `gone`
+/// links to a missing file. Under `Desktop/app/a`, `d` links to
+/// `Desktop/app/b`, `link` to `.ssh`, and `etc` to `/etc`.
+///
+/// Beside the home directory, `app-link` points to `Desktop/app` and
+/// `scratch` serves as the host's temporary directory. The host starts in
+/// `start` below the home directory.
 #[cfg(unix)]
 fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
     use std::os::unix::fs::symlink;
@@ -2322,10 +2324,10 @@ fn home_on_disk(start: &str) -> (Scratch, PathBuf, Host) {
     (temp, home, host)
 }
 
-/// The file tools write where commands may write: deep in a home working
-/// directory's folders and in temporary directories, not in its hidden
-/// files and folders, also through a link or a `~` path, and never in a
-/// protected place.
+/// File tools and commands have the same write permissions. With the home
+/// directory as workspace they can write deep inside its folders and in
+/// temporary directories. Hidden entries in the home directory and protected
+/// locations stay off limits even through links or `~` paths.
 #[cfg(unix)]
 #[test]
 fn file_writes_are_judged_like_commands() {
@@ -2395,9 +2397,10 @@ fn file_writes_are_judged_like_commands() {
     }
 }
 
-/// A worker's workspace is judged as a write inside it: in a home working
-/// directory a worker may start in the home directory or a project, not in
-/// a hidden folder, also through a link, nor in a protected place.
+/// The same rules apply to a worker's workspace as to a write inside it. With
+/// the home directory as workspace, a worker can start in the home directory
+/// or a project but not in a hidden folder or a protected location, even
+/// through a link.
 #[cfg(unix)]
 #[test]
 fn workspaces_are_judged_like_writes_inside_them() {

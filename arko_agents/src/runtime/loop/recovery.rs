@@ -1,6 +1,7 @@
-//! Recovery from a failed model request under the error policy, covering the attempts
-//! and their limits, the waits between them (backoff, capacity and rate-limit
-//! waits, usage limits), and the pause or interruption that ends recovery.
+//! Recovery from failed model requests under the error policy. Tracks
+//! attempts and their limits and handles backoff. A retry may need to wait
+//! for capacity, rate limits, or usage limits. A pause or interruption ends
+//! recovery.
 
 use super::*;
 
@@ -184,7 +185,7 @@ fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// `3h 12m`, `12m 5s` or `40s`.
+/// `3h 12m`, `12m 5s`, or `40s`.
 fn describe_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     let (days, hours, minutes, rest) = (

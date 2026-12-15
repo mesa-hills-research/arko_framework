@@ -1,19 +1,20 @@
 //! Int8 linear layers.
 //!
-//! Both sides of a product are first rotated by a block Hadamard matrix ([`hadamard`]),
-//! which leaves the product unchanged and spreads a few large activations or weights
-//! over their block, so they no longer set the quantization step of everything else.
-//! Each weight matrix is then quantized at load, per output channel and symmetrically.
-//! The channel's largest magnitude maps to [`W_MAX`]. At run time each input row (one
-//! token) is quantized the same way, with its own scale, to [`A_MAX`] levels. The
-//! kernels sum the products of the levels exactly in `i32`, so every kernel computes
-//! the same sums and the same outputs. The epilogue scales the sums back to `f32` and
-//! adds the bias.
+//! Rotating both operands by a block Hadamard matrix ([`hadamard`]) preserves
+//! their product. The rotation spreads large activations or weights across
+//! their block so a few outliers no longer determine the quantization step.
 //!
-//! Weights take 7 bits so the AVX2 kernel can use `vpmaddubsw`, which multiplies
-//! unsigned by signed bytes and adds pairs of products into 16 bits with saturation.
-//! Activations stored as unsigned bytes (the level plus 128, at most 255) times weights
-//! within ±63 give pairs within 32,130, which never saturate.
+//! At load time each weight matrix is quantized symmetrically per output
+//! channel. The largest magnitude in each channel maps to [`W_MAX`]. At run
+//! time each input row (one token) is quantized the same way to [`A_MAX`]
+//! levels on its own scale. All kernels sum the products of the levels
+//! exactly in `i32`, so they produce the same sums and outputs. The epilogue
+//! scales the sums back to `f32` and adds the bias.
+//!
+//! The AVX2 kernel uses `vpmaddubsw` to multiply unsigned bytes by signed
+//! bytes and add pairs of products with 16-bit saturation. Weights use 7 bits
+//! (±63) and activations use unsigned bytes (the level plus 128, at most
+//! 255). The sum of each pair stays within ±32,130, so it never saturates.
 use rayon::prelude::*;
 
 /// Output channels per kernel call.
@@ -154,9 +155,10 @@ pub(crate) fn quantize(x: &[f32], max: i32, levels: &mut [i32]) -> f32 {
         return if amax == 0.0 { 0.0 } else { f32::NAN };
     }
     let (inv, bound) = (max as f32 / amax, max as f32);
-    // Adding 1.5 × 2^23 to a float of magnitude below 2^22 rounds it to an integer,
-    // ties to even, held in the low bits of the sum, which is plain arithmetic that vectorizes
-    // on every target (`round_ties_even` and saturating casts do not without SSE4.1).
+    // For magnitudes below 2^22, adding 1.5 × 2^23 rounds to the nearest
+    // integer with ties to even. The low bits of the sum hold the result.
+    // This arithmetic vectorizes on every target. `round_ties_even` and
+    // saturating casts need SSE4.1 for that.
     const ROUND: f32 = 12_582_912.0;
     let base = ROUND.to_bits() as i32;
     for (l, v) in levels.iter_mut().zip(x) {
@@ -290,7 +292,7 @@ impl Int8Linear {
     }
 }
 
-/// A kernel computing one tile of sums: [`MR`] activation rows against the [`NR`]
+/// A kernel for one tile of sums across [`MR`] activation rows and the [`NR`]
 /// output channels of a panel.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kernel {
@@ -298,7 +300,7 @@ pub(crate) enum Kernel {
     /// bytes, which become `sdot` instructions on ARM CPUs with the dot product
     /// extension (Apple Silicon among them) and widening multiply-adds elsewhere.
     Portable,
-    /// AVX2 uses `vpmaddubsw`, `vpmaddwd` and `vpaddd` on 256-bit vectors.
+    /// AVX2 uses `vpmaddubsw`, `vpmaddwd`, and `vpaddd` on 256-bit vectors.
     #[cfg(target_arch = "x86_64")]
     Avx2(pulp::x86::V3),
 }

@@ -82,11 +82,12 @@ pub struct TerminalConfig {
     /// Set `false` to give PTY jobs the host's environment unchanged. Pipe
     /// jobs always get it unchanged.
     pub quiet_terminal_environment: bool,
-    /// Refuses commands that would delete, move, overwrite, or reformat a
-    /// protected path (the filesystem root, a drive root, the home directory
-    /// or its parents, top-level and system directories, mounted volumes,
-    /// devices) or a path outside the job's working directory. On by
-    /// default. See [`CommandGuard`] for the opt-ins.
+    /// Command guard. On by default. It refuses commands that would delete,
+    /// move, overwrite, or reformat a protected path or a path outside the
+    /// job's working directory. Protected paths are the filesystem root,
+    /// drive roots, the home directory and its parents, top-level and system
+    /// directories, mounted volumes, and devices. See [`CommandGuard`] for the
+    /// opt-ins.
     pub command_guard: CommandGuard,
     /// Value written to `/proc/self/oom_score_adj` for each child process on
     /// Linux (default `Some(500)`, clamped to `-1000..=1000`). Raising it
@@ -95,15 +96,18 @@ pub struct TerminalConfig {
     /// outside Linux, and write errors are ignored so restricted sandboxes
     /// still spawn jobs.
     pub oom_score_adj: Option<i16>,
-    /// Optional memory cap per command, in bytes (default `None`). On Linux,
-    /// runs each job in a transient `systemd-run --user --scope` cgroup with
-    /// `MemoryMax` set to this cap and `MemorySwapMax=0` when a systemd user
-    /// session is available, and falls back without a hard cap otherwise
-    /// (keeping [`oom_score_adj`](Self::oom_score_adj) and avoiding
-    /// `RLIMIT_AS`, which breaks virtual-memory-heavy runtimes). On Windows,
-    /// applies `JOB_OBJECT_LIMIT_JOB_MEMORY` across the job and its
-    /// descendants. On macOS, has no effect because the OS provides no
-    /// unprivileged hard physical-memory cap for arbitrary child runtimes.
+    /// Optional per-command memory limit in bytes. Defaults to `None`.
+    ///
+    /// - On Linux with a systemd user session, each job runs in a transient
+    ///   `systemd-run --user --scope` cgroup with `MemoryMax` set to this
+    ///   limit and `MemorySwapMax=0`. Without a user session there is no hard
+    ///   cap. The fallback keeps [`oom_score_adj`](Self::oom_score_adj) and
+    ///   avoids `RLIMIT_AS` because it breaks runtimes that reserve large
+    ///   amounts of virtual memory.
+    /// - Windows applies `JOB_OBJECT_LIMIT_JOB_MEMORY` to the job and its
+    ///   descendants together.
+    /// - macOS has no unprivileged hard limit on physical memory for
+    ///   arbitrary child runtimes, so this setting has no effect there.
     pub memory_max_bytes: Option<u64>,
 }
 
@@ -116,11 +120,11 @@ pub const QUIET_TERMINAL_LOCALE: &str = if cfg!(target_os = "macos") {
     "C.UTF-8"
 };
 
-/// The variables PTY jobs get when
-/// [`TerminalConfig::quiet_terminal_environment`] is on (the default), on
-/// every platform, with no colour (`TERM=dumb`, `NO_COLOR=1`), no pager
-/// (`PAGER=cat`, `GIT_PAGER=cat`), and a UTF-8 locale
-/// ([`QUIET_TERMINAL_LOCALE`] as `LANG`, `LC_CTYPE` and `LC_ALL`).
+/// Environment variables for PTY jobs on all platforms when
+/// [`TerminalConfig::quiet_terminal_environment`] is enabled (the default).
+/// They disable colour (`TERM=dumb`, `NO_COLOR=1`) and paging (`PAGER=cat`,
+/// `GIT_PAGER=cat`). They also set `LANG`, `LC_CTYPE`, and `LC_ALL` to the
+/// UTF-8 locale [`QUIET_TERMINAL_LOCALE`].
 pub const QUIET_TERMINAL_ENVIRONMENT: [(&str, &str); 7] = [
     ("TERM", "dumb"),
     ("NO_COLOR", "1"),
@@ -310,7 +314,7 @@ pub struct OutputWindow {
     pub gap: bool,
     /// UTF-8 display of this byte range, replacing invalid/incomplete
     /// sequences. On Windows, PTY output is shown without escape sequences.
-    /// `start`, `end` and the log still count the raw bytes.
+    /// `start`, `end`, and the log still count the raw bytes.
     pub text: String,
     /// Exact bytes when the display range contains invalid/incomplete UTF-8.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -397,7 +401,7 @@ struct JobData {
     /// A running monitor's timing.
     monitor: Option<monitor::Arming>,
     /// The state the job's actor decided it ends in, while the actor winds
-    /// it down (it kills, waits for and drains the process, or gives a call
+    /// it down (it kills, waits for, and drains the process, or gives a call
     /// its grace). Set as the decision is made and cleared by
     /// [`finish`](Self::finish). Not saved, so a job that never finishes is
     /// running on disk and interrupted at the next open.

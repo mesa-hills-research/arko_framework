@@ -140,14 +140,16 @@ impl EmbeddingProviderTrait for VoyageClient {
     }
 }
 
-/// Voyage's errors classify by HTTP status as Voyage documents them
-/// (https://docs.voyageai.com/docs/error-codes): 400, 401 and 403 are
-/// permanent, 429 is a rate limit and 500 a transient server error. 502, 503
-/// and 504 are "Service Unavailable": "Our servers are currently
-/// experiencing high traffic", an explicit capacity signal, so they take the
-/// `service_unavailable` code, which classifies as
-/// [`RetryClass::Capacity`](crate::RetryClass::Capacity). The body (for 4XX,
-/// `{"detail": "<message>"}`) stays in the message.
+/// Classifies errors by HTTP status following Voyage's documentation
+/// (https://docs.voyageai.com/docs/error-codes). Statuses 400, 401, and 403
+/// are permanent failures. A 429 indicates a rate limit and a 500 a transient
+/// server error.
+///
+/// Voyage describes 502, 503, and 504 as "Service Unavailable" due to high
+/// traffic ("Our servers are currently experiencing high traffic"). These
+/// explicit capacity errors use `service_unavailable` and map to
+/// [`RetryClass::Capacity`](crate::RetryClass::Capacity). The message retains
+/// the response body (`{"detail": "<message>"}` for 4XX).
 ///
 /// The 400s that name a limit take the kinds arko's own limit checks give the
 /// same requests, as Voyage answered them (2026-10-04). A request over the

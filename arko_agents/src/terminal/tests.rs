@@ -415,7 +415,7 @@ async fn terminal_tools_are_exempt_from_the_host_tool_time_limit() {
 }
 
 /// Of the terminal and monitor tools, only `terminal_status` is read-only.
-/// The others start, type into, stop or rearm jobs, and a tool with any
+/// The others start, type into, stop, or rearm jobs, and a tool with any
 /// such action isn't read-only (`terminal_control` cancels and
 /// `monitor_control` rearms and stops, besides listing).
 #[tokio::test]

@@ -540,7 +540,7 @@ async fn native_calls_to_registered_tools_the_agent_is_not_offered_do_not_run() 
     let runs = Arc::new(AtomicUsize::new(0));
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(Counter(Arc::clone(&runs))));
-    // read_file, write_file and counter are registered, not offered.
+    // read_file, write_file, and counter are registered, not offered.
     let (mut agent, mut events, _commands) = agent(
         config(ToolCallingMode::Native, &["list_files"]),
         registry,

@@ -154,9 +154,9 @@ async fn a_run_and_its_subagent_have_the_embedded_skills_of_their_agents() {
     assert!(offered(&last).contains(&"load_skill".to_string()));
 }
 
-/// A server where the lead completes at once the first time, and after
-/// "Go on." loads the skills `review`, `added` and `removed`, starts a
-/// worker and waits for it. The worker loads `worker-review`.
+/// Starts a server where the lead finishes its first run immediately. After
+/// "Go on." the lead loads `review`, `added`, and `removed`, starts a worker,
+/// and waits for it. The worker loads `worker-review`.
 async fn serve_after_a_resume() -> ResponsesServer {
     ResponsesServer::start(|_, body| {
         let sent = |id: &str| body.contains(&format!("call_{id}"));
@@ -185,10 +185,10 @@ async fn serve_after_a_resume() -> ResponsesServer {
     .await
 }
 
-/// A run saved while its agent had some embedded skills resumes when the
-/// agent is registered with others (a changed text, one removed and one
-/// added), and goes on with the skills it is registered with now. A
-/// subagent it starts has them too. The saved run doesn't hold their text.
+/// Change the embedded skills before resuming. The checkpoint omits the skill
+/// text. The lead keeps its original prompt, but `load_skill` uses the
+/// updated set with changed, removed, and added skills. A new worker gets its
+/// own agent's registered skills.
 #[tokio::test]
 async fn a_resumed_run_takes_the_embedded_skills_its_agent_is_registered_with() {
     let server = serve_after_a_resume().await;
@@ -268,10 +268,9 @@ async fn a_resumed_run_takes_the_embedded_skills_its_agent_is_registered_with() 
     );
 }
 
-/// A run saved with a list of the only skills it has (`only`, how a worker
-/// can be given fewer skills than its agent) keeps the list when it resumes
-/// with its saved configuration and gets the registered embedded skills
-/// again, which can't give it more.
+/// A worker's `only` list can restrict the skills available to its agent.
+/// Resuming with the saved configuration restores the registered embedded
+/// skills without granting any outside the list.
 #[tokio::test]
 async fn a_resumed_run_keeps_its_only_list_when_the_embedded_skills_come_back() {
     let server = serve_after_a_resume().await;

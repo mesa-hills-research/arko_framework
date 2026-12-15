@@ -48,11 +48,11 @@ use crate::workflow::stop::{Restart, RunStopIntent, StopRecord, StopRequest, Sto
 /// Created via [`WorkflowBuilder`]. Provides methods to run agents sequentially,
 /// in parallel, or via non-blocking spawn with manual driving.
 ///
-/// A `Workflow` is one run. Once the run is stopped, by
-/// [`cancel`](Self::cancel) or [`stop`](Self::stop) (or a
-/// [`WorkflowCancelHandle`]) or a hook's `Abort`, every run call in progress
-/// returns the stop's error after its agents have stopped, and every later
-/// one returns it at once.
+/// Each `Workflow` handles one run. You can stop it with
+/// [`cancel`](Self::cancel), [`stop`](Self::stop), or a
+/// [`WorkflowCancelHandle`]. A hook can also return `Abort`. Run calls in
+/// progress return the stop error once their agents stop. Later calls return
+/// it immediately.
 pub struct Workflow {
     #[allow(dead_code)]
     config: WorkflowConfig,
@@ -179,16 +179,18 @@ impl Workflow {
         }
     }
 
-    /// Continue a completed agent with its prior conversation and stable run
-    /// identity instead of starting again from an empty context, or answer
-    /// an agent waiting for input (`AgentRunStatus::WaitingForInput`) with
-    /// `prompt`. An agent paused at an error-recovery decision (an
+    /// Continues a completed agent with the same conversation and run ID. For
+    /// an agent waiting for input (`AgentRunStatus::WaitingForInput`),
+    /// `prompt` supplies the answer.
+    ///
+    /// An agent paused for error recovery gets `prompt` as its next message.
+    /// This works like passing a note to [`resume_agent`](Self::resume_agent)
+    /// with
+    /// [`AgentResume::ContinueAfterError`](crate::policy::AgentResume::ContinueAfterError).
+    /// It applies to
     /// [`AgentPause::ErrorRecovery`](crate::policy::AgentPause::ErrorRecovery)
-    /// pause, such as a usage limit with no known reset, or
-    /// [`WorkflowError::VerifierFailed`]) continues with `prompt` as its next
-    /// message, as [`resume_agent`](Self::resume_agent) with
-    /// [`AgentResume::ContinueAfterError`](crate::policy::AgentResume::ContinueAfterError)
-    /// does with a note.
+    /// (for example, a usage limit with no known reset) and
+    /// [`WorkflowError::VerifierFailed`].
     pub async fn continue_agent(
         &self,
         previous: &AgentResult,
@@ -198,11 +200,12 @@ impl Workflow {
             .await
     }
 
-    /// [`continue_agent`](Self::continue_agent) with `options`. Images go
-    /// with `prompt`, after its text in the same message
-    /// ([`ContinueOptions::images`]). Images the agent's model can't take
-    /// are refused, and so are images and a new configuration or workspace
-    /// for a run paused at an error (`BuilderInvalid`).
+    /// Calls [`continue_agent`](Self::continue_agent) with `options`.
+    /// [`ContinueOptions::images`] puts the images after the text of `prompt`
+    /// in the same message. Returns `BuilderInvalid` if the model can't
+    /// accept the images. A run paused at an error also rejects images, a new
+    /// configuration, or a new workspace unless you cut back the conversation
+    /// first.
     pub async fn continue_agent_with(
         &self,
         previous: &AgentResult,
@@ -226,71 +229,70 @@ impl Workflow {
         .await
     }
 
-    /// Asks agent run `previous` for a report of its work, without a
-    /// handover, such as before the work goes on in a new run on another
-    /// model ([`RunOptions::config`]). The run writes it in one more turn of
-    /// its conversation, as it writes a handover report, with the
-    /// `handover_report` tool where it is offered and as a reply otherwise,
-    /// and every other tool call is rejected until it does. `request` is the
-    /// request it gets, in place of
+    /// Asks `previous` for a report without a handover. Use this before
+    /// starting a new run on another model ([`RunOptions::config`]), for
+    /// example. Both runtimes support reports, even when Claude Code handles
+    /// compaction ([`arko_agents::Task::request_report`]).
+    ///
+    /// The agent writes the report in one more turn of the same conversation.
+    /// It calls `handover_report` if available or replies in text otherwise.
+    /// Until then, all other tool calls are rejected. Supply `request` to
+    /// replace
     /// [`DEFAULT_REPORT_ONLY_REQUEST`](arko_agents::handover::DEFAULT_REPORT_ONLY_REQUEST)
-    /// (or [`DEFAULT_TEXT_REPORT_ONLY_REQUEST`](arko_agents::handover::DEFAULT_TEXT_REPORT_ONLY_REQUEST)
-    /// for a reply). It works in both runtimes, and an agent that compacts in
-    /// Claude Code writes the report all the same
-    /// ([`arko_agents::Task::request_report`]).
+    /// or
+    /// [`DEFAULT_TEXT_REPORT_ONLY_REQUEST`](arko_agents::handover::DEFAULT_TEXT_REPORT_ONLY_REQUEST)
+    /// for a text reply.
     ///
-    /// Returns the run's result once the report is in. The run is
-    /// completed, with the report as its summary, and its conversation keeps
-    /// the request and the report. Context that arrives meanwhile (notes,
-    /// messages, subagent news) waits for the run's next turn. A run that is
-    /// completed, waits for an answer (`WaitingForInput`) or was cancelled
-    /// (`Cancelled`, stopped) can be asked. Others, and a run inside another
-    /// run's tool call, return `BuilderInvalid`.
+    /// You can request a report from a completed run, a run waiting for an
+    /// answer (`WaitingForInput`), or a stopped run (`Cancelled`). Other
+    /// states, superseded runs, and runs inside another run's tool call
+    /// return
+    /// `BuilderInvalid`. Until the workflow records the outcome and saves it
+    /// if persistence is on, another report request or a continuation also
+    /// returns `BuilderInvalid`.
     ///
-    /// A report that doesn't come returns the error that says why, and the
-    /// run is put back as it was, without the request, its model calls still
-    /// counted. A plan's usage limit or a credential the provider refuses
-    /// isn't waited out or recovered from automatically. They return
-    /// [`WorkflowError::AgentPaused`] with an error-recovery pause whose
-    /// cause is [`ErrorRecoveryCause::UsageLimit`](arko_agents::ErrorRecoveryCause::UsageLimit)
-    /// (with the limit's reset when known) or whose `error_kind` is
-    /// [`ErrorKind::Authentication`](arko_ai::ErrorKind::Authentication), and
-    /// so do the other errors a request can end in. The report can be
-    /// cancelled by stopping the run ([`stop_run`](Self::stop_run)) or its
-    /// agent ([`stop_agent`](Self::stop_agent)), which returns
-    /// [`WorkflowError::AgentStopped`]. Until the run's outcome is recorded
-    /// (and saved, with persistence), another report or a continuation of
-    /// it returns `BuilderInvalid`, as for a running run.
+    /// Returns the completed result with the report as its summary. The
+    /// conversation retains the request and report. New notes, messages, and
+    /// subagent news wait for the next turn.
+    /// [`agent_status`](Self::agent_status) doesn't show the run as running
+    /// while it writes the report.
     ///
-    /// A report run is never saved. Until the report comes, checkpoints keep
-    /// recording the run as it was last saved, so a report under way when the
-    /// workflow stops (its process ends, say) leaves the run as it was, and a
-    /// resume from such a checkpoint has nothing to resume. Those checkpoints
-    /// hold no report task, so earlier versions of the crate read them too.
-    /// Dropping the call puts the run back as it was, as an error does, with
-    /// the model calls and context its report run took by its latest turn,
-    /// and a report that came is recorded even when the call is dropped
-    /// while its result is saved. Should the task recording it end early
-    /// (its runtime shut down, say), the run is recorded with the report in
-    /// memory, the next checkpoint saves it, and the call returns
-    /// [`WorkflowError::Channel`] saying so. The run never shows as running
-    /// for its report ([`agent_status`](Self::agent_status)), and a report that
-    /// doesn't come leaves its status and what it read (context freshness)
-    /// as they were. The report run's model calls stay in the cost ledger and
-    /// the budgets, which checkpoints save, and the run put back counts them
-    /// in its own usage.
-    /// A process that ends during a report loses them from the run's own
-    /// usage, though. A recovery refuses a task that still asks for a report
-    /// (`BuilderInvalid`), since a report is never resumed.
+    /// If the report fails, the call returns the error and restores the run
+    /// without the request. The status and record of what the agent read
+    /// (context freshness) stay unchanged. Model request errors return
+    /// [`WorkflowError::AgentPaused`] with an error-recovery pause. The
+    /// workflow doesn't wait out plan limits or try to recover rejected
+    /// credentials automatically. A plan limit sets the cause to
+    /// [`ErrorRecoveryCause::UsageLimit`](arko_agents::ErrorRecoveryCause::UsageLimit)
+    /// with the reset time if known. A rejected credential sets `error_kind`
+    /// to [`ErrorKind::Authentication`](arko_ai::ErrorKind::Authentication).
+    /// To cancel the report, call [`stop_run`](Self::stop_run) or
+    /// [`stop_agent`](Self::stop_agent). The report request then returns
+    /// [`WorkflowError::AgentStopped`].
     ///
-    /// A Claude Code agent writes the report in a copy of its session, which
-    /// Claude Code saves as a transcript of its own. The copy a report that
-    /// didn't come leaves behind stays on disk until Claude Code's own
-    /// transcript cleanup removes it, after the `cleanupPeriodDays` of the
-    /// user's Claude Code settings (30 days by default, as Claude Code 2.1
-    /// documents it). Claude Code skips that cleanup in the runtime's own
-    /// sessions, which start with `--setting-sources=`, so it happens in a
-    /// later Claude Code process that reads the user's settings.
+    /// Checkpoints keep the last saved run until the report arrives. They
+    /// contain no report task, so earlier versions can read them. If the
+    /// process ends during a report, there's no report to resume. Recovery
+    /// rejects a task that still requests one (`BuilderInvalid`).
+    ///
+    /// Dropping the call before the report arrives restores the run as on
+    /// error. The restored run retains model calls and context through the
+    /// latest report turn. Checkpoints save those calls in the cost ledger
+    /// and budgets. They count toward the run's own usage too, unless the
+    /// process ends during the report.
+    ///
+    /// Once the report arrives, the workflow records it even if the caller
+    /// drops the call during the save. If the recording task ends early (for
+    /// example, at runtime shutdown), the report stays with the run in
+    /// memory. The next checkpoint saves it and the call returns
+    /// [`WorkflowError::Channel`] explaining what happened.
+    ///
+    /// Claude Code writes the report in a copy of the session and saves a
+    /// separate transcript. If the report fails to arrive, the copy stays on
+    /// disk until Claude Code cleans up transcripts after `cleanupPeriodDays`
+    /// (30 days by default in the Claude Code 2.1 documentation). The
+    /// runtime's sessions start with `--setting-sources=` and skip cleanup. A
+    /// later Claude Code process that reads the user's settings handles it.
     pub async fn request_report(
         &self,
         previous: &AgentResult,
@@ -339,30 +341,29 @@ impl Workflow {
         .await
     }
 
-    /// The agent runs that were running when the workflow stopped (it
-    /// crashed, or its process ended), as the checkpoint it resumed from
-    /// recorded them, as `Interrupted` results carrying their tasks as last
-    /// saved, to be continued with [`recover_agent`](Self::recover_agent).
-    /// With the task journal on ([`PersistenceConfig::task_journal`], the
-    /// default), each was saved at its last safe point, so it continues
-    /// where it was. A run that stopped on its own as interrupted (a lasting
-    /// connection failure) is listed too. Runs being recovered are not.
+    /// Lists interrupted runs that you can continue with
+    /// [`recover_agent`](Self::recover_agent). Each `Interrupted` result
+    /// carries the last saved task. With [`PersistenceConfig::task_journal`]
+    /// enabled (the default), a run resumes at its last safe point.
     ///
-    /// Two kinds are listed:
-    /// - top-level runs (`task.parent` is `None`), which the host started.
-    /// - orphaned runs (`task.parent` is set), started inside another
-    ///   run's tool call (a delegated agent) that the run which started
-    ///   them can no longer resume, because it ended, or it stopped with
-    ///   that call answered (the call failed, its result named the run).
-    ///   Only the host recovers them, unless an agent resumes one first
-    ///   (`run_workflow_agent` with `resume_run`).
+    /// The list includes runs the checkpoint recorded as active when the
+    /// workflow crashed or the process ended. A run can also be interrupted
+    /// on its own, for example by a persistent connection failure. Runs
+    /// already in recovery are omitted.
     ///
-    /// A run started inside a tool call its parent still holds open is not
-    /// listed. Recovering the parent recovers it (or supersedes it, for a
-    /// completion verifier's review or a call that can't resume). Neither
-    /// is a run the host retired ([`stop_run`](Self::stop_run) with
-    /// [`RunStopIntent::Retire`]) that the process ended in its wrap-up.
-    /// `recover_agent` still takes it.
+    /// - The host started each top-level run (`task.parent` is `None`).
+    /// - An orphaned run (`task.parent` is set) started in another run's tool
+    ///   call. The parent can no longer resume it directly because it ended
+    ///   or stopped after answering that call. A failed call names the run in
+    ///   its result. Only the host recovers an orphan unless an agent resumes
+    ///   it first with `run_workflow_agent` and `resume_run`.
+    ///
+    /// A run inside a tool call that its parent still holds open is omitted.
+    /// Recovering the parent recovers that run or supersedes it if the call
+    /// can't resume or was a completion verifier's review. The list also
+    /// omits a retired run ([`stop_run`](Self::stop_run) with
+    /// [`RunStopIntent::Retire`]) if the process ended during wrap-up.
+    /// `recover_agent` still accepts it.
     pub fn interrupted_runs(&self) -> Vec<AgentResult> {
         let interrupted = self
             .context
@@ -427,9 +428,9 @@ impl Workflow {
         .await
     }
 
-    /// The recorded result of agent run `agent_run_id` (the task ID that
-    /// [`WorkflowError::UserInputRequired`] and [`WorkflowError::AgentPaused`]
-    /// carry), if it has one.
+    /// Returns the recorded result for `agent_run_id` if available. This is
+    /// the task ID in [`WorkflowError::UserInputRequired`] and
+    /// [`WorkflowError::AgentPaused`].
     pub fn agent_result(&self, agent_run_id: uuid::Uuid) -> Option<AgentResult> {
         self.context
             .agent_results
@@ -439,28 +440,32 @@ impl Workflow {
             .cloned()
     }
 
-    /// Keeps the prompt cache of `run`, an agent run that isn't running
-    /// (waiting for the user's next message, or paused), warm so its next
-    /// request with a short ping after it, the output capped where the
-    /// provider allows, the reply discarded, so the provider reads the cached
-    /// conversation and its cache lifetime starts over. A run paused with
-    /// calls that have no results yet (for a tool approval) sends its last
-    /// request again unchanged instead. A Claude Code agent pings a fork of
-    /// its session that isn't saved. A subagent's run is offered the tools of
-    /// its depth, as when it goes on. Nothing is added to the run's task or
-    /// the event log. The cost is charged to the agent like a model call's
-    /// (with `OnBudgetWarning` and `OnBudgetExceeded`) and saved at once in
-    /// the live checkpoint with the task journal, else by an automatic
-    /// checkpoint. Returns what was sent and its usage (its cache reads show
-    /// what it kept). See
-    /// [`AgentRuntime::refresh_prompt_cache`](arko_agents::AgentRuntime::refresh_prompt_cache)
-    /// for the routes it supports. Others return
-    /// `WorkflowError::Agent(ArkoAgentsError::LLM(Error::UnsupportedFeature))`.
-    /// A running run (one waiting in a host handler counts as running) and a
-    /// run started inside another run's tool call return `BuilderInvalid`,
-    /// and with a budget exceeded (the workflow's, the agent's, or a plan
-    /// window's) nothing is sent. `BudgetExceeded`, `AgentBudgetExceeded` or
-    /// `PlanBudgetExceeded`.
+    /// Refreshes the prompt cache for a run that's paused or waiting for the
+    /// user's next message. Sends the next request with a short ping so the
+    /// provider reads the cached conversation and restarts its cache
+    /// lifetime. Caps the output where supported and discards the reply. A
+    /// run paused with outstanding calls (for example, for tool approval)
+    /// resends its last request unchanged instead.
+    ///
+    /// Claude Code uses an unsaved fork of the session. A subagent gets the
+    /// tools for its depth just as it would on continuation. The refresh
+    /// leaves the task and event log unchanged.
+    ///
+    /// Returns what was sent and the usage. Cache reads show what the
+    /// provider kept. The call counts against the agent's budget like any
+    /// model call, including `OnBudgetWarning` and `OnBudgetExceeded`. With
+    /// the task journal on, the live checkpoint records the cost immediately.
+    /// Otherwise an automatic checkpoint records it.
+    ///
+    /// - For supported routes see
+    ///   [`AgentRuntime::refresh_prompt_cache`](arko_agents::AgentRuntime::refresh_prompt_cache).
+    ///   Others return
+    ///   `WorkflowError::Agent(ArkoAgentsError::LLM(Error::UnsupportedFeature))`.
+    /// - Active runs (including those waiting in a host handler) and runs
+    ///   started inside another run's tool call return `BuilderInvalid`.
+    /// - If the workflow, agent, or plan window has exceeded its budget,
+    ///   sends nothing and returns `BudgetExceeded`, `AgentBudgetExceeded`,
+    ///   or `PlanBudgetExceeded` respectively.
     pub async fn refresh_prompt_cache(
         &self,
         run: &AgentResult,
@@ -469,16 +474,16 @@ impl Workflow {
         self.engine.refresh_prompt_cache(run, &self.context).await
     }
 
-    /// Adds a run of `agent_name` holding `task`, completed, to continue
-    /// with [`continue_agent`](Self::continue_agent) like any completed run, such as
-    /// a branch of a run of this workflow or of another one
-    /// ([`Task::branch`](arko_agents::Task::branch), which gives the copy
-    /// its own run ID, and a Claude Code agent its own session forked from
-    /// the original's). The run keeps the configuration saved in `task`.
-    /// It counts as given every note posted so far, as a run started now
-    /// does. Returns `AgentNotFound` for an unregistered agent, and
-    /// `BuilderInvalid` for a task that isn't `Completed` or whose ID the
-    /// workflow has already.
+    /// Adds `task` as a completed run of `agent_name`. You can continue it
+    /// with [`continue_agent`](Self::continue_agent). For example,
+    /// [`Task::branch`](arko_agents::Task::branch) copies a run from this or
+    /// another workflow with a new run ID. For Claude Code it also forks the
+    /// session.
+    ///
+    /// The run keeps the configuration saved in `task`. As for a new run, all
+    /// notes posted so far count as delivered. Returns `AgentNotFound` for an
+    /// unregistered agent or `BuilderInvalid` if the task isn't `Completed`
+    /// or the workflow already has its ID.
     pub fn import_agent_run(
         &self,
         agent_name: &str,
@@ -603,21 +608,21 @@ impl Workflow {
             .host_message(&self.context, to, text, heading, copy_heading)
     }
 
-    /// Background subagent events include starts, reports, failures, stops,
-    /// messages, deliveries, and
-    /// [`NewsWaiting`](crate::subagents::SubagentEventKind::NewsWaiting) for
-    /// a run that isn't running and has news. Also recorded in the event
-    /// log. Their order relative to [`subscribe_events`](Self::subscribe_events)'
-    /// events isn't guaranteed.
+    /// Subscribes to background subagent events. They include starts,
+    /// reports, failures, stops, messages, deliveries, and
+    /// [`NewsWaiting`](crate::subagents::SubagentEventKind::NewsWaiting) when
+    /// news arrives for an inactive run. The event log records these too.
+    /// Their order relative to events from
+    /// [`subscribe_events`](Self::subscribe_events) isn't guaranteed.
     pub fn subscribe_subagents(
         &self,
     ) -> tokio::sync::broadcast::Receiver<crate::subagents::SubagentEvent> {
         self.context.subagents.subscribe()
     }
 
-    /// The mailbox items for agent run `agent_run_id` it hasn't received include
-    /// its subagents' reports, failures, stops and messages, oldest first.
-    /// A run that is continued gets them at its first turn boundary.
+    /// Returns undelivered mail for `agent_run_id` in order from oldest to
+    /// newest. This includes subagents' reports, failures, stops, and
+    /// messages. A continued run receives them at the first turn boundary.
     pub fn pending_news(&self, agent_run_id: uuid::Uuid) -> Vec<crate::subagents::MailItem> {
         self.context.subagents.pending(agent_run_id)
     }
@@ -630,16 +635,17 @@ impl Workflow {
         self.context.subagents.take(&self.context, agent_run_id)
     }
 
-    /// Relaunches the background subagents that were running, or queued,
-    /// when the workflow stopped (after a resume from a checkpoint), in the
-    /// background, returning their ids (`r1`, ...). Their reports reach their
-    /// leads as usual. The news that a relaunched one stopped with the
-    /// workflow, which its lead hasn't received, is withdrawn, so the lead
-    /// isn't told to restart a subagent that goes on. A subagent that isn't
-    /// relaunched waits, and a message from its lead restarts it. That
-    /// includes one whose own lead, a subagent too, is neither running nor
-    /// relaunched. It is stopped (it would report to a run that is gone),
-    /// and its lead is told.
+    /// Relaunches background subagents that were active or queued when the
+    /// workflow stopped. Call this after resuming from a checkpoint. Returns
+    /// the IDs (`r1`, ...) of the runs relaunched in the background. Their
+    /// reports reach their leads as usual. If a lead hasn't yet received news
+    /// that a relaunched run stopped with the workflow, that notice is
+    /// withdrawn.
+    ///
+    /// A subagent that didn't relaunch waits for a message from its lead to
+    /// restart it. If the lead is itself a subagent and neither active nor
+    /// relaunched, the subagent would have nobody to report to. It stays
+    /// stopped and its lead is notified.
     pub fn resume_subagents(&self) -> Vec<String> {
         self.context.subagents.resume_all(&self.context)
     }
@@ -732,47 +738,52 @@ impl Workflow {
         self.cancel_handle().stop(request)
     }
 
-    /// Stops agent run `agent_run_id` alone, for `request`'s kind and
-    /// reason, while the rest of the workflow runs on. Other runs carry on,
-    /// and new runs start as usual. `intent` says what the host means to do
-    /// with the run afterwards, and is saved with the stop
-    /// ([`StopRecord::intent`](crate::workflow::stop::StopRecord::intent)), either
-    /// [`RunStopIntent::Retire`] (removed, or replaced by another run) or
-    /// [`RunStopIntent::Relaunch`] (listed by
-    /// [`stopped_runs`](Self::stopped_runs) for [`restart`](Self::restart)).
+    /// Stops `agent_run_id` for the kind and reason in `request`. Other
+    /// workflow runs can continue or start as usual. The stop record saves
+    /// the host's
+    /// [`StopRecord::intent`](crate::workflow::stop::StopRecord::intent). Use
+    /// [`RunStopIntent::Retire`] to remove or replace a run. With
+    /// [`RunStopIntent::Relaunch`], [`stopped_runs`](Self::stopped_runs)
+    /// lists it for [`restart`](Self::restart).
     ///
-    /// With a [wrap-up](StopRequest::wrap_up), the run's tools see their
-    /// stop signal at once, and the run is told at its next turn boundary
-    /// to save its progress and call `complete_task`
-    /// ([`run_wrap_up_notice`](crate::workflow::stop::run_wrap_up_notice),
-    /// or the request's message). A completion after the notice reports
-    /// progress. Completion verifiers don't review it, and the run call
-    /// returns the result, with [`AgentResult::stopped_by`] set. When the
-    /// wrap-up's time is up first, or without a wrap-up, the run is
-    /// cancelled, within the [grace period](WorkflowBuilder::cancel_grace_period)
-    /// as a stopped workflow's agents are, and its run call returns
-    /// [`WorkflowError::AgentStopped`] (its result is `Cancelled`, with
-    /// `stopped_by` set). Neither is a failure, so `OnWorkflowFailed` doesn't
-    /// fire, `fail_fast` isn't triggered, and `run_agents_parallel` returns
-    /// the result in its place.
+    /// With a [wrap-up](StopRequest::wrap_up), tools receive the stop signal
+    /// immediately. At the next turn boundary the run gets
+    /// [`run_wrap_up_notice`](crate::workflow::stop::run_wrap_up_notice) or
+    /// the request's message asking it to save progress and call
+    /// `complete_task`. A completion after that notice is a progress report.
+    /// Completion verifiers skip it and the run call returns the result with
+    /// [`AgentResult::stopped_by`] set.
     ///
-    /// The runs inside the run's tool calls (agents it delegated to with
-    /// `run_workflow_agent`) are stopped with it, with the same request and
-    /// intent, and the run can't start new ones (one that starts all the
-    /// same, from a call already under way, takes over the stop). They are
-    /// cancelled when the run is. A delegated run stopped
-    /// alone returns its progress report to its caller, followed by a note
-    /// naming the run and saying whether the caller can resume it (not when
-    /// it was retired).
+    /// If the wrap-up expires first or the request omits it, the run is
+    /// cancelled within the same
+    /// [grace period](WorkflowBuilder::cancel_grace_period) as when a
+    /// workflow stops. The run call returns [`WorkflowError::AgentStopped`].
+    /// Its result is `Cancelled` with `stopped_by` set. Neither outcome is a
+    /// failure. Neither triggers `OnWorkflowFailed` or `fail_fast`, and
+    /// `run_agents_parallel` returns the result in its usual position.
     ///
-    /// Returns `false`, changing nothing, when the run isn't running, is a
-    /// completion verifier's review (stop the run under review instead),
-    /// the workflow is stopped, or the run is being stopped alone already
-    /// and `request` has a wrap-up too. A request without a wrap-up during
-    /// the run's wrap-up cancels it at once. The first stop's record stands.
-    /// With persistence and the task journal, the stop is saved with the
-    /// live checkpoint at once, so a resume keeps the host's intent for a
-    /// run the process ended in its wrap-up.
+    /// Runs delegated through `run_workflow_agent` get the same stop request
+    /// and intent. They are cancelled when their parent is. The parent can't
+    /// start new runs, but a run that starts from a call already in progress
+    /// inherits the stop. A delegated run stopped on its own returns a
+    /// progress report to its caller. A note after the report names the run
+    /// and says whether the caller can resume it. Retired runs can't resume
+    /// this way.
+    ///
+    /// Returns `false` without changing anything if any of these conditions
+    /// holds:
+    ///
+    /// - The run isn't active or the workflow has stopped.
+    /// - The run is a completion verifier's review. Stop the run under review
+    ///   instead.
+    /// - An individual stop is already in progress and `request` includes a
+    ///   wrap-up.
+    ///
+    /// A request without a wrap-up cancels a run already wrapping up
+    /// immediately. The first stop record stands. With persistence and the
+    /// task journal enabled, the live checkpoint saves the stop immediately.
+    /// A resume then keeps the host's intent even if the process ended during
+    /// wrap-up.
     pub fn stop_run(
         &self,
         agent_run_id: uuid::Uuid,
@@ -812,34 +823,33 @@ impl Workflow {
         self.context.run_control.is_wrapping_up()
     }
 
-    /// The runs to relaunch after resuming a stopped run (with
-    /// [`WorkflowBuilder::resume_from`]), or, while the workflow runs, after
-    /// stopping runs alone to relaunch them ([`stop_run`](Self::stop_run)
-    /// with [`RunStopIntent::Relaunch`]), in the order they were recorded,
-    /// each with how [`restart`](Self::restart) relaunches it:
-    /// - runs a stop cancelled ([`AgentResult::stopped_by`] set, status
-    ///   `Cancelled`) use [`Restart::Reopen`].
-    /// - runs that completed in a stop's wrap-up (`stopped_by` set, status
-    ///   `Completed`), started by the host, use [`Restart::Continue`].
-    /// - the [`interrupted_runs`](Self::interrupted_runs) (the process
-    ///   ended while they ran, before or during a stop) use
-    ///   [`Restart::Recover`].
+    /// Lists runs to relaunch in the order they were recorded. Use this after
+    /// resuming a stopped workflow with [`WorkflowBuilder::resume_from`] or
+    /// after stopping individual runs with [`stop_run`](Self::stop_run) and
+    /// [`RunStopIntent::Relaunch`]. Each entry specifies how
+    /// [`restart`](Self::restart) will relaunch it:
     ///
-    /// Runs the host retired ([`RunStopIntent::Retire`]) are never listed,
-    /// also when a later stop of the workflow ended them in their wrap-up.
+    /// - [`Restart::Reopen`] for a run cancelled by a stop
+    ///   ([`AgentResult::stopped_by`] set, status `Cancelled`).
+    /// - [`Restart::Continue`] for a host-started run that finished during
+    ///   wrap-up (`stopped_by` set, status `Completed`).
+    /// - [`Restart::Recover`] for
+    ///   [`interrupted_runs`](Self::interrupted_runs) if the process ended
+    ///   while they ran, before or during a stop.
     ///
-    /// A run started inside another run's tool call is listed only when
-    /// that run can no longer resume it, as for `interrupted_runs`, and
-    /// isn't listed itself. Restarting that run resumes it (a call it was
-    /// running), or its call failed naming the run, so that it can resume it
-    /// with `run_workflow_agent`'s `resume_run`. Runs running now, runs
-    /// superseded after a restart, and runs paused for the caller (which a
-    /// stop doesn't end) are not listed. A
-    /// restarted run's new result replaces its old one, so it is no longer
-    /// listed unless a stop ends it again. Runs recorded by versions from
-    /// before graceful stops have no `stopped_by`. Only their interrupted
-    /// runs are listed (continue cancelled ones with
-    /// [`reopen_agent`](Self::reopen_agent)).
+    /// Retired runs ([`RunStopIntent::Retire`]) are omitted even if a later
+    /// workflow stop ended them during wrap-up. As for `interrupted_runs`,
+    /// the list includes a run started inside a tool call only if the parent
+    /// can no longer resume it and the parent isn't listed. Restarting a
+    /// listed parent can resume its open call. If that call failed and named
+    /// the run, the parent can use `run_workflow_agent` with `resume_run`.
+    ///
+    /// The list omits active runs, runs superseded after a restart, and runs
+    /// paused for the caller (a stop doesn't end them). A new result replaces
+    /// the old one, so a restarted run disappears until another stop ends it.
+    /// Versions before graceful stops recorded no `stopped_by`, so only
+    /// interrupted runs from those versions appear. Use
+    /// [`reopen_agent`](Self::reopen_agent) for cancelled runs.
     pub fn stopped_runs(&self) -> Vec<StoppedRun> {
         let interrupted = self
             .interrupted_runs()
@@ -911,14 +921,18 @@ impl Workflow {
             .collect()
     }
 
-    /// Relaunches a run [`stopped_runs`](Self::stopped_runs) listed, as its
-    /// [`Restart`] says, using [`recover_agent`](Self::recover_agent) (without a
-    /// message, `note` is not used),
-    /// [`reopen_agent`](Self::reopen_agent) with `note` after its reopened
-    /// notice, or [`continue_agent`](Self::continue_agent) with a message
-    /// saying the workflow (or, for a run stopped alone, the run) was
-    /// stopped and has restarted, then `note`. `note` may be empty. Returns
-    /// as those do. A retired run ([`RunStopIntent::Retire`]) returns
+    /// Relaunches a run from [`stopped_runs`](Self::stopped_runs) and returns
+    /// the result of the method selected by [`Restart`]:
+    ///
+    /// - [`recover_agent`](Self::recover_agent) sends no message and ignores
+    ///   `note`.
+    /// - [`reopen_agent`](Self::reopen_agent) adds `note` after the reopening
+    ///   notice.
+    /// - [`continue_agent`](Self::continue_agent) sends a message saying the
+    ///   workflow stopped and restarted (or the run did, for an individual
+    ///   stop), followed by `note`.
+    ///
+    /// `note` may be empty. Retired runs ([`RunStopIntent::Retire`]) return
     /// `BuilderInvalid`.
     pub async fn restart(
         &self,
@@ -929,13 +943,14 @@ impl Workflow {
             .await
     }
 
-    /// [`restart`](Self::restart) with `options`. Images go with `note`
-    /// ([`ContinueOptions::images`]) when the run is reopened or continued.
-    /// A run that is recovered gets no message, so images for it are
-    /// refused (`BuilderInvalid`). Send them with the next message. Only a
-    /// continued run takes [`ContinueOptions::reconfigure`] and
-    /// [`ContinueOptions::cut_back_to`], and `continue_agent_with` cuts back a
-    /// stopped run of any status.
+    /// Calls [`restart`](Self::restart) with `options`. Reopened and
+    /// continued runs receive [`ContinueOptions::images`] with `note`.
+    /// Recovery sends no message and rejects images (`BuilderInvalid`). Send
+    /// them with the next message.
+    ///
+    /// Only a continued run accepts [`ContinueOptions::reconfigure`],
+    /// [`ContinueOptions::cut_back_to`], or a new workspace here. To cut back
+    /// a stopped run of any status, use `continue_agent_with` directly.
     pub async fn restart_with(
         &self,
         run: &StoppedRun,
@@ -975,7 +990,7 @@ impl Workflow {
         }
     }
 
-    /// Whether the run is stopped, by cancellation, a stop or a hook's
+    /// Whether the run is stopped, by cancellation, a stop, or a hook's
     /// abort.
     pub fn is_cancelled(&self) -> bool {
         self.context.run_control.is_stopped()
@@ -1136,11 +1151,11 @@ impl Workflow {
         self.context.budget.plan_limits()
     }
 
-    /// The points of each plan window the run has used so far, counted
-    /// from the levels it first saw (see [`WorkflowBuilder::plan_budget`]), or,
-    /// with several plans, the most any plan has used of each window (see
-    /// [`plan_usage_spent_of`](Self::plan_usage_spent_of)). `None` for a
-    /// window no report has shown yet.
+    /// Returns the percentage points used in each plan window since the first
+    /// reported levels (see [`WorkflowBuilder::plan_budget`]). With several
+    /// plans, returns the most any plan used in each window (see
+    /// [`plan_usage_spent_of`](Self::plan_usage_spent_of)). A window with no
+    /// report yet has value `None`.
     pub fn plan_usage_spent(&self) -> crate::budget::PlanUsageSpent {
         self.context.budget.plan_spent()
     }
@@ -1263,7 +1278,7 @@ impl Workflow {
         self.context.budget.snapshot_ledger()
     }
 
-    /// Each agent's running cost totals (billed, at list prices, tokens and
+    /// Each agent's running cost totals (billed, at list prices, tokens, and
     /// calls), without copying the ledger. See
     /// [`BudgetManager::totals_by_agent`](crate::budget::BudgetManager::totals_by_agent).
     pub fn cost_totals_by_agent(
@@ -1337,11 +1352,10 @@ impl Workflow {
         self.notes_handle().post(note)
     }
 
-    /// Posts `note` as [`post_note`](Self::post_note) does, under `id`, the
-    /// host's own key for it. Once a note with that id is posted (also before
-    /// a resume, from the checkpoint), posting it again returns that note
-    /// instead of a second one, so a host that doesn't know whether its last
-    /// post was saved can post again.
+    /// Posts `note` as [`post_note`](Self::post_note) does, using the host's
+    /// `id` as the key. Reusing an ID returns the existing note, even after
+    /// resuming from a checkpoint. The host can retry if it doesn't know
+    /// whether the last post was saved.
     pub fn post_note_once(
         &self,
         id: uuid::Uuid,
@@ -1880,27 +1894,28 @@ impl WorkflowBuilder {
         self
     }
 
-    /// Set a plan budget limiting how many percentage points of the subscription
-    /// plans' five-hour and seven-day usage windows the run may use,
-    /// counted from each window's level in the first plan usage report the
-    /// run sees (Claude Code's `rate_limit_event`, ChatGPT OAuth's usage
-    /// headers). Each plan's windows are counted separately. `five_hour`
-    /// and `seven_day` limit each plan's, and a plan's own limits
-    /// (`chatgpt`, `claude_code`) replace them for that plan. After a
-    /// window resets, the points used before the reset still count and the
-    /// new period counts from 0. Plan usage is account-wide. Reports from
-    /// every agent update the same windows of their plan, and use of the
-    /// same plan outside the run while it runs counts too. The points are
-    /// known once a request completes, so, as with a dollar budget, the
-    /// requests in flight when the limit is reached complete and can take
-    /// the run past it.
+    /// Limits the percentage points a run may use in each subscription plan's
+    /// five-hour and seven-day windows. Set `five_hour` and `seven_day` for
+    /// all plans. The `chatgpt` and `claude_code` limits override those
+    /// values for the respective plans.
+    ///
+    /// Each plan counts separately from the levels in its first usage report
+    /// (Claude Code's `rate_limit_event` or ChatGPT OAuth's usage headers).
+    /// When a window resets, the total retains points already used and the
+    /// new period starts at 0.
+    ///
+    /// Plan usage is account-wide. Every agent updates the same windows for
+    /// its plan. Other use of that plan while the run is active counts too.
+    /// Usage is known only after a request completes. As with a dollar
+    /// budget, requests in flight when the run reaches its limit can take it
+    /// over budget.
     ///
     /// Exceeding any plan's window's limit is handled as exceeding the
     /// dollar budget is (see [`budget_exceeded_policy`](Self::budget_exceeded_policy)), so
     /// by default agents are held until it is raised
     /// ([`Workflow::set_plan_budget`]). `OnBudgetExceeded` fires once per
     /// crossing, with `plan` (`chatgpt` or `claude_code`), `plan_window`
-    /// (`five_hour` or `seven_day`), `plan_points_used` and
+    /// (`five_hour` or `seven_day`), `plan_points_used`, and
     /// `plan_points_limit` in its metadata. Checkpoints record the limits
     /// and the counting, so a resumed run counts from where the run
     /// started. On resume, each limit combines with the recorded one as
@@ -1921,15 +1936,16 @@ impl WorkflowBuilder {
         self
     }
 
-    /// Under [`BudgetExceededPolicy::Pause`](crate::budget::BudgetExceededPolicy::Pause),
-    /// whether a run the host started (`run_agent` and the like) that the
-    /// budget holds waits in the call until the budget is raised with
-    /// [`Workflow::set_budget`] or [`Workflow::set_agent_budget`], as runs
-    /// inside another agent's tool call always do. Off by default. The
-    /// call returns [`WorkflowError::AgentPaused`] (cause
-    /// `BudgetExceeded`), and [`Workflow::resume_agent`] continues it once
-    /// the budget is raised. Turn it on when the host can raise the budget
-    /// while the run is live (from another task, or a UI).
+    /// Sets whether a host-started run (for example, `run_agent`) waits in
+    /// the call for a budget increase under
+    /// [`BudgetExceededPolicy::Pause`](crate::budget::BudgetExceededPolicy::Pause).
+    /// Runs inside another agent's tool call always wait.
+    ///
+    /// By default the host's call returns [`WorkflowError::AgentPaused`] with
+    /// cause `BudgetExceeded`. Raise the budget and call
+    /// [`Workflow::resume_agent`] to continue. Enable waiting if another task
+    /// or a UI can call [`Workflow::set_budget`] or
+    /// [`Workflow::set_agent_budget`] during the run.
     pub fn wait_for_budget_raise(mut self, enabled: bool) -> Self {
         self.wait_for_budget_raise = enabled;
         self
@@ -2026,24 +2042,26 @@ impl WorkflowBuilder {
     /// usage they reported that the checkpoint's cost ledger lacks is
     /// charged now.
     ///
-    /// For budget limits, the checkpoint records the limits in force when it
-    /// was written, including changes made while the run was live
-    /// ([`Workflow::set_budget`], [`Workflow::set_agent_budget`]). For the
-    /// workflow's limit and each agent's, the limit set on this builder
-    /// applies unless the recorded one is higher, which then applies. A
-    /// limit not set on the builder is none, as in a new run, whatever the
-    /// checkpoint recorded. A checkpoint written before limits were
-    /// recorded leaves the builder's. So resuming with a higher budget
-    /// raises it, and resuming with the budget the run was built with keeps
-    /// a raise made while it was live (a lowering is not kept). Each limit
-    /// of a [`plan_budget`](Self::plan_budget) (each window's, and each
-    /// plan's own) follows the same rule, and the resumed run keeps
-    /// counting plan usage from the levels the run first saw, not from the
-    /// levels at the resume. The counting of a checkpoint written before
-    /// plans were counted apart is taken over by the first plan to report.
+    /// The checkpoint records the budget limits in effect at the time of the
+    /// save, including changes from [`Workflow::set_budget`] and
+    /// [`Workflow::set_agent_budget`]. The same rules apply to the workflow
+    /// budget, each agent's budget, and every window and plan limit in
+    /// [`plan_budget`](Self::plan_budget):
+    ///
+    /// - A limit omitted from the builder stays unset even if the checkpoint
+    ///   recorded one.
+    /// - If the checkpoint has no record of a limit, the builder's value
+    ///   applies.
+    /// - If both specify a limit, the higher one applies. Resuming with the
+    ///   original budget keeps a raise made during the run but not a
+    ///   reduction.
+    ///
+    /// Plan usage continues from the levels the run first saw, not the levels
+    /// at resume. If the checkpoint predates separate counts for each plan,
+    /// the first plan to report inherits the saved count.
     ///
     /// For memory, the current configuration decides each tier's readers,
-    /// writers, limit and write mode, and the checkpoint supplies content
+    /// writers, limit, and write mode, and the checkpoint supplies content
     /// and history by tier name. A configured tier the checkpoint lacks
     /// starts as configured. A checkpoint tier matching no configured tier
     /// makes `build` fail, unless it is mapped to one with
@@ -2141,29 +2159,33 @@ impl WorkflowBuilder {
         self
     }
 
-    /// Gives `sink` the images every agent's tool calls return (a file
-    /// `read_file` shows, an MCP tool's image, Claude Code's `Read`), for a
-    /// host that shows them, keyed by the agent run (`task_id`) and the
-    /// call's `tool_call_id`, as its events name them. Events carry no image
-    /// bytes. See [`ToolImageSink`](arko_agents::ToolImageSink).
+    /// Sends images from all agents' tool calls to `sink` for display.
+    /// Sources include `read_file`, MCP tools, and Claude Code's `Read`.
+    /// Events identify each image by run (`task_id`) and `tool_call_id` but
+    /// carry no image bytes. See
+    /// [`ToolImageSink`](arko_agents::ToolImageSink).
     pub fn tool_image_sink(mut self, sink: Arc<dyn arko_agents::ToolImageSink>) -> Self {
         self.tool_image_sink = Some(sink);
         self
     }
 
-    /// Lets every agent's long tool calls move to the background as jobs of
-    /// `jobs`, which lists them while they run so the host can move them
-    /// (`TerminalManager::move_to_background`). A moved call's result reaches
-    /// its agent as a note when it ends, and `wait_for_agents` and
-    /// `wait_for_message` simply end when moved. When a subagent's run ends
-    /// (it finished, failed or was stopped), its moved calls and monitors
-    /// stop, since their notes would reach no one. Its commands keep
-    /// running. Pass the manager whose terminal tools the agents use, if
-    /// they have them. With [`subagents`](Self::subagents), the manager
-    /// also learns whether each agent's workers run, for as long as the
-    /// workflow lives, so a monitor can last while they do
-    /// (`monitor_start`'s `lasts`, see `TerminalManager::add_worker_liveness`).
-    /// Workflows that share a manager each tell it of their own. See
+    /// Lets the host move long tool calls to the background with
+    /// `TerminalManager::move_to_background`. The manager `jobs` lists
+    /// eligible calls from all agents while they run. If the agents have
+    /// terminal tools, pass the manager those tools use.
+    ///
+    /// When a background call finishes, the agent receives the result as a
+    /// note. The exceptions are `wait_for_agents` and `wait_for_message`.
+    /// Both waits end when moved. If a subagent finishes, fails, or stops,
+    /// its background calls and monitors stop too because no one would
+    /// receive their notes. Its commands keep running.
+    ///
+    /// With [`subagents`](Self::subagents), the workflow tells the manager
+    /// whether each agent has workers running. This lets a monitor last as
+    /// long as the workers do (`monitor_start`'s `lasts`, see
+    /// `TerminalManager::add_worker_liveness`). Workflows that share a
+    /// manager each report on their own workers for the lifetime of the
+    /// workflow. See
     /// [`AgentRuntime::with_background_jobs`](arko_agents::AgentRuntime::with_background_jobs).
     #[cfg(any(unix, windows))]
     pub fn background_jobs(mut self, jobs: Arc<arko_agents::terminal::TerminalManager>) -> Self {
@@ -2173,18 +2195,20 @@ impl WorkflowBuilder {
 
     /// Set the failure policy for tool result interception.
     ///
-    /// Defaults to `UseRawResult` (log a warning and continue without the
-    /// interceptor's change if interception fails). An agent's interceptors
-    /// run chained, with global interceptors, then the agent's, then its
-    /// distillers. The policy applies to each. An interceptor that fails is
-    /// retried up to the policy's attempts, without running those before it
-    /// again, and then skipped, so the next one (and the agent) gets the
-    /// output of the last one that succeeded. A failure never undoes an
-    /// earlier interceptor's work, such as a redaction. Under `InformAgent`
-    /// and `RetryThenInformAgent` the result ends with a note that an
-    /// interceptor failed. `load_skill` results are intercepted only when
-    /// the agent's `SkillsConfig::load_skill_interception` opts in, under
-    /// the policy it sets.
+    /// Defaults to `UseRawResult`. If interception fails, log a warning and
+    /// continue without that interceptor's changes.
+    ///
+    /// The policy applies to each interceptor in order. Global interceptors
+    /// run first, then the agent's interceptors, then its distillers. Only
+    /// the failing interceptor retries, up to the policy's attempt limit. If
+    /// it still fails, the chain skips it. The next interceptor and the agent
+    /// get the last successful output, preserving earlier changes like
+    /// redactions.
+    ///
+    /// `InformAgent` and `RetryThenInformAgent` append a note about the
+    /// failure to the result. For `load_skill`, interception requires the
+    /// agent to opt in through `SkillsConfig::load_skill_interception` and
+    /// uses the policy set there.
     pub fn interception_failure_policy(mut self, policy: InterceptionFailurePolicy) -> Self {
         self.interception_failure_policy = Some(policy);
         self
@@ -2281,16 +2305,17 @@ impl WorkflowBuilder {
         self
     }
 
-    /// How long `wait_for_message` waits at most, for every agent without its
-    /// own setting ([`agent_wait_for_message_timeout`](Self::agent_wait_for_message_timeout)).
-    /// Defaults to [`WaitForMessageTimeout::Auto`], just inside the agent's
-    /// prompt-cache lifetime, so the request after a wait still finds the
-    /// prompt cached, at 4 minutes 30 seconds, 27 minutes over ChatGPT OAuth, or
-    /// 54 minutes with Anthropic's 1-hour TTL. An agent waits longer by
-    /// calling the tool again. A
-    /// `Duration` sets a fixed limit, more than zero and at most 24 hours. A
-    /// wait never runs past a known cache lifetime, so a fixed limit longer
-    /// than what is left of it is cut to that.
+    /// Sets the maximum wait for `wait_for_message` unless the agent has its
+    /// own
+    /// [`agent_wait_for_message_timeout`](Self::agent_wait_for_message_timeout).
+    /// The default [`WaitForMessageTimeout::Auto`] ends the wait just before
+    /// the prompt cache expires so the next request can reuse it. The wait is
+    /// 4 minutes 30 seconds, 27 minutes over ChatGPT OAuth, or 54 minutes
+    /// with Anthropic's 1-hour TTL.
+    ///
+    /// A fixed `Duration` must be positive and at most 24 hours. The
+    /// remaining cache lifetime limits every wait when known. An agent can
+    /// call the tool again to wait longer.
     pub fn wait_for_message_timeout(mut self, timeout: impl Into<WaitForMessageTimeout>) -> Self {
         self.wait_timeouts.workflow = timeout.into();
         self
@@ -2314,26 +2339,27 @@ impl WorkflowBuilder {
         self
     }
 
-    /// How agents' tool-approval requests are answered. **The default,
-    /// [`ApprovalPolicy::ApproveAll`](crate::policy::ApprovalPolicy::ApproveAll),
-    /// approves every call**, including calls an agent's configuration marks
-    /// for approval and paths outside the workspace under
-    /// `PathSafetyPolicy::RequireApproval`, so the workflow runs without
-    /// human input (the first such call of each agent is logged as a
-    /// warning). `RespectAgentConfig` pauses the agent for the caller.
-    /// `Handler` decides each call in-process.
+    /// Sets how the workflow handles tool approval requests. **The default
+    /// [`ApprovalPolicy::ApproveAll`](crate::policy::ApprovalPolicy::ApproveAll)
+    /// approves every call** without human input. This includes calls marked
+    /// for approval in the agent configuration and paths outside the
+    /// workspace under `PathSafetyPolicy::RequireApproval`. The workflow logs
+    /// a warning on each agent's first such call.
+    ///
+    /// `RespectAgentConfig` pauses the agent for the caller. `Handler`
+    /// decides each call in-process.
     pub fn approval_policy(mut self, policy: crate::policy::ApprovalPolicy) -> Self {
         self.approval_policy = policy;
         self
     }
 
-    /// How agents' error-recovery pauses are answered. **The default,
-    /// [`ErrorRecoveryPolicy::Automatic`](crate::policy::ErrorRecoveryPolicy::Automatic),
-    /// recovers without an attempt limit** from errors that may pass
-    /// (outages, rate limits, plan usage limits, which it waits out) and
-    /// fails the run clearly on errors that won't. `Limited { max }` caps
-    /// the automatic recoveries, and `ReturnToCaller` pauses the agent for
-    /// the caller at every error-recovery pause.
+    /// Sets how to handle error-recovery pauses. **The default
+    /// [`ErrorRecoveryPolicy::Automatic`](crate::policy::ErrorRecoveryPolicy::Automatic)
+    /// has no attempt limit.** It waits out temporary failures (outages, rate
+    /// limits, and plan usage limits) and fails the run with an error for
+    /// permanent failures. `Limited { max }` caps automatic recoveries.
+    /// `ReturnToCaller` pauses for the caller at every error-recovery
+    /// decision.
     pub fn error_recovery_policy(mut self, policy: crate::policy::ErrorRecoveryPolicy) -> Self {
         self.error_recovery_policy = policy;
         self
@@ -2348,12 +2374,13 @@ impl WorkflowBuilder {
         self
     }
 
-    /// When enabled (off by default), in `run_agents_parallel`, the first agent that
-    /// fails stops the others (each is cancelled, winding down within the
-    /// cancel grace period), agents not started yet don't start, and the
-    /// call returns that failure. A pause is not a failure, including a
-    /// completion its verifier could not review. Off, every agent
-    /// runs to its end and the first failure in input order is returned.
+    /// Stops `run_agents_parallel` at the first failure. Active agents are
+    /// cancelled within the grace period, pending agents don't start, and the
+    /// call returns the failure. Pauses don't count as failures, even when a
+    /// verifier couldn't review a completion.
+    ///
+    /// Off by default. All agents then run to completion and the call returns
+    /// the first failure in input order.
     pub fn fail_fast(mut self, enabled: bool) -> Self {
         self.parallel.fail_fast = enabled;
         self
@@ -3254,13 +3281,14 @@ fn validate_resumed_agent_configs(
     Ok(())
 }
 
-/// Whether interrupted run `result` is superseded, not run again, when the
-/// run that started it is recovered (see `WorkflowEngine::recover_at`), namely when its
-/// parent is interrupted and holds the call it ran in open without resuming
-/// it (a completion verifier's review, a call the host answered with its
-/// own output), or its parent is superseded itself. A run whose parent
-/// resumes it is superseded only with its parent, and an orphaned run (its
-/// parent ended, or answered the call) is not.
+/// Checks whether recovering the parent supersedes interrupted run `result`
+/// instead of rerunning it (see `WorkflowEngine::recover_at`). An interrupted
+/// parent supersedes a child if it still has the call open but won't resume
+/// it. Examples include a completion verifier's review and a call answered by
+/// the host.
+///
+/// A child the parent would resume is superseded only if the parent is too.
+/// An orphan (the parent ended or answered the call) isn't superseded.
 fn superseded_on_recovery(
     result: &AgentResult,
     by_id: &HashMap<uuid::Uuid, &AgentResult>,

@@ -304,9 +304,9 @@ impl Task {
         self.record_held_ids(0, ids);
     }
 
-    /// The host's ids of what the conversation holds whole, by its records,
-    /// in order and once each, without those of items still pending. A
-    /// handover's report covers them (see
+    /// Returns the host IDs of items recorded in full in the conversation.
+    /// Lists each ID once in record order and skips pending items. The
+    /// handover report covers the returned IDs (see
     /// [`HandoverSeed::ids`](crate::handover::HandoverSeed::ids)).
     pub fn recorded_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
@@ -354,11 +354,11 @@ impl Task {
         Holding::NotHeld
     }
 
-    /// What only text can say of what the task holds, for a host to search
-    /// as it did before tasks kept ids, namely the pending items saved as bare
-    /// text, the messages that hold such items, and the messages from before
-    /// [`context_records_from`](Self::context_records_from) (all of them for
-    /// a task saved before records existed).
+    /// Returns the text a host must search when it can't look up an item by
+    /// ID. This includes pending items saved as bare text, messages
+    /// containing such items, and messages before
+    /// [`context_records_from`](Self::context_records_from). For tasks saved
+    /// before records existed, that includes all messages.
     pub fn unidentified_context(&self) -> UnidentifiedContext<'_> {
         let messages = &self.conversation.messages;
         let from = self

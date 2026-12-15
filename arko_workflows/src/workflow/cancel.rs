@@ -194,7 +194,7 @@ pub(crate) enum RunStopBegun {
     Cancelled,
 }
 
-/// The stop state of one run, shared by the engine, tools and handles.
+/// The stop state of one run, shared by the engine, tools, and handles.
 pub(crate) struct RunControl {
     state: watch::Sender<Option<Cancellation>>,
     /// Command channels of the run's agents, to tell them to stop at once.
@@ -359,14 +359,16 @@ impl RunControl {
         self.agents.lock().remove(&task_id);
     }
 
-    /// Records agent run `task_id` as running from its launch (`review` means a
-    /// completion verifier's review, `parent` is the run inside whose tool
-    /// call it runs), and returns the stop signal its tools see, and the
-    /// launch's number for [`unregister`](Self::unregister). The signal
-    /// fires when the workflow starts stopping (at once if it has), and when
-    /// the run's own stop begins. A run started inside the tool call of a
-    /// run being stopped alone (other than a review) is stopped with it. It
-    /// takes over that stop, and is cancelled at once if that run is.
+    /// Registers `task_id` as active from launch. `review` identifies a
+    /// completion verifier's review and `parent` identifies the run whose
+    /// tool call started this one. Returns the tools' stop signal and the
+    /// launch number for [`unregister`](Self::unregister).
+    ///
+    /// The signal fires when the workflow or run starts stopping, immediately
+    /// if the workflow is already stopping. Except for reviews, a child
+    /// launched inside a tool call inherits any individual stop of its
+    /// parent. If the parent is already cancelled, the child is cancelled
+    /// immediately.
     pub fn begin_run(
         &self,
         task_id: uuid::Uuid,
@@ -1030,7 +1032,7 @@ impl WorkflowCancelHandle {
         }
     }
 
-    /// Whether the run is stopped, by cancellation, a stop or a hook's abort
+    /// Whether the run is stopped, by cancellation, a stop, or a hook's abort
     /// (`false` during a graceful stop's wrap-up, see [`is_stopping`](Self::is_stopping)).
     pub fn is_cancelled(&self) -> bool {
         self.control.is_stopped()

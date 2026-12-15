@@ -143,7 +143,7 @@ pub struct LoadedSkill {
     pub resources: HashMap<String, String>,
 
     /// Human-readable label indicating where this skill was loaded from,
-    /// `workspace:<path>`, `global:<path>` or `embedded`.
+    /// `workspace:<path>`, `global:<path>`, or `embedded`.
     pub source_label: String,
 }
 
@@ -203,10 +203,10 @@ pub struct SkillScan {
     /// content. One that isn't listed still loads by name. False for one
     /// that can't be read.
     pub listed: bool,
-    /// Why it isn't loaded, if it isn't. That may be why it is invalid or
-    /// can't be read, its source's `include` or `exclude` list, a skill
-    /// with the same content loaded before it, the config's `only` list or
-    /// `subagent` setting, or, for an embedded skill, the folder skill with
-    /// its name that replaces it.
+    /// Reason a skill was skipped, if any. The skill may be invalid,
+    /// unreadable, excluded by the source's `include` or `exclude` list, or
+    /// filtered by `only` or `subagent`. Other reasons are a previously
+    /// loaded skill with identical content or a folder skill replacing an
+    /// embedded skill of the same name.
     pub skipped: Option<String>,
 }

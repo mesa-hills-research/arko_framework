@@ -78,19 +78,23 @@ impl LLMClient {
     /// - Google uses `GOOGLE_API_KEY`, else `GEMINI_API_KEY`.
     /// - OpenRouter uses `OPENROUTER_API_KEY`.
     ///
-    /// ChatGPT OAuth refresh tokens rotate. A refresh makes the refresh token
-    /// in the environment stop working. When `OPENAI_OAUTH_REFRESH_TOKEN` is
-    /// the one the Codex `auth.json` holds (`$CODEX_HOME/auth.json`, else
-    /// `~/.codex/auth.json`, compared by SHA-256 fingerprint, for the same
-    /// account), the client uses that file as its credential store instead,
-    /// as [`with_codex_auth_file`](Self::with_codex_auth_file) does, so
-    /// rotated tokens are written back and Codex stays signed in (logged at
-    /// info level). Otherwise rotated tokens are kept in memory only, and the
-    /// first rotation logs a warning. Save them from
-    /// [`openai_chatgpt_oauth_credentials`](Self::openai_chatgpt_oauth_credentials),
-    /// or load credentials with [`CodexAuthFile`](crate::codex_auth::CodexAuthFile)
-    /// and [`with_codex_auth_file`](Self::with_codex_auth_file). Without a
-    /// refresh token the access token is used until the server rejects it.
+    /// ChatGPT OAuth refresh tokens rotate. After a refresh, the token in the
+    /// environment no longer works. The client checks whether
+    /// `OPENAI_OAUTH_REFRESH_TOKEN` matches the token for the same account in
+    /// Codex's `auth.json`. It compares SHA-256 fingerprints and looks in
+    /// `$CODEX_HOME/auth.json` or, by default, `~/.codex/auth.json`.
+    ///
+    /// On a match the client uses the file as its credential store, as
+    /// [`with_codex_auth_file`](Self::with_codex_auth_file) does. It logs
+    /// this at info level and saves rotated tokens to the file so Codex stays
+    /// signed in. Otherwise the client keeps rotated tokens only in memory
+    /// and logs a warning on the first rotation. Save them from
+    /// [`openai_chatgpt_oauth_credentials`](Self::openai_chatgpt_oauth_credentials)
+    /// or load credentials with
+    /// [`CodexAuthFile`](crate::codex_auth::CodexAuthFile) and
+    /// [`with_codex_auth_file`](Self::with_codex_auth_file). Without a
+    /// refresh token the client uses the access token until the server
+    /// rejects it.
     ///
     /// The library reads no environment variables unless this is called. The
     /// Codex `auth.json` is read only when `OPENAI_OAUTH_REFRESH_TOKEN` is set.
@@ -99,7 +103,7 @@ impl LLMClient {
     }
 
     /// [`from_env`](Self::from_env), reading each variable (and, to locate
-    /// the Codex `auth.json`, `CODEX_HOME`, `HOME` and `USERPROFILE`) through
+    /// the Codex `auth.json`, `CODEX_HOME`, `HOME`, and `USERPROFILE`) through
     /// `lookup`. A lookup that returns `None` for some names hides them. An
     /// application that takes ChatGPT OAuth credentials from a file can hide
     /// the `OPENAI_OAUTH_*` variables so they are not read at all.
@@ -302,10 +306,11 @@ impl LLMClient {
         }
     }
 
-    /// The OpenAI client the OAuth methods act on, one set with
-    /// [`set_openai_client`](Self::set_openai_client), else the configured
-    /// one, or, with a ChatGPT account list, the account the next request
-    /// would go to. (Clones share the credentials.)
+    /// Returns the OpenAI client used by the OAuth methods. A client set
+    /// through [`set_openai_client`](Self::set_openai_client) takes
+    /// precedence over the configured client. With a ChatGPT account list the
+    /// configured client is the one that would handle the next request.
+    /// Clones share credentials.
     fn openai(&self) -> Option<providers::openai::OpenAIClient> {
         if let Some(client) = self.set_openai() {
             return Some(client);
@@ -331,7 +336,7 @@ impl LLMClient {
     /// Applies the OpenAI settings made on this `LLMClient`. Settings left
     /// unset keep the OpenAI client's own, so a client installed with
     /// [`with_openai_client`](Self::with_openai_client) keeps its trace,
-    /// hook, originator and User-Agent.
+    /// hook, originator, and User-Agent.
     fn configure_openai(
         &self,
         mut client: providers::openai::OpenAIClient,
@@ -667,13 +672,15 @@ impl LLMClient {
     /// the credential lock, after re-reading the credential store (such as a
     /// Codex `auth.json`), so concurrent calls refresh once.
     ///
-    /// Returns `Ok(Some(_))` when this call installed new credentials
-    /// (refreshed, or adopted from the credential store), and `Ok(None)` when
-    /// the credentials don't expire within `margin` (including ones another
-    /// caller just refreshed) and for API-key and unconfigured clients.
-    /// Credentials without a refresh token are used until the server rejects
-    /// them. This returns `Ok(None)` for them, and the rejected request fails
-    /// with [`Error::AuthenticationFailed`]. See
+    /// Returns `Ok(Some(_))` if this call refreshed the credentials or
+    /// adopted new ones from the credential store. Returns `Ok(None)` for
+    /// API-key and unconfigured clients or if the credentials won't expire
+    /// within `margin`. That includes credentials another caller just
+    /// refreshed.
+    ///
+    /// Without a refresh token, this method returns `Ok(None)`. The client
+    /// keeps using the credentials until the server rejects them. The
+    /// rejected request fails with [`Error::AuthenticationFailed`]. See
     /// [`OpenAIClient::refresh_oauth_token_if_expiring`](providers::openai::OpenAIClient::refresh_oauth_token_if_expiring).
     pub async fn refresh_openai_oauth_token_if_expiring(
         &self,
@@ -695,7 +702,7 @@ impl LLMClient {
 
     /// Configures OpenRouter with an API key and default options. See
     /// [`with_openrouter_client`](Self::with_openrouter_client) for a client
-    /// with default options, attribution or a different base URL.
+    /// with default options, attribution, or a different base URL.
     pub fn with_openrouter_api_key(self, key: &str) -> Self {
         self.with_openrouter_client(providers::openrouter::OpenRouterClient::new(key))
     }
@@ -814,7 +821,7 @@ impl LLMClient {
 
     /// The ChatGPT account list installed with
     /// [`with_chatgpt_accounts`](Self::with_chatgpt_accounts), for its
-    /// statuses, [`check_now`](providers::openai::ChatGptAccounts::check_now)
+    /// statuses, [`check_now`](providers::openai::ChatGptAccounts::check_now),
     /// and [`mark_usable`](providers::openai::ChatGptAccounts::mark_usable).
     /// Clones of this `LLMClient` share it.
     pub fn chatgpt_accounts(&self) -> Option<&providers::openai::ChatGptAccounts> {
@@ -855,9 +862,9 @@ impl LLMClient {
     /// already going on. Requests in flight finish with the client they
     /// started with.
     ///
-    /// Each clone's OpenAI settings (trace, hook, `originator`,
-    /// `User-Agent`, the stream idle timeout) are applied to it where they are
-    /// set, as [`with_openai_client`](Self::with_openai_client) applies them.
+    /// Each clone applies its own OpenAI settings when set, just as
+    /// [`with_openai_client`](Self::with_openai_client) does. This covers the
+    /// trace, hook, `originator`, `User-Agent`, and stream idle timeout.
     pub fn set_openai_client(&self, client: providers::openai::OpenAIClient) {
         self.write_set_clients().openai = Some(client);
     }

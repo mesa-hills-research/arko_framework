@@ -541,13 +541,12 @@ impl WorkflowServices {
         }
     }
 
-    /// What a `run_workflow_agent` call that failed tells `caller` about
-    /// agent run `run`, which it ran and which did not finish (or what a
-    /// call that succeeded adds to the summary of a run that completed
-    /// after a stop's wrap-up notice), the run's id and agent, and how to
-    /// resume it (or that the host recovers it, when the caller may not run
-    /// its agent). `None` for a run that can't be resumed with a message,
-    /// or is running.
+    /// Builds a note for `caller` when `run_workflow_agent` fails before
+    /// `run` finishes. A successful call adds the same note to the summary if
+    /// the run completed after a stop's wrap-up notice. The note identifies
+    /// the run and agent and explains how to resume it. If the caller can't
+    /// run that agent, the note says the host recovers it. Returns `None` for
+    /// an active run or one that can't resume with a message.
     fn unfinished_note(&self, caller: &str, run: &AgentResult) -> Option<String> {
         let context = self.context.upgrade()?;
         if context.registry.is_running(run.agent_run_id) {

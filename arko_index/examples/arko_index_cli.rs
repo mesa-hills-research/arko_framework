@@ -1,12 +1,16 @@
-//! Command-line interface to arko_index with `chunk`, `outline`, `index`/`search`,
-//! `index2`/`search2` (lexical, dense or hybrid), `embed` and `status`, `watch`,
-//! `watch2` (Linux) and `bench-scan` (Unix). Run
-//! `cargo run --release -p arko_index --example arko_index_cli -- --help`, and the
-//! `docs/arko_index-reference.md` describes the commands, the file selection flags and
+//! Command-line interface to arko_index. Use `chunk` and `outline` to inspect
+//! source, `index` and `search` for the original index, and `index2` and
+//! `search2` for lexical, dense, or hybrid search. Other commands include
+//! `embed`, `status`, `watch`, `watch2` (Linux), and `bench-scan` (Unix).
+//!
+//! Run
+//! `cargo run --release -p arko_index --example arko_index_cli -- --help`.
+//! See `docs/arko_index-reference.md` for commands, file selection flags, and
 //! the protocol.
-//! Embedding with Voyage goes through arko_ai (`support/voyage.rs`) and needs
-//! `VOYAGE_API_KEY`. Local models (`--embed local`, `support/local.rs`) need
-//! `--features local-embed`.
+//!
+//! Voyage embeddings use arko_ai (`support/voyage.rs`) and require
+//! `VOYAGE_API_KEY`. Local models (`--embed local`, `support/local.rs`)
+//! require `--features local-embed`.
 mod support;
 
 use arko_index::{
@@ -340,10 +344,11 @@ fn rules_changed_note() {
     );
 }
 
-/// The embedding settings of an `index2` run come from `--no-embed` (lexical, and forget the
-/// saved settings), or one of `--embed-config FILE` and `--embed MODEL`, else the
-/// index's saved `dense.json`, then `--dimensions`, `--embed-text`, `--quantize`,
-/// `--vector-index` and `--max-embed-tokens`.
+/// Selects embedding settings for `index2`. Use `--no-embed` for lexical
+/// search and to forget saved settings. Otherwise specify
+/// `--embed-config FILE` or `--embed MODEL` to override the index's saved
+/// `dense.json`. Then apply `--dimensions`, `--embed-text`, `--quantize`,
+/// `--vector-index`, and `--max-embed-tokens`.
 fn dense_config(state: &Path, f: &Flags) -> Result<Option<DenseConfig>, Error> {
     if f.no_embed {
         if f.embed.is_some() || f.embed_config.is_some() {
@@ -369,7 +374,7 @@ fn dense_config(state: &Path, f: &Flags) -> Result<Option<DenseConfig>, Error> {
         config
     } else if let Some(spec) = &f.embed {
         let embedder = support::descriptor_for(spec, f.dimensions)?;
-        // A new model keeps the saved quantization, vector index, cap and embedded text
+        // A new model keeps the saved quantization, vector index, cap, and embedded text
         // unless they are given.
         match saved {
             Some(saved) => DenseConfig::new(embedder)
@@ -962,7 +967,7 @@ fn run() -> Result<(), Error> {
             } else {
                 let file = chunk_file_with_metadata(root, &options)?;
                 if file.chunks.is_empty() && file.metadata.is_none() {
-                    // Say why a single file produced nothing (empty, binary or not UTF-8).
+                    // Say why a single file produced nothing (empty, binary, or not UTF-8).
                     let bytes = std::fs::read(root)?;
                     if bytes.contains(&0) {
                         eprintln!("arko_index: skipped (binary): {}", root.display());

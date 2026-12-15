@@ -19,7 +19,7 @@
 //!
 //! A model is a registered id (see `models`), an alias of one, or an
 //! OpenRouter slug (anything with a `/`). The flags are parsed here, and which
-//! efforts, levels, budgets and parameters a model accepts is checked by the
+//! efforts, levels, budgets, and parameters a model accepts is checked by the
 //! library when the request is built.
 
 use arko_ai::{
@@ -560,10 +560,11 @@ fn build_config(model: &Model, args: &GenerationArgs) -> Result<GenerationConfig
     Ok(config)
 }
 
-/// The thinking budget `--reasoning` gives Claude models that need a manual
-/// one, half of the output limit, so the answer has room, between the API's
-/// minimum of 1,024 and 16,000 tokens. (With an output limit of 1,024 or
-/// less the budget can't be below it, and the request is rejected.)
+/// Sets a manual thinking budget for Claude models that need one with
+/// `--reasoning`. Reserves half the output limit for thinking to leave room
+/// for the reply. The budget ranges from the API minimum of 1,024 to 16,000
+/// tokens. An output limit of 1,024 or less leaves no valid budget below it,
+/// so the request fails.
 fn default_claude_budget(model: &Model, max_tokens: Option<usize>) -> usize {
     let limit = max_tokens.unwrap_or(model.max_output_tokens);
     (limit / 2).clamp(1024, 16_000)

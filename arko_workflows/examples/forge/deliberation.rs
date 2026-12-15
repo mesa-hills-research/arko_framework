@@ -1,5 +1,5 @@
 //! With deliberation, one-way-door decisions are proposed independently,
-//! criticised, answered, tested and ruled on, instead of being made in one
+//! criticised, answered, tested, and ruled on, instead of being made in one
 //! turn of the architect. See `README.md` ("Deliberation").
 //!
 //! The architect frames a decision with `request_deliberation` and ends its

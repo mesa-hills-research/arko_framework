@@ -179,7 +179,7 @@ struct Opened {
     display_name: Option<String>,
 }
 
-/// The CLI, profile and relay of a single run. The host's gate and tool
+/// The CLI, profile, and relay of a single run. The host's gate and tool
 /// runner are shared with Claude Code, not part of the relay.
 pub(super) struct AntigravityRun {
     client: agy::AcpClient,
@@ -444,7 +444,7 @@ impl Launch {
     }
 
     /// Opens the session and sets its model and thought level. Returns its
-    /// ID, its plan and the model's name.
+    /// ID, its plan, and the model's name.
     async fn prepare(
         &self,
         client: &agy::AcpClient,

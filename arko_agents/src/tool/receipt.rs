@@ -20,13 +20,13 @@ pub struct EditReceipt {
     /// [`EDIT_RECEIPT_CONTEXT`] unchanged lines on each side.
     pub hunks: Vec<EditHunk>,
     /// Lines or changes were left out to keep it within its limits
-    /// ([`EDIT_RECEIPT_LINES`], [`EDIT_RECEIPT_BYTES`] and
+    /// ([`EDIT_RECEIPT_LINES`], [`EDIT_RECEIPT_BYTES`], and
     /// [`EDIT_RECEIPT_LINE_BYTES`]).
     #[serde(default)]
     pub truncated: bool,
 }
 
-/// One stretch of an edit, its unchanged, removed and added lines in order.
+/// A section of an edit with unchanged, removed, and added lines in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditHunk {
     /// The line its first line was on before the edit, numbered from 1.

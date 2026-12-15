@@ -42,7 +42,7 @@ impl Detector {
     }
 }
 
-/// `text` without terminal escape sequences (CSI, OSC and the other
+/// `text` without terminal escape sequences (CSI, OSC, and the other
 /// `ESC`-introduced controls), with cursor-forward moves (`CSI n C`, which
 /// ConPTY uses for runs of spaces) replaced by the spaces they stand for.
 pub(super) fn strip_escapes(text: &str) -> String {

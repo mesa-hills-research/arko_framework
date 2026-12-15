@@ -128,7 +128,7 @@ fn foreign_settings(model: &Model) -> Vec<&'static Setting> {
             &OPENROUTER,
         ],
         Provider::Antigravity => vec![],
-        // Claude Code takes the reasoning effort, fast mode and the cache
+        // Claude Code takes the reasoning effort, fast mode, and the cache
         // TTL, and it decides the rest itself.
         Provider::ClaudeCode => vec![
             &VERBOSITY,

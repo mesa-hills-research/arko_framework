@@ -1,6 +1,6 @@
 //! Unit tests for request JSON per mapping rule (including what is omitted),
 //! catalog parsing and validation, response and stream parsing (fixtures
-//! follow OpenRouter's documented examples), errors, usage and cost.
+//! follow OpenRouter's documented examples), errors, usage, and cost.
 
 use super::request::{INTERLEAVED_THINKING_BETA, STRUCTURED_OUTPUTS_BETA};
 use super::response::{self, DetailsMerger, ReportedUsage, ResponseContext};

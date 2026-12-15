@@ -7,7 +7,7 @@
 //! ([`PromptCacheLifetime::longest_wait`], the lifetime less its margin). The
 //! runtime works out the anchor once, when it first sees the response, and
 //! puts it in the [`PromptCacheWindow`] of every call the response makes.
-//! `terminal_control wait`, `wait_for_message` and `wait_for_agents` all take
+//! `terminal_control wait`, `wait_for_message`, and `wait_for_agents` all take
 //! the deadline from there ([`PromptCacheWindow::deadline`]). No wait works
 //! out a request's age on its own, so no wait can give a request more time
 //! than another.
@@ -34,7 +34,7 @@
 //!   That is sent between turns, when no main request runs. A note the user
 //!   typed is sent at a hook, possibly queued for a later boundary, so it
 //!   never counts. Nor does a compaction.
-//! - A hook request, a permission request or an arko tool's result counts
+//! - A hook request, a permission request, or an arko tool's result counts
 //!   when it is for a tool call the main conversation announced in its latest
 //!   response. A call that isn't announced (a subagent's, an old one, or one
 //!   whose hook came before its announcement) is ignored. Its time is the
@@ -264,7 +264,7 @@ mod tests {
 
     /// A deadline too far from the anchor to count sets no bound, which is
     /// the opposite of a missing anchor. Nothing panics, through the
-    /// deadline, the cap and the time the cache lapses, for any lifetime.
+    /// deadline, the cap, and the time the cache lapses, for any lifetime.
     #[test]
     fn a_deadline_too_far_to_count_sets_no_bound() {
         let start = Instant::now();

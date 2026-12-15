@@ -381,12 +381,11 @@ async fn a_task_run_again_estimates_from_its_saved_usage() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// Results that may fit are sent as they are, however full the context.
-/// A small result in a nearly full context (it was once replaced by a
-/// larger notice), and a large file that fits by the provider's count
-/// though a calibrated estimate says it doesn't (365,873 bytes of Rust,
-/// about 76,000 o200k tokens, after a request of 184,944 tokens, under the
-/// 272,000-token limit of ChatGPT OAuth).
+/// Send results unchanged whenever they might fit. A small result in a nearly
+/// full context shouldn't grow into a larger notice. A large file may fit by
+/// the provider's count even if a calibrated estimate says otherwise. Here
+/// 365,873 bytes of Rust (about 76,000 o200k tokens) follow a request of
+/// 184,944 tokens and still fit ChatGPT OAuth's 272,000-token limit.
 #[tokio::test]
 async fn results_that_may_fit_are_sent_whole() {
     let directory = workspace();
@@ -589,10 +588,10 @@ async fn with_the_guard_off_results_go_in_whole() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// The notice names terminal commands on the file when the agent has a
-/// terminal, read_file's line ranges when they are on and it has none, and
-/// otherwise asks for less. read_file's description points to the terminal
-/// for large files when a terminal is offered.
+/// With a terminal, the notice suggests commands to run on the file and
+/// `read_file` points to the terminal for large files. Without a terminal,
+/// the notice suggests `read_file` line ranges if enabled. Otherwise it asks
+/// for less.
 #[tokio::test]
 async fn the_notice_points_to_the_terminal_or_to_line_ranges_or_asks_for_less() {
     let directory = workspace();
@@ -731,11 +730,10 @@ async fn the_handover_check_counts_the_turns_results() {
     std::fs::remove_dir_all(directory).unwrap();
 }
 
-/// The provider still finds the request over the model's input limit. The
-/// largest result added since the last answered request is shortened and
-/// the request sent again, twice at most (a preview, then the notice
-/// alone), then the task pauses on the error, its kind recorded, and a
-/// rejected recovery fails it with that kind.
+/// If the provider still reports overflow, shorten the largest result since
+/// the last answered request. Retry twice at most, first with a preview and
+/// then with just the notice. Further overflow pauses the task with the error
+/// kind recorded. Rejecting recovery fails the task with that kind.
 #[tokio::test]
 async fn an_overflow_is_recovered_from_twice_at_most_then_fails_with_its_kind() {
     let directory = workspace();
@@ -832,11 +830,10 @@ impl crate::handover::HandoverHook for Replaced {
     }
 }
 
-/// When shortening can't bring the request under the limit, an agent that
-/// hands over leaves out the step that made it too large (the reply and
-/// its results) and gives its report from the conversation of the last
-/// answered request, told that the step was left out. The fresh
-/// conversation goes on. (Without `handover`, the error stands, as above.)
+/// If shortening can't fix overflow, hand over without the step that caused
+/// it (the reply and its results). Tell the model about the omission and
+/// request a report from the conversation at the last answered request. The
+/// fresh conversation continues. Without `handover` the error stands.
 #[tokio::test]
 async fn an_overflow_shortening_cant_fix_hands_over_without_the_step() {
     handover_after_overflow(true).await;

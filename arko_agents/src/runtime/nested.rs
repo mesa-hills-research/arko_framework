@@ -221,38 +221,38 @@ pub enum NestedOutcome {
     /// that would wait for approval is refused), the execution middleware,
     /// and checks inside the tool ([`ToolError::Refused`](crate::tool::ToolError::Refused)).
     Refused(String),
-    /// The middleware failed, cancelled or paused the task at the call, with
+    /// The middleware failed, cancelled, or paused the task at the call, with
     /// its message. The task does the same at the outer call once that
     /// returns, so the outer call should return now. Later calls are
     /// answered this way too.
     Halted(String),
 }
 
-/// Calls the agent's tools from inside a call, as
-/// [`TaskContext::nested`](crate::tool::TaskContext::nested) gives it to
-/// the tool being run. Each call is checked as a call of the model's is,
-/// and the checks are shared with the native loop's.
+/// Access to the agent's tools from inside another tool call. The runtime
+/// supplies it through
+/// [`TaskContext::nested`](crate::tool::TaskContext::nested). Nested calls
+/// share the native loop's checks for model calls.
 ///
 /// 1. The tool is one the task's configuration offers or lists as reached
 ///    only from inside a call
 ///    ([`nested_only_tool_names`](crate::agent_config::AgentToolConfig::nested_only_tool_names)),
 ///    and not one of [`NEVER_NESTED`] or the calling tool itself.
-/// 2. Its paths pass the path policy, and it needs no approval. A call
-///    that would wait for approval (the tool isn't auto-approved, or a path
-///    outside the workspace asks for it) is refused at once, with a message
-///    to call the tool directly, unless the tool is reached only from
+/// 2. The call must satisfy the path policy and require no approval. A tool
+///    without automatic approval or a path outside the workspace can require
+///    approval. In that case the runtime refuses the call immediately and
+///    asks the agent to call the tool directly unless it's available only
 ///    inside a call.
-/// 3. The execution middleware's `before` and `after` see it, so every hook
-///    judges it. A decision that fails, cancels or pauses the task at it
-///    does so at the outer call.
-/// 4. It runs under its tool's own time limit, with a [`TaskContext`](crate::tool::TaskContext) of
-///    its own, a new call ID and the outer call's stop signal. Its own
-///    stop fires too when the call is dropped before its tool returns, so
-///    work the tool left on a thread of its own ends with it. It doesn't
-///    move to the background, and it gets no `nested` of its own. Its
-///    `context_arrived` is the outer call's, so a call that waits ends as
-///    the outer call would, with its usual result, and the outer call
-///    decides when to return so the model reads what arrived.
+/// 3. Every execution middleware hook sees the call through `before` and
+///    `after`. Any decision to fail, cancel, or pause the task takes effect at
+///    the outer call.
+/// 4. The call gets its tool's own time limit, a new call ID, a separate
+///    [`TaskContext`](crate::tool::TaskContext), and the outer call's stop
+///    signal. Dropping the call before the tool returns fires its own stop
+///    signal too so work on a separate thread ends with the call. It can't
+///    move to the background or make nested calls itself. It shares the outer
+///    call's `context_arrived` signal. A wait ends with its usual result when
+///    the outer call's wait would end. The outer call decides when to return
+///    so the model can read the new context.
 /// 5. Calls run one at a time, in the order they were made.
 /// 6. Each emits [`AgentEvent::NestedToolCallStarted`] and
 ///    [`AgentEvent::NestedToolCallFinished`], naming the outer call. A
@@ -388,7 +388,7 @@ impl NestedCalls {
 
     /// Whether `tool_name` is a tool these calls may reach, meaning one the
     /// task can run (offered, or reached only from inside a call), not one
-    /// of [`NEVER_NESTED`] and not the calling tool. It says nothing of a call's paths, approval or hooks.
+    /// of [`NEVER_NESTED`] and not the calling tool. It says nothing of a call's paths, approval, or hooks.
     pub fn may_call(&self, tool_name: &str) -> bool {
         self.refusal(tool_name).is_none()
     }
@@ -641,7 +641,7 @@ impl NestedCalls {
                 NestedState::Ran { failed: true },
                 Ok(NestedOutcome::Failed(error.to_string())),
             ),
-            // The middleware's `before` refused, stopped or paused it, so
+            // The middleware's `before` refused, stopped, or paused it, so
             // its tool didn't start and it has no record.
             RunOutcome::Rejected(message) => {
                 (NestedState::Refused, Ok(NestedOutcome::Refused(message)))
@@ -715,13 +715,14 @@ fn cut(text: &str) -> &str {
 /// The longest argument name a start event holds whole, in bytes.
 const NESTED_NAME_BYTES: usize = 256;
 
-/// A call's arguments as its start event holds them, and the size of them
-/// all as JSON. Each value is cut at [`NESTED_OUTPUT_BYTES`] and each name
-/// at 256 bytes (a value longer than that, or one that isn't text whose
-/// JSON is, becomes text that ends saying how many bytes were left out, and
-/// so does a name). In the order of their names, once they hold four times
-/// [`NESTED_OUTPUT_BYTES`], the rest are left out, with an argument
-/// `(left out)` saying how many.
+/// Returns the arguments for a call's start event and the JSON size of all
+/// arguments. Truncates names at 256 bytes and values at
+/// [`NESTED_OUTPUT_BYTES`]. Oversized non-text values use their JSON
+/// representation. Truncated text ends with the omitted byte count.
+///
+/// Processes arguments in name order. Once the retained arguments reach four
+/// times [`NESTED_OUTPUT_BYTES`], omits the rest and reports their count in
+/// `(left out)`.
 fn bounded(params: &HashMap<String, Value>) -> (HashMap<String, Value>, usize) {
     let marked = |text: &str, most: usize| {
         let mut end = text.len().min(most);

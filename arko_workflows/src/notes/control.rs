@@ -1,7 +1,7 @@
-//! The control folder holds notes for a workflow written by another process,
-//! such as a binary's `note` subcommand or the `runctl` example, while the
-//! workflow runs or while it is stopped, and requests to stop agent runs
-//! alone while it runs.
+//! Another process can post notes through the control folder while the
+//! workflow runs or is stopped. Examples include a binary's `note` subcommand
+//! and the `runctl` example. While the workflow runs, the folder also accepts
+//! requests to stop individual agent runs.
 //!
 //! A workflow built with
 //! [`WorkflowBuilder::control_folder`](crate::WorkflowBuilder::control_folder)

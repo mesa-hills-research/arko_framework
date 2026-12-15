@@ -116,25 +116,26 @@ fn absolute(path: &Path) -> std::io::Result<PathBuf> {
 /// Whether the path a tool would open is inside the task's workspace, when
 /// the check runs.
 ///
-/// The workspace and the path are compared in canonical form, with symbolic
-/// links resolved (on Windows also junctions, case and short names). So a
-/// link to the workspace, its canonical form and the form it was given in
-/// all get the same answer. For a path that doesn't exist yet, its deepest
-/// existing parent is resolved. A trailing separator or a final `.` doesn't
-/// hide a link, so `link/` is judged as `link`.
+/// Compares the canonical workspace and path after resolving symbolic links.
+/// Windows also resolves junctions, case, and short names. A link to the
+/// workspace, the canonical workspace, and the original workspace path all
+/// give the same result. If a path doesn't exist yet, the check resolves its
+/// deepest existing parent. A trailing separator or final `.` doesn't hide a
+/// link, so `link/` counts as `link`.
 ///
-/// Tools don't all read a path alike. [`resolve_path`] trims it and resolves
-/// `..` by name from the workspace as given. A program may take it
-/// untrimmed, resolve `..` by name from its current directory, which the
-/// operating system reports in canonical form, or leave `..` to the
-/// operating system, which follows a link before going up. Each of these
-/// readings is judged, and the path is inside only when all of them are.
+/// Tools can interpret the same path differently. [`resolve_path`] trims it
+/// and resolves `..` by name relative to the workspace as given. A program
+/// may keep the whitespace, resolve `..` by name relative to the canonical
+/// current directory reported by the operating system, or let the operating
+/// system follow a link before going up. The path counts as inside only if
+/// every interpretation places it inside.
 ///
-/// It fails, so the call is refused under every path policy, for a path that
-/// enters the workspace and leaves it through a link (`link/x` or
-/// `link/../x`, where `link` points outside), for one that some readings
-/// find inside and others outside, and for one through a link whose target
-/// is missing.
+/// Every path policy refuses the call in these cases:
+///
+/// - The path enters the workspace and leaves through a link. This includes
+///   `link/x` and `link/../x` if `link` points outside.
+/// - Some interpretations place the path inside and others outside.
+/// - A link in the path has a missing target.
 ///
 /// The check holds nothing open, so a link created or changed between the
 /// check and the tool's use of the path isn't seen.
@@ -344,12 +345,11 @@ fn missing_name(error: &std::io::Error, prefix: &Path) -> bool {
             }))
 }
 
-/// Refuses, on Windows, a path that tools read differently, before anything
-/// is resolved. In a `\\?\` path Win32 takes `/` as part of a name, while
-/// Node and other tools take it as a separator. A `:` in a name opens a
-/// stream of the file named before it, and a stream that doesn't exist yet
-/// on a link would look like a missing name in the workspace, though
-/// writing it follows the link.
+/// Rejects ambiguous Windows paths before resolution. In a `\\?\` path Win32
+/// treats `/` as part of a name, but Node and other tools treat it as a
+/// separator. A `:` inside a name opens a stream on the preceding file. A
+/// missing stream on a link can look like a missing name in the workspace
+/// even though writing the stream follows the link.
 #[cfg(windows)]
 fn refuse_names_tools_read_differently(
     path: &str,
@@ -414,13 +414,11 @@ pub fn get_file_tree(
         .map(|snapshot| snapshot.full())
 }
 
-/// Replaces the file at `path` with `bytes` in one step, creating its parent
-/// directory. The bytes go to a new temporary file in the same directory,
-/// are flushed to disk through that file's own write handle, and the file is
-/// then renamed over `path`. A crash or a full disk during the save leaves
-/// the previous file whole. (Windows can flush only a handle opened for
-/// writing, which is why the flush uses the handle that wrote.) On failure
-/// the temporary file is removed.
+/// Replaces `path` with `bytes` atomically, creating the parent directory.
+/// Writes a temporary file in that directory, flushes it to disk, and renames
+/// it over `path`. The flush uses the write handle because Windows requires a
+/// handle opened for writing. A crash or full disk during the save leaves the
+/// previous file intact. Failure removes the temporary file.
 pub fn write_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let (directory, temporary) = temporary_beside(path)?;
@@ -664,9 +662,9 @@ mod tests {
         assert!(!linked.root.join("outside/new-file").exists());
     }
 
-    /// A link out of the workspace, to a directory or a file, is refused
-    /// whether the path names the workspace through a link to it or by its
-    /// canonical form, and whichever of them the workspace was given as.
+    /// A link to a file or directory outside the workspace is refused. This
+    /// holds whether the workspace and the path use a link to the workspace
+    /// or its canonical name.
     #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_workspace_is_refused_in_every_spelling_of_it() {
@@ -767,7 +765,7 @@ mod tests {
         assert!(matches!(linked.verdict("in/file/new"), Verdict::Refused(_)));
     }
 
-    /// The workspace may be a link, or sit below one. Paths inside, outside
+    /// The workspace may be a link, or sit below one. Paths inside, outside,
     /// and leaving through a link get the same answers as for its target. A
     /// workspace that is a dangling link refuses every path.
     #[cfg(unix)]
@@ -850,14 +848,15 @@ mod tests {
         );
     }
 
-    /// A program started in the workspace sees its current directory in
-    /// canonical form, and may resolve `..` by name from there. With the
-    /// workspace given as `elsewhere/into`, a link to `real`, `../alias/out/x`
-    /// is `elsewhere/alias/out/x` from the workspace as given, plainly
-    /// outside, but `alias/out/x` from `real`, which leaves through `out`.
-    /// `d/../../into/y` comes back through `into` from the workspace as
-    /// given, and the file system keeps it in `real`, but from `real` it is
-    /// `into/y` beside it.
+    /// A program can resolve `..` by name from the canonical current
+    /// directory. Suppose the workspace is `elsewhere/into` and `into` links
+    /// to `real`. From the given path, `../alias/out/x` resolves to
+    /// `elsewhere/alias/out/x` outside the workspace. From `real` it becomes
+    /// `alias/out/x` and leaves through `out`.
+    ///
+    /// From the given path, `d/../../into/y` returns through `into`. The
+    /// filesystem keeps the path in `real` too. Resolving it by name from
+    /// `real` instead gives `into/y` beside `real`.
     #[cfg(unix)]
     #[test]
     fn a_relative_path_is_also_read_from_the_canonical_workspace() {

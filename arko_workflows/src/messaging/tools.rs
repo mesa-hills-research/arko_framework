@@ -1,6 +1,6 @@
-//! Tools for inter-agent communication, `send_message` and
-//! `list_recipients` (and `wait_for_message`, from [`wait`](super::wait)),
-//! and the start notices agents receive.
+//! Messaging tools (`send_message` and `list_recipients`) and the notices
+//! agents receive at startup. For `wait_for_message`, see
+//! [`wait`](super::wait).
 
 use std::collections::HashMap;
 use std::sync::Arc;

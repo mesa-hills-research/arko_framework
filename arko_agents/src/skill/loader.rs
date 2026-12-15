@@ -200,7 +200,7 @@ enum Outcome {
     Loaded(LoadedSkill),
     Invalid(SkillLoadError),
     Unreadable(ArkoAgentsError),
-    /// Left out by its source's list, `include` or `exclude`.
+    /// Filtered out by the source's `include` or `exclude` list.
     LeftOut(LoadedSkill, &'static str),
     /// The same content as the skill loaded under this name.
     Duplicate(LoadedSkill, String),
@@ -280,10 +280,9 @@ pub(super) fn is_listed(skill: &LoadedSkill, config: &SkillsConfig) -> bool {
     config.model_names.is_empty() || super::models_match(&skill.models, &config.model_names)
 }
 
-/// The skill files and folders in the source directory `directory`, in
-/// the order of their names, each read. Hidden entries are passed over,
-/// as are a folder without a `SKILL.md`, `README.md` and files that are
-/// neither `.md` nor `.skill`.
+/// Reads skill files and folders in `directory` in name order. Skips hidden
+/// entries, folders without a `SKILL.md`, `README.md`, and files with
+/// extensions other than `.md` or `.skill`.
 fn survey_source(directory: &Path, source_label: &str) -> Result<Vec<Found>, ArkoAgentsError> {
     let entries = std::fs::read_dir(directory).map_err(|e| ArkoAgentsError::FileOperation {
         path: directory.to_path_buf(),
@@ -622,12 +621,11 @@ pub(super) enum Bundle {
     /// [`MAX_CANDIDATE_BYTES`] and [`MAX_CANDIDATE_FILES`], like a
     /// candidate's.
     Loading,
-    /// A bundle offered to be saved as a skill, whose entries would be
-    /// written to a folder. An entry with an absolute path, a `..` or a link,
-    /// a `.md` file that isn't UTF-8 text, more than [`MAX_CANDIDATE_BYTES`]
-    /// or [`MAX_CANDIDATE_FILES`] in all, or local headers that don't match
-    /// the central directory is refused, and the entries outside the skill's
-    /// folder are left out.
+    /// A bundle to save as a skill in a folder. Rejects absolute paths, `..`
+    /// components, links, non-UTF-8 `.md` files, and local headers that
+    /// disagree with the central directory. The whole bundle must fit within
+    /// [`MAX_CANDIDATE_BYTES`] and [`MAX_CANDIDATE_FILES`]. Entries outside
+    /// the skill's folder are omitted.
     Candidate,
     /// A candidate whose files are all kept, to be written to a folder.
     Unpack,
@@ -890,7 +888,7 @@ fn read_embedded_skill(embedded: &EmbeddedSkill) -> Result<LoadedSkill, SkillLoa
     Ok(loaded(frontmatter, body, HashMap::new(), EMBEDDED_LABEL))
 }
 
-/// The skill that the parsed front matter, the body and the resources make.
+/// The skill that the parsed front matter, the body, and the resources make.
 fn loaded(
     frontmatter: SkillFrontmatter,
     content: String,

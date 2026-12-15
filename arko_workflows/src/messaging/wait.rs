@@ -1,13 +1,12 @@
-//! The `wait_for_message` tool lets an agent in native tool mode, which must
-//! call a tool every turn, wait for a message from another agent without
+//! In native tool mode an agent must call a tool every turn.
+//! `wait_for_message` lets it wait for another agent's message without
 //! polling.
 //!
-//! The wait returns when an agent message arrives that the run's conversation
-//! doesn't hold yet, an agent it can exchange messages with starts or finishes,
-//! the time limit expires, or the workflow stops this run or all runs. The result names the senders, while
-//! the message arrives, once, through the usual context update at the next
-//! turn boundary, and the wait returns only once the message is in the run's
-//! command channel, so that boundary is the very next one.
+//! The wait ends on a message not yet in the conversation, a start or finish
+//! by a messaging peer, a timeout, or a stop of this run or the whole
+//! workflow. The result names the senders. For a new message the wait returns
+//! only after the message reaches the run's command channel. The next turn
+//! boundary then delivers it once through the usual context update.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,35 +47,34 @@ const FORWARD_WAIT: Duration = Duration::from_secs(1);
 /// ([`WorkflowBuilder::wait_for_message_timeout`]) or an agent's
 /// ([`WorkflowBuilder::agent_wait_for_message_timeout`]).
 ///
-/// Every wait ends with a model request, and a request within the
-/// provider's prompt-cache lifetime finds the prompt cached (a cache hit
-/// restarts the lifetime) and pays only for cheap cached reads. A request
-/// after it re-reads the whole prompt at full price. So waits are kept short,
-/// and a long wait is several of them. The agent calls `wait_for_message`
-/// again, keeping the cache warm. `Auto` keeps each wait inside the agent's
-/// lifetime, from [`LLMClient::prompt_cache_lifetime`] for its model and
-/// settings, calculated as the lifetime minus a margin of a tenth of it, at
-/// least 30 seconds ([`PromptCacheLifetime::longest_wait`]). That is 4
-/// minutes 30 seconds for a 5-minute cache (Anthropic's default, and
-/// OpenAI's with an API key before GPT-5.6, reported conservatively), 27
-/// minutes for a 30-minute cache (OpenAI GPT-5.6 and later, and ChatGPT
-/// OAuth), and 54 minutes with Anthropic's 1-hour TTL, an explicit opt-in. A
-/// host's
-/// `GenerationConfig::prompt_cache_lifetime_seconds` replaces the lifetime.
-/// With an unknown lifetime, or caching off, it is
-/// [`DEFAULT_WAIT_FOR_MESSAGE_TIMEOUT`]. With nothing to keep warm, a
-/// bounded wait still lets the agent look around now and then.
+/// Each wait ends with a model request. A cache hit restarts the provider's
+/// prompt-cache lifetime and charges only for cached reads. After expiry the
+/// provider charges full price to read the prompt again. For a long wait, the
+/// agent calls `wait_for_message` repeatedly to keep the cache warm.
 ///
-/// With a known lifetime, no limit lets a wait run past the cache. The
-/// wait counts from the request that made the call, when the cache was last
-/// used, so the time the model took to call the tool is included. The runtime
-/// gives each call that cache in [`TaskContext::prompt_cache`], and a call
-/// made with [`TaskContext::new`] has an unknown lifetime. No limit has a
-/// minimum, so a spent cache leaves no wait. A `Fixed` limit can only
-/// shorten what is left of
-/// [`PromptCacheLifetime::longest_wait`], and a longer one is cut to it. With
-/// an unknown lifetime, or caching off, a `Fixed` limit counts from the
-/// start of the wait and may be as long as the builder accepts.
+/// `Auto` uses [`LLMClient::prompt_cache_lifetime`] for the model and
+/// settings. The host can override the lifetime with
+/// `GenerationConfig::prompt_cache_lifetime_seconds`.
+/// [`PromptCacheLifetime::longest_wait`] reserves a tenth of the lifetime or
+/// 30 seconds, whichever is longer. This gives the following waits:
+///
+/// - 4 minutes 30 seconds for a 5-minute cache. This is Anthropic's default
+///   and the conservative estimate for OpenAI API keys before GPT-5.6.
+/// - 27 minutes for a 30-minute cache (OpenAI GPT-5.6 and later or ChatGPT
+///   OAuth).
+/// - 54 minutes with Anthropic's optional 1-hour TTL.
+///
+/// The runtime passes the cache information in [`TaskContext::prompt_cache`].
+/// With a known lifetime, the wait counts from the request that used the
+/// cache, including the time the model took to call the tool. There's no
+/// minimum wait. An expired cache leaves no time to wait. A `Fixed` limit can
+/// only shorten the time left under [`PromptCacheLifetime::longest_wait`].
+///
+/// If caching is off or the lifetime is unknown (including calls made with
+/// [`TaskContext::new`]), `Auto` uses [`DEFAULT_WAIT_FOR_MESSAGE_TIMEOUT`].
+/// This still gives the agent a chance to check for changes periodically. A
+/// `Fixed` limit then starts at the beginning of the wait and can be as long
+/// as the builder allows.
 ///
 /// [`WorkflowBuilder::wait_for_message_timeout`]: crate::WorkflowBuilder::wait_for_message_timeout
 /// [`WorkflowBuilder::agent_wait_for_message_timeout`]: crate::WorkflowBuilder::agent_wait_for_message_timeout

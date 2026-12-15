@@ -91,15 +91,15 @@ impl ToolImage {
 /// (thumbnails under a call, an image viewer). Set with
 /// [`AgentRuntime::with_tool_image_sink`](crate::runtime::AgentRuntime::with_tool_image_sink).
 ///
-/// Called once for each call that returned images, as the call ends, with
-/// the runtime's ID of the call (the `tool_call_id` of its events), the
-/// tool's name and the images as the tool returned them, before those the
-/// model can't take are left out of its result. Covers every arko tool
-/// (`read_file`, MCP tools, a host's own), and for a Claude Code agent
-/// also Claude Code's built-in tools that return images (`Read`). A call
-/// whose result is recovered after its task stopped is not reported again.
-/// It runs on the call's task, so keep it quick (hand the images to another
-/// thread to scale or store them).
+/// The runtime invokes the sink once at the end of each call that returns
+/// images. It supplies the runtime call ID (`tool_call_id` in events), tool
+/// name, and original images before filtering out those the model can't
+/// accept. This applies to all arko tools (`read_file`, MCP, and host tools)
+/// and Claude Code's built-in tools that return images (`Read`).
+///
+/// Recovering a result after a task stopped doesn't report it again. The sink
+/// runs on the call's task. Keep it fast by handing images to another thread
+/// for scaling or storage.
 ///
 /// The runtime calls
 /// [`tool_images_with_call_id`](Self::tool_images_with_call_id), which also
@@ -161,12 +161,11 @@ impl ToolOutput {
         self
     }
 
-    /// Fits the images to what `model` can be sent
-    /// ([`arko_ai::Model::sendable_image`]). One over the model's limits is
-    /// shrunk, and one the model can't be sent (every image for a model
-    /// without image input, a URL where images go as data, GIF on Google,
-    /// one that can't be read or shrunk enough) is left out, with a line
-    /// saying why after the text.
+    /// Fits images to `model` using [`arko_ai::Model::sendable_image`].
+    /// Shrinks oversized images and omits any the model can't accept. A line
+    /// after the text explains each omission. This applies to all images for
+    /// text-only models, URLs where image data is required, GIFs on Google,
+    /// and images that can't be read or shrunk enough.
     pub fn admit_images(&mut self, model: &arko_ai::Model) {
         self.admit_images_within(model, &ImageRoom::unlimited());
     }
@@ -310,13 +309,12 @@ impl ImageRoom {
 /// This allows tools to access relevant information from the current task's environment,
 /// such as the current working directory.
 ///
-/// A host that builds one itself (to call a tool outside a runtime, or in a
-/// test) uses [`TaskContext::new`], which leaves the call fields unset and
-/// the [stop](Self::stop), [move](Self::moved) and
-/// [context](Self::context_arrived) signals ones that never fire. The
-/// fields stay public to set afterwards. The struct is `#[non_exhaustive]`,
-/// so fields can be added without breaking callers. Outside this crate it
-/// can't be built with a struct literal.
+/// To call a tool outside the runtime or in a test, use [`TaskContext::new`].
+/// It leaves call fields unset and creates [stop](Self::stop),
+/// [move](Self::moved), and [context](Self::context_arrived) signals that
+/// never fire. You can set the public fields afterwards. The struct is
+/// `#[non_exhaustive]` so new fields won't break callers. Outside this crate
+/// you can't construct it with a struct literal.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TaskContext<'a> {
@@ -356,16 +354,18 @@ pub struct TaskContext<'a> {
     /// after, with a result that says what happened (the job its work goes
     /// on in, a wait that ended).
     pub moved: MoveSignal,
-    /// Fires when context (a note, a terminal update) arrives for the task
-    /// while the call runs. A tool that waits can return early, so the model
-    /// reads it. Context that arrived after the request the call came from
-    /// (while an earlier call of the turn ran, say) fires it at once, and so
-    /// does context the task's turn context source holds for its next update
-    /// ([`TurnContextSource::has_waking_update`](crate::runtime::TurnContextSource::has_waking_update)),
-    /// such as a workflow's note. A call made from inside a call
-    /// ([`NestedCalls`]) gets the outer call's, so a wait in it ends as the
-    /// outer call would, and the outer call decides when the model reads
-    /// the context.
+    /// Signals new context for the task (for example, a note or terminal
+    /// update) while the call runs. A waiting tool can return early so the
+    /// model can read it. The signal fires immediately for context received
+    /// since the request that produced the call, even during an earlier call
+    /// in the same turn.
+    ///
+    /// It also fires immediately for pending context from
+    /// [`TurnContextSource::has_waking_update`](crate::runtime::TurnContextSource::has_waking_update),
+    /// for example a workflow note. A nested call ([`NestedCalls`]) shares
+    /// the outer call's signal. Its wait ends when the outer call's wait
+    /// would end, but the outer call decides when the model reads the
+    /// context.
     pub context_arrived: ContextSignal,
     /// The task's model runs in Claude Code
     /// ([`Provider::ClaudeCode`](arko_ai::Provider::ClaudeCode)), which
@@ -389,7 +389,7 @@ pub struct TaskContext<'a> {
 
 impl<'a> TaskContext<'a> {
     /// The context of a task outside a call, with no call ID, not recovering, and
-    /// stop, move and context signals that never fire. Set the public fields
+    /// stop, move, and context signals that never fire. Set the public fields
     /// to change them, or [`with_stop`](Self::with_stop).
     pub fn new(
         task_id: uuid::Uuid,

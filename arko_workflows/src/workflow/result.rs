@@ -68,7 +68,7 @@ pub(crate) fn upsert_result(results: &mut Vec<AgentResult>, result: AgentResult)
 
 impl AgentResult {
     /// The result a run whose task ended as `task` records, with its
-    /// status, summary and error from the task's state.
+    /// status, summary, and error from the task's state.
     pub fn of_task(agent_name: String, task: arko_agents::Task) -> Self {
         use arko_agents::TaskState;
         let status = AgentRunStatus::of_state(&task.current_state);
@@ -120,9 +120,8 @@ impl AgentResult {
     }
 }
 
-/// What a run's task holds besides its conversation, which lists, notices
-/// and a resume's checks read without loading the task. See
-/// [`AgentResult::info`].
+/// Task information apart from the conversation. Lists, notices, and checks
+/// on resume can use it without loading the task. See [`AgentResult::info`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo {
@@ -148,7 +147,7 @@ pub struct TaskInfo {
     #[serde(default)]
     pub reconfigured: bool,
     /// Its model calls' usage added up (`Task::total_usage`), with the
-    /// cached tokens, the costs and the billing kind. Its `billed()` is
+    /// cached tokens, the costs, and the billing kind. Its `billed()` is
     /// [`AgentResult::total_cost`].
     pub usage: arko_ai::UsageInfo,
     /// How many model calls `usage` adds up (`Task::usage_history`'s length).
@@ -358,35 +357,36 @@ impl AgentResult {
         self.info().usage.output_tokens
     }
 
-    /// The stop that ended this run, when a stop the host asked for ended
-    /// it. The run was cancelled by
-    /// [`Workflow::stop`](crate::Workflow::stop),
-    /// [`Workflow::cancel`](crate::Workflow::cancel) or its own stop
-    /// ([`Workflow::stop_run`](crate::Workflow::stop_run)) (status
-    /// `Cancelled`, including a run aborted after the grace period), or it
-    /// completed after its stop's wrap-up notice told it to finish (status
-    /// `Completed`). A run stopped alone carries its stop also when it was
-    /// interrupted in its wrap-up (status `Interrupted`, such as a run the
-    /// process ended), and its record's
-    /// [`intent`](crate::workflow::stop::StopRecord::intent) says what the
-    /// host means to do with it. A stopped run is blameless. Its outcome
-    /// says nothing about the agent's work, so don't count it as a failure
-    /// (or a success). [`Workflow::stopped_runs`](crate::Workflow::stopped_runs)
-    /// lists it for a restart unless the host retired it. `None` for every
-    /// other run, a run a hook's abort ended, and runs recorded by an older
-    /// version.
+    /// Returns the stop record if a host request ended the run. A stopped
+    /// outcome says nothing about the agent's work. Count it as neither a
+    /// failure nor a success.
+    /// [`Workflow::stopped_runs`](crate::Workflow::stopped_runs) lists the
+    /// run for restart unless the host retired it.
+    ///
+    /// - `Cancelled` after [`Workflow::stop`](crate::Workflow::stop),
+    ///   [`Workflow::cancel`](crate::Workflow::cancel), or an individual
+    ///   [`Workflow::stop_run`](crate::Workflow::stop_run). This includes
+    ///   runs aborted after the grace period.
+    /// - `Completed` after a wrap-up notice asked the run to finish.
+    /// - `Interrupted` if a run stopped individually was interrupted during
+    ///   wrap-up (for example, when the process ended). The record's
+    ///   [`intent`](crate::workflow::stop::StopRecord::intent) says what the
+    ///   host plans to do with the run.
+    ///
+    /// `None` for all other runs, including those ended by a hook's abort and
+    /// those recorded by older versions.
     pub fn stopped_by(&self) -> Option<&crate::workflow::stop::StopRecord> {
         self.stopped_by.as_ref()
     }
 
-    /// Why the run failed, when it failed at an error-recovery pause the
-    /// error recovery policy (or a caller) rejected, with the pause's cause, as
-    /// its task recorded it (`TaskState::Failed::cause`). For example
-    /// [`ErrorRecoveryCause::NonRetryable`](arko_agents::ErrorRecoveryCause::NonRetryable) means
-    /// the model request needs a new credential (an expired login) or a
-    /// configuration change, so starting the agent again only helps once
-    /// that is fixed. `None` for a run that didn't fail, failed otherwise,
-    /// or was saved by an older version.
+    /// Returns the cause recorded in `TaskState::Failed::cause` when the
+    /// error recovery policy or caller rejected recovery. For example,
+    /// [`ErrorRecoveryCause::NonRetryable`](arko_agents::ErrorRecoveryCause::NonRetryable)
+    /// means the request needs a new credential (for an expired login) or a
+    /// configuration change. Restarting the agent helps only after that fix.
+    ///
+    /// Returns `None` if the run didn't fail, failed for another reason, or
+    /// was saved by an older version.
     pub fn failure_cause(&self) -> Option<&arko_agents::ErrorRecoveryCause> {
         if self.status != AgentRunStatus::Failed {
             return None;
@@ -397,16 +397,17 @@ impl AgentResult {
         }
     }
 
-    /// The kind of the model-request error the run failed on, when it
-    /// failed at an error-recovery pause that recorded one
-    /// (`TaskState::Failed::error_kind`), for example
-    /// [`ErrorKind::Authentication`](arko_ai::ErrorKind::Authentication) for
-    /// a lost login, which fails every run on that credential until it is
-    /// renewed, or [`ErrorKind::ContextOverflow`](arko_ai::ErrorKind::ContextOverflow)
-    /// for a request over the model's input limit, which fails only this
-    /// run. A host decides by it instead of matching error text. `None` for
-    /// a run that didn't fail, failed otherwise or on an unclassified
-    /// error, or was saved by an older version.
+    /// Returns the kind of model request error recorded at the error-recovery
+    /// pause that failed the run (`TaskState::Failed::error_kind`). Hosts can
+    /// use it instead of matching error text. For example, a lost login
+    /// ([`ErrorKind::Authentication`](arko_ai::ErrorKind::Authentication))
+    /// fails every run on that credential until renewal. A request over the
+    /// model's input limit
+    /// ([`ErrorKind::ContextOverflow`](arko_ai::ErrorKind::ContextOverflow))
+    /// fails only this run.
+    ///
+    /// `None` if the run didn't fail, failed for another reason, had an
+    /// unclassified error, or was saved by an older version.
     pub fn failure_kind(&self) -> Option<arko_ai::ErrorKind> {
         if self.status != AgentRunStatus::Failed {
             return None;

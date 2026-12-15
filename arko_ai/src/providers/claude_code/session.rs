@@ -62,14 +62,15 @@ const PARENT_BEHAVIOUR_VARIABLES: &[&str] = &[
     "CLAUDE_CODE_USER_EMAIL",
 ];
 
-/// Claude Code's limits on one MCP tool call, set for every session unless
-/// its options set them ([`ClaudeOptions::env`]). A host's in-process tools
-/// can run for as long as their work takes (a delegated agent run takes
-/// minutes or hours, and sends no progress while it runs), and an
-/// environment may set a short limit that the CLI would otherwise inherit
-/// (a cloud session sets `MCP_TOOL_TIMEOUT` to 60 seconds). The call limit
-/// is 7 days in milliseconds, below the largest timer the CLI can set. An
-/// idle limit of 0 turns the idle check off.
+/// Claude Code's limits per MCP tool call. Unless [`ClaudeOptions::env`]
+/// overrides them, every session sets the call limit to 7 days in
+/// milliseconds and disables the idle check with 0. The call limit fits below
+/// the CLI's maximum timer.
+///
+/// In-process host tools can take as long as the work requires. A delegated
+/// agent can run for minutes or hours without reporting progress. Otherwise
+/// the CLI might inherit a much shorter limit (cloud sessions set
+/// `MCP_TOOL_TIMEOUT` to 60 seconds).
 const MCP_TOOL_LIMITS: &[(&str, &str)] = &[
     ("MCP_TOOL_TIMEOUT", "604800000"),
     ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
@@ -253,7 +254,7 @@ impl ClaudeSession {
         Ok(session)
     }
 
-    /// The CLI's answer to `initialize`, including slash commands, models and account.
+    /// The CLI's answer to `initialize`, including slash commands, models, and account.
     pub fn initialization(&self) -> &Value {
         &self.initialization
     }
@@ -281,17 +282,18 @@ impl ClaudeSession {
         self.write_user(content, false).await
     }
 
-    /// Sends text the user typed themselves (marked with `origin` `human`),
-    /// and returns its UUID as [`send`](Self::send) does. Sent during a turn,
-    /// the CLI gives it to the model at the next tool boundary as a text block
-    /// after the tool result, in the same user message, instead of a system
-    /// message. This returns once the message is written. The CLI then
-    /// reports what became of it by its UUID, in `command_lifecycle`
-    /// messages ([`Message::Other`]). It says `started` once it takes the
-    /// message into the conversation, just before its next request to the
-    /// model, then `completed` when that turn ends, or `cancelled` when the
-    /// message never reached a turn or that turn stopped. A message cancelled
-    /// after `started` stays in the conversation.
+    /// Sends text typed by the user (`origin` is `human`). Returns the
+    /// message UUID once the write completes, as [`send`](Self::send) does.
+    /// During a turn the CLI delivers the text to the model at the next tool
+    /// boundary. It appends a text block after the tool result in the same
+    /// user message rather than sending a system message.
+    ///
+    /// The CLI reports status by UUID in `command_lifecycle` messages
+    /// ([`Message::Other`]). It reports `started` when it adds the message to
+    /// the conversation just before the next model request and `completed`
+    /// when the turn ends. It reports `cancelled` if the message never
+    /// reaches a turn or the turn stops. Cancellation after `started` leaves
+    /// the message in the conversation.
     pub async fn send_human(&self, text: impl Into<String>) -> Result<String, ClaudeError> {
         self.write_user(Value::String(text.into()), true).await
     }

@@ -151,16 +151,20 @@ impl AgentLoop {
         (Some(tool), mode)
     }
 
-    /// Settles the calls a task was running when it stopped (saved at a
-    /// safe point by a host that stopped, see [`Task::running_tool_calls`]),
-    /// each by its tool's [`recovery_mode`](Tool::recovery_mode).
-    /// [`InDoubt`](ToolRecovery::InDoubt) calls are answered with
-    /// [`RESTARTED_CALL`], [`Rerun`](ToolRecovery::Rerun) and
-    /// [`Resume`](ToolRecovery::Resume) calls run again (with
-    /// [`TaskContext::recovering`](crate::tool::TaskContext::recovering)
-    /// set), in call order under the parallel-safety rule. Their tool errors
-    /// are handled as a batch's, by [`settle_open_turn`](Self::settle_open_turn)
-    /// (or with the interrupted wait). Returns whether any call was running.
+    /// Recovers calls that were running when the host stopped after saving
+    /// the task at a safe point (see [`Task::running_tool_calls`]). Each
+    /// tool's [`recovery_mode`](Tool::recovery_mode) determines what happens:
+    ///
+    /// - [`InDoubt`](ToolRecovery::InDoubt) calls get [`RESTARTED_CALL`] as
+    ///   their result.
+    /// - [`Rerun`](ToolRecovery::Rerun) and [`Resume`](ToolRecovery::Resume)
+    ///   calls run again in call order under the parallel-safety rule, with
+    ///   [`TaskContext::recovering`](crate::tool::TaskContext::recovering)
+    ///   set.
+    ///
+    /// [`settle_open_turn`](Self::settle_open_turn) handles tool errors as a
+    /// batch unless they're handled with an interrupted wait. Returns whether
+    /// any call was running.
     pub(super) async fn recover_running_calls(&mut self) -> Result<bool, ArkoAgentsError> {
         let running = self.task.running_tool_calls.clone();
         if running.is_empty() {
@@ -311,16 +315,18 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// When a task runs again (not after an interruption, which
-    /// [`settle_interrupted_wait`](Self::settle_interrupted_wait) settles),
-    /// the last turn's calls that have no result (the task stopped before
-    /// they ran, or a version that didn't record running calls saved it)
-    /// are answered as unreached, a pause on the recovered calls' tool
-    /// errors starts, and the turn's results go into the conversation, as
-    /// at the end of a turn. In output-based mode the results waiting (the
-    /// turn's, and the recovered calls') are sent with [`RESTARTED_TURN`].
-    /// A wait for an approval goes on, with the results that wait with it.
-    /// `recovered` means calls were running when the task stopped.
+    /// Settles the open turn when a task runs again. After an interruption
+    /// [`settle_interrupted_wait`](Self::settle_interrupted_wait) handles
+    /// this instead. `recovered` means calls were running when the task
+    /// stopped.
+    ///
+    /// Marks calls without results as unreached. The task may have stopped
+    /// before they ran or been saved by a version that didn't record active
+    /// calls. Starts a pause for tool errors from recovered calls and adds
+    /// the turn's results to the conversation. In output-based mode sends
+    /// pending results from the turn and the recovered calls with
+    /// [`RESTARTED_TURN`]. A pending approval wait continues with its
+    /// results.
     pub(super) async fn settle_open_turn(
         &mut self,
         recovered: bool,

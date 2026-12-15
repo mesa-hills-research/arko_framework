@@ -975,7 +975,7 @@ fn params(value: serde_json::Value) -> HashMap<String, serde_json::Value> {
 /// `monitor_start` starts a monitor of lines or a check from the model's
 /// parameters (numbers given as numbers or text), and refuses parameters
 /// that don't go together. `monitor_control` lists the agent's monitors,
-/// rearms one and stops one.
+/// rearms one, and stops one.
 #[tokio::test]
 async fn the_monitor_tools_start_list_rearm_and_stop_monitors() {
     use crate::tool::{Tool, ToolParameterType};
@@ -1385,7 +1385,7 @@ async fn an_owners_end_quiets_its_monitors_waiting_news() {
 /// `has_alerts` counts the news that should wake an idle agent, and
 /// `has_news` all of it. An alert does, and so does a warning while the
 /// user counts as active or a command that exited by itself. A stop, an
-/// expiry and a warning while the user is away go with the next turn.
+/// expiry, and a warning while the user is away go with the next turn.
 #[tokio::test(start_paused = true)]
 async fn has_alerts_counts_the_news_that_should_wake_the_agent() {
     let f = Fixture::new(|_| {});
@@ -2403,11 +2403,11 @@ async fn a_session_monitor_runs_without_expiry_until_stopped() {
     );
 }
 
-/// A standing check monitor runs its initial baseline check, pauses with zero
-/// check executions while no worker runs, resumes immediately when a worker
-/// starts (preserving its baseline state), emits no expiry warning, flips
-/// `MonitorInfo.paused` accurately, supports `once`, and stops cleanly while
-/// paused, while active, and on shutdown.
+/// A standing check monitor establishes a baseline and pauses without running
+/// checks while there are no workers. It resumes immediately with the same
+/// baseline when a worker starts. Check `MonitorInfo.paused`, `once`, the
+/// absence of expiry warnings, and clean stops while paused, while active,
+/// and on shutdown.
 #[tokio::test(start_paused = true)]
 async fn a_standing_check_monitor_pauses_and_resumes_with_workers() {
     use std::sync::atomic::Ordering;
@@ -2637,11 +2637,11 @@ async fn wait_paused(f: &Fixture, id: Uuid, expected: bool) {
     .unwrap_or_else(|_| panic!("monitor {id} did not reach paused={expected}"));
 }
 
-/// A standing line monitor stays paused with no child process while no workers
-/// run, spawns its command and alerts when a worker starts, terminates the
-/// child cleanly without a spurious exit alert when workers drop to zero,
-/// respawns and alerts on the next worker, handles `once`, and stops cleanly
-/// while paused or active and on shutdown.
+/// A standing line monitor has no child process while paused without workers.
+/// Each time the first worker starts, the monitor spawns its command and
+/// alerts. When the last worker finishes, it stops the child without an exit
+/// alert. Check `once` and clean stops while paused, while active, and on
+/// shutdown.
 #[tokio::test]
 async fn a_standing_lines_monitor_stops_and_respawns_its_process_with_workers() {
     let f = fixture(quick());

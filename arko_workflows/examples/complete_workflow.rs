@@ -1,7 +1,7 @@
-//! A complete workflow where three agents write an incident report from a service
-//! log. It uses agent configurations, the built-in tools, the workflow
-//! builder, shared memory, messaging, completion verification, tool-result
-//! distillation, checkpoints, and resuming.
+//! Three agents write an incident report from a service log. The example uses
+//! agent configurations, built-in tools, the workflow builder, shared memory,
+//! and messaging. It also shows completion verification, tool-result
+//! distillation, checkpointing, and resume.
 //!
 //! - `investigator` reads the log (a large `read_file` result reaches it
 //!   distilled), appends its findings to the `findings` memory tier, and
@@ -219,7 +219,7 @@ fn build_workflow(
         .name(WORKFLOW_NAME)
         // Must exist already, and every agent works in it.
         .workspace(workspace)
-        // Shared by the agents, the verifier's runs and the distiller.
+        // Shared by the agents, the verifier's runs, and the distiller.
         .llm_client(client)
         .agent(
             INVESTIGATOR,
@@ -263,7 +263,7 @@ fn build_workflow(
             )?,
         )
         // Default. No memory tiers. An agent is offered read_memory,
-        // write_memory and list_memories by its access to the tiers.
+        // write_memory, and list_memories by its access to the tiers.
         .memory(memory)
         // Default MessagingPolicy::all(). Every agent may message every other.
         // An agent with a permitted recipient is offered send_message and
@@ -392,7 +392,7 @@ fn build_workflow(
     if let Some(checkpoint) = checkpoint {
         // Restores memory, pending messages, recorded agent results (with
         // their tasks), verification and distillation records, the cost
-        // ledger and freshness state. Agents, tools, policies and memory
+        // ledger, and freshness state. Agents, tools, policies, and memory
         // access come from this builder.
         builder = builder.resume_from(checkpoint);
     }
@@ -457,9 +457,9 @@ fn agent_config(
         // at all (the workflow adds none either), and its reply in text ends
         // its task.
         chat: false,
-        // Default false. ask_user waits for the answer. True offers wait,
-        // still true by default. An agent that passes wait: false goes on,
-        // and the user input handler's answer reaches it later, in its
+        // By default `ask_user` waits for an answer. Enabling this option
+        // exposes `wait` (default `true`). With `wait: false` the agent
+        // continues and receives the user input handler's answer later in its
         // mailbox.
         async_questions: false,
     };

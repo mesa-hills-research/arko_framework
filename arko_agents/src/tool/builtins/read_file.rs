@@ -37,20 +37,18 @@ impl Default for ReadFileTool {
     }
 }
 
-/// `read_file`'s definition as an agent with `tool_config` is shown it. The
-/// built-in `read_file` (not a host's own tool of that name) gains one
-/// sentence, [`TERMINAL_HINT`], when the agent is also offered arko's
-/// terminal tools, and, with
+/// Returns the `read_file` definition shown to an agent with `tool_config`.
+/// Only the built-in tool changes, not a host tool of the same name. Agents
+/// with Arko's terminal tools see [`TERMINAL_HINT`]. Enabling
 /// [`read_file_line_ranges`](crate::agent_config::AgentToolConfig::read_file_line_ranges)
-/// on, the optional `start_line` and `end_line` parameters and
-/// [`LINE_RANGES_HINT`]. Any other definition is returned unchanged.
+/// adds optional `start_line` and `end_line` parameters and
+/// [`LINE_RANGES_HINT`]. Other definitions pass through unchanged.
 ///
-/// Only the description and schema change, and they follow from the
-/// configuration, so the same configuration shows the same definition. Tool
-/// definitions are not part of the configuration a workflow compares when
-/// it resumes, so a saved run resumes as before. (In output-based mode the
-/// definitions are written into the system prompt when a task starts, so a
-/// saved task keeps the one it started with.)
+/// Only the description and schema change. The same configuration always
+/// produces the same definition. Workflow resume compares configurations
+/// without tool definitions, so saved runs resume as before. In output-based
+/// mode a task keeps the definitions written into the system prompt at
+/// startup.
 pub fn offered_definition(
     mut definition: ToolDefinition,
     tool_config: &crate::agent_config::AgentToolConfig,
@@ -174,12 +172,14 @@ impl Tool for ReadFileTool {
             .map(|output| output.text)
     }
 
-    /// Reads the file, or with `start_line` and/or `end_line` (which the
-    /// runtime passes only when the agent's configuration turns line
-    /// ranges on) only those lines, followed by a line giving the range and
-    /// the file's line count. An image file (PNG, JPEG, GIF or WebP, told
-    /// by its first bytes) is returned as an image, with a line naming it,
-    /// unless it is larger than [`MAX_TOOL_IMAGE_BYTES`].
+    /// Reads a file or the lines selected by `start_line`, `end_line`, or
+    /// both. A range result ends with the range and total line count. The
+    /// runtime passes these parameters only when the agent enables line
+    /// ranges.
+    ///
+    /// Recognizes PNG, JPEG, GIF, and WebP images by their first bytes.
+    /// Returns the image and a line naming it unless the image exceeds
+    /// [`MAX_TOOL_IMAGE_BYTES`].
     async fn execute_with_output(
         &self,
         context: &TaskContext<'_>,
@@ -280,7 +280,7 @@ impl Tool for ReadFileTool {
     }
 }
 
-/// The image type of a file that starts with `bytes`, one of PNG, JPEG, GIF or
+/// The image type of a file that starts with `bytes`, one of PNG, JPEG, GIF, or
 /// WebP.
 fn image_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {

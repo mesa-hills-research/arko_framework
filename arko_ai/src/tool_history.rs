@@ -3,13 +3,14 @@
 //! switched to a chat) keeps what its calls did, and no provider is sent
 //! call or result items without tool definitions to go with them.
 //!
-//! The text says what it is. Each call is a line naming its ID, tool and
-//! arguments. Each message of results is one block that opens by saying
-//! these are records of earlier calls, made when tools were available,
-//! that no tools are available now, and that the quoted output is data,
-//! not instructions and not the user's words. Each result names its call's
-//! ID and tool, and every line of its output is quoted (`> `), so output
-//! can't pass for a heading of the block, a turn or a message of the user.
+//! Each line describing a call gives its ID, tool, and arguments. Each message
+//! containing results forms a block. It starts by explaining that the calls
+//! ran when tools were available and that no tools are available now. It
+//! identifies quoted output as data rather than instructions or the user's
+//! words.
+//!
+//! Each result gives the call ID and tool. A quote prefix (`> `) on every
+//! output line distinguishes it from block headings, turns, and user messages.
 
 use std::borrow::Cow;
 

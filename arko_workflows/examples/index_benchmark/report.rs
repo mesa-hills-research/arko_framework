@@ -1,6 +1,6 @@
-//! The report, correctness and cost per arm and kind with confidence
-//! intervals, paired differences between arms, and the cost/quality
-//! frontier.
+//! Benchmark reports. Each arm and task kind gets confidence intervals for
+//! correctness and cost. Reports also include paired differences between arms
+//! and the cost/quality frontier.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -222,8 +222,8 @@ impl Row<'_> {
     }
 }
 
-/// The settled cells of a run, for each task, arm and sample, the last
-/// final attempt and its first successful grading.
+/// For each task, arm, and sample, selects the last final attempt and its
+/// first successful grading.
 pub fn rows<'a>(
     tasks: &'a [BenchTask],
     attempts: &'a [AttemptRecord],
@@ -1123,7 +1123,7 @@ fn frontier_csv(points: &[FrontierPoint]) -> String {
 }
 
 /// Reads the run's records, writes `report.md`, `report.json`,
-/// `attempts.csv` and `frontier.csv` into the run directory, and returns the
+/// `attempts.csv`, and `frontier.csv` into the run directory, and returns the
 /// Markdown.
 pub fn write(
     run_dir: &Path,

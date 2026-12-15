@@ -626,7 +626,7 @@ async fn output_based_complete_task() {
     golden.check();
 }
 
-/// A host's handover request, with the report request, the report turn and the
+/// A host's handover request, with the report request, the report turn, and the
 /// fresh conversation. Then the next response is suspended mid-stream
 /// with context arriving just before, its partial text kept, and the
 /// suspended task runs again to completion.
@@ -667,11 +667,10 @@ async fn a_handover_then_a_suspension_mid_stream_then_a_resume() {
     golden.check();
 }
 
-/// `CancelTask` while a call that isn't interruptible runs, with context
-/// sent before and after it. The call runs to its end (its stop signal
-/// fires), the cancellation then ends the task and the call after it is
-/// answered as not run, and the context taken before the cancellation is kept,
-/// and so is the context sent after it, taken as the run ends.
+/// `CancelTask` fires the stop signal during a non-interruptible call. The
+/// call finishes before cancellation ends the task. The next call is marked
+/// as not run. The task keeps both the context taken before cancellation and
+/// context sent afterward and collected at shutdown.
 #[tokio::test(start_paused = true)]
 async fn a_cancellation_waits_for_a_call_that_is_not_interruptible() {
     let mut golden = Golden::start("a_cancellation_waits_for_a_call_that_is_not_interruptible");
@@ -738,11 +737,10 @@ async fn a_suspension_during_tool_calls_reports_the_state() {
     golden.check();
 }
 
-/// Three error-recovery decisions, namely `ApproveErrorRecovery` on a cache
-/// monitor's pause without a message (no note reaches the model) and with
-/// one (the message does), then `ContinueAfterError` with a note while a
-/// native batch's results wait with a pause on its tool error (the note
-/// goes beside the results).
+/// Covers three recovery decisions. On a cache monitor pause,
+/// `ApproveErrorRecovery` sends no note unless it includes a message. Check
+/// both cases. Then `ContinueAfterError` supplies a note alongside native
+/// batch results held during a tool-error pause.
 #[tokio::test(start_paused = true)]
 async fn error_recovery_decisions_after_a_monitor_pause_and_a_tool_error() {
     let mut golden =
@@ -991,13 +989,13 @@ fn running(call_id: Option<&str>, tool: &str, what: &str) -> RunningToolCall {
     }
 }
 
-/// Tasks saved while their calls ran (a host that stopped), run again.
-/// Native. An answered call keeps its result, an in-doubt call is
-/// answered as restarted, rerun and resumed calls run again, a call that
-/// waited for approval and one that never started are answered as not
-/// reached, and the saved approval wait (as an older version left it) no longer
-/// waits. Output-based, the running call runs again, and the turn's
-/// results go out with the restart note.
+/// Restart tasks saved while calls were running. In native mode, preserve
+/// existing results, mark uncertain calls as restarted, and run calls set to
+/// rerun or resume. Mark calls awaiting approval and those never started as
+/// unreached. A saved approval wait from an older version must end.
+///
+/// In output-based mode, run the active call again and send the turn's
+/// results with the restart note.
 #[tokio::test(start_paused = true)]
 async fn tasks_saved_while_calls_ran_settle_them_when_run_again() {
     let mut golden = Golden::start("tasks_saved_while_calls_ran_settle_them_when_run_again");
@@ -1077,11 +1075,11 @@ async fn tasks_saved_while_calls_ran_settle_them_when_run_again() {
     golden.check();
 }
 
-/// Streams that end without a final response, with partial text and an
-/// announced call (the call is rejected, the text kept, and the turn
-/// answered as one without a tool call), with nothing (retried as a
-/// truncated stream), and with a streamed refusal (handled as a refusal,
-/// continuing asks the model to go on from its kept turn).
+/// Covers streams that end without a final response. With partial text and an
+/// announced call, reject the call, keep the text, and handle the turn as
+/// missing a tool call. Retry an empty stream as truncated. Treat a streamed
+/// refusal as a refusal. Continuing asks the model to go on from the retained
+/// turn.
 #[tokio::test(start_paused = true)]
 async fn streams_that_end_without_a_final_response() {
     let mut golden = Golden::start("streams_that_end_without_a_final_response");
@@ -1114,10 +1112,10 @@ async fn streams_that_end_without_a_final_response() {
     golden.check();
 }
 
-/// A response stopped mid-stream, after partial text and an announced
-/// call, by `CancelTask` (the text is kept, the call rejected, and the loop
-/// ends at once, without another pass) and by a closed command channel (the
-/// task is interrupted, and the loop ends after one more pass start).
+/// Stops a stream after partial text and an announced call. `CancelTask`
+/// keeps the text, rejects the call, and ends the loop without another pass.
+/// A closed command channel interrupts the task and the loop ends after
+/// starting one more pass.
 #[tokio::test(start_paused = true)]
 async fn stops_during_a_stream() {
     let mut golden = Golden::start("stops_during_a_stream");
@@ -1454,13 +1452,13 @@ impl crate::runtime::TurnContextSource for AtTheSecondBoundary {
     }
 }
 
-/// The environment details go once into each turn's user messages (the
-/// working directory, with each user message here). Context added right
-/// after a turn's results message comes without them. The results message
-/// of an output-based approval (context sent with the approval), of an
-/// output-based turn and of a native turn (context from the host at the
-/// boundary after them), and of an output-based task saved while its call
-/// ran, run again (context sent before the run).
+/// Environment details appear once in the turn's user messages. Here each
+/// user message includes the working directory. Context added immediately
+/// after a results message must not repeat it.
+///
+/// Check context sent with output-based approval, context from the host at
+/// the next boundary in output-based and native modes, and context sent
+/// before restarting an output-based task saved during a call.
 #[tokio::test(start_paused = true)]
 async fn context_after_a_results_message_comes_without_the_details_again() {
     let mut golden =
@@ -1735,13 +1733,12 @@ async fn output_based_announced_calls_a_turn_cannot_run_are_rejected() {
     golden.check();
 }
 
-/// Output-based batches a stop leaves unfinished answer every other call
-/// once, as native mode does, with `ToolRejected` and a line in the turn's
-/// message. A suspension while the first call of an auto-approved batch
-/// runs, and while the first call of an approved batch runs (each task then
-/// runs again to completion), and a call that fails the task
-/// (`ToolErrorPolicy::FailTask`) after a call that awaits approval and
-/// before one it doesn't reach.
+/// Stopping an output-based batch answers every remaining call once with
+/// `ToolRejected` and a line in the turn's message, just as in native mode.
+/// Suspend during the first call of an auto-approved batch and of an approved
+/// batch, then run each task again to completion. Also check a failure under
+/// `ToolErrorPolicy::FailTask` between a call awaiting approval and a call
+/// the task never reaches.
 #[tokio::test(start_paused = true)]
 async fn output_based_calls_a_stop_leaves_are_answered_as_not_run() {
     let mut golden = Golden::start("output_based_calls_a_stop_leaves_are_answered_as_not_run");

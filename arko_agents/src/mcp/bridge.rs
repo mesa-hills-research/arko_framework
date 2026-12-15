@@ -1,6 +1,6 @@
-//! [`McpBridgeTool`] is one tool, `mcp`, that reaches every MCP server of a
-//! hub, so a conversation's tool list stays the same while servers are
-//! started, stopped, added and removed.
+//! [`McpBridgeTool`] gives agents access to every MCP server in a hub through
+//! one tool (`mcp`). Starting, stopping, adding, or removing servers leaves
+//! the conversation's tool list unchanged.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -97,8 +97,8 @@ impl AddServer {
 /// writes the server's entry, records it, and changes the hub.
 #[async_trait]
 pub trait McpChanges: Send + Sync {
-    /// Asks, writes and records, then calls [`McpHub::add`]. The text is
-    /// the tool result, an error's too.
+    /// Asks the user, writes and records the server entry, and calls
+    /// [`McpHub::add`]. The returned text is the tool result even on error.
     async fn add(&self, ctx: &TaskContext<'_>, request: AddServer) -> Result<String, String>;
 
     /// Takes out a server an agent added (`why` says why) and calls
@@ -117,13 +117,12 @@ enum Role {
 
 /// The `mcp` tool is one tool that reaches every MCP server of a hub.
 ///
-/// The main agent's ([`lead`](Self::lead)) takes the actions `servers`,
-/// `tools`, `call`, `start`, `stop`, `add` and `remove`, and a worker's
-/// ([`worker`](Self::worker)) `servers`, `tools`, `call` and `start`. A
-/// worker never reaches a server set up with
-/// [`workers`](super::McpServerConfig::workers) off. Its definition is the
-/// same for every conversation, whatever the servers do, so the prompt
-/// cache holds while they change.
+/// The main agent ([`lead`](Self::lead)) can use `servers`, `tools`, `call`,
+/// `start`, `stop`, `add`, and `remove`. Workers ([`worker`](Self::worker))
+/// can use only `servers`, `tools`, `call`, and `start`. They can't access a
+/// server with [`workers`](super::McpServerConfig::workers) off. The same
+/// tool definition applies in every conversation, so server changes don't
+/// invalidate the prompt cache.
 ///
 /// `servers` and `tools` calls, and `call` of a tool the server marks
 /// read-only, run beside other calls and run again after a crash. Other
@@ -162,7 +161,7 @@ impl McpBridgeTool {
         }
     }
 
-    /// A worker's `mcp`, with the actions `servers`, `tools`, `call` and
+    /// A worker's `mcp`, with the actions `servers`, `tools`, `call`, and
     /// `start`.
     pub fn worker(hub: Arc<McpHub>, access: Arc<dyn McpAccess>) -> Self {
         Self {
@@ -382,7 +381,7 @@ impl McpBridgeTool {
         }
     }
 
-    /// One line per server, with its name, state, tool count and what it's for.
+    /// One line per server, with its name, state, tool count, and what it's for.
     fn servers_text(&self, ctx: &TaskContext<'_>) -> String {
         let servers = self.reachable(ctx);
         if servers.is_empty() {
@@ -718,8 +717,8 @@ fn unknown_tool(server: &str, name: &str, tools: &[McpToolInfo]) -> String {
     format!("{server} has no tool named {name}. {closest}")
 }
 
-/// The three names nearest `name`, those holding it, or held by it, first,
-/// then by edit distance, ignoring case.
+/// Finds the three closest names ignoring case. Ranks names that contain
+/// `name` or are contained in it first, then sorts by edit distance.
 fn closest<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let wanted = name.to_lowercase();
     let mut scored: Vec<(usize, usize, &str)> = names

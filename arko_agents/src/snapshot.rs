@@ -87,12 +87,13 @@ impl TaskSnapshots {
     }
 }
 
-/// A hash of the task's serialized form, equal for a task that did not
-/// change. `None` if it can't be serialized (the sink will say why). Each
-/// image counts by its identity (where its data is, its length and a sample
-/// of it), not by all its data, because hashing the screenshots of a conversation
-/// at every safe point would cost more than the rest of the task. An image
-/// isn't changed in place. One replaced by another is in another place.
+/// Hashes the serialized task so unchanged tasks have the same hash. Returns
+/// `None` if serialization fails. The sink reports the reason.
+///
+/// Hashing every screenshot at each safe point would cost more than hashing
+/// the rest of the task. Instead, the hash uses each image's location,
+/// length, and a sample of its data. Images are never modified in place.
+/// Replacements occupy a different location.
 fn fingerprint(task: &Task) -> Option<u64> {
     /// Names each image by its identity.
     struct Identities;

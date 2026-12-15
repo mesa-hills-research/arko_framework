@@ -1,10 +1,10 @@
 //! Opt-in, per-call request tracing for diagnosing prompt caching.
 //!
-//! Tracing is currently implemented for the OpenAI provider. When a
-//! [`RequestTrace`] is attached to a client, every traced model call writes
-//! its exact request and raw terminal response to disk, and appends one
-//! summary line to `calls.jsonl`, including prefix-parity metrics against
-//! the previous request of the same conversation:
+//! Tracing currently supports the OpenAI provider. Attach a [`RequestTrace`]
+//! to a client to save each traced call's exact request and raw terminal
+//! response to disk. Each call also appends a summary line to `calls.jsonl`.
+//! It includes prefix-parity metrics against the previous request in the same
+//! conversation:
 //!
 //! ```text
 //! <dir>/calls.jsonl
@@ -12,7 +12,7 @@
 //! <dir>/<conversation prompt_cache_key, sanitized>/NNNN-response.json
 //! ```
 //!
-//! A key made only of lowercase ASCII letters, digits, `.`, `-` and `_` is
+//! A key made only of lowercase ASCII letters, digits, `.`, `-`, and `_` is
 //! its own directory name (unless it ends in `-` and 16 hex digits, like a
 //! hashed name). Other keys are lowercased with other characters replaced
 //! by `_`, plus `-` and 16 hex digits of the key's SHA-256
@@ -166,7 +166,7 @@ impl RequestTrace {
     }
 
     /// Starts tracing one call. `body` is the serialized request body, used
-    /// to compare `input`, `instructions` and `tools` with the previous
+    /// to compare `input`, `instructions`, and `tools` with the previous
     /// request of the same conversation.
     pub(crate) fn begin(
         &self,
@@ -672,19 +672,19 @@ fn response_id_prefix(id: &str) -> Option<String> {
         .map(|rest| rest.chars().take(16).collect())
 }
 
-/// A directory name for a conversation key that stays inside the trace
-/// directory on every platform and differs between keys. Characters other
-/// than ASCII letters, digits,
-/// `.`, `-` and `_` become `_` and ASCII letters are lowercased, so the name
-/// holds no path separators or drive prefixes. A key this leaves unchanged
-/// is its own name, unless it ends like a hashed name (`-` and 16 lowercase
-/// hex digits). Any other key gets `-<hash of the key>` appended, so keys
-/// that differ only in replaced characters or in case (`team/a`, `team:a`,
-/// `Team_a`) keep apart, also on case-insensitive filesystems, and no key
-/// can take another's hashed name. A name that would still be unsafe
-/// (empty, `.`/`..` or any other leading or trailing dot, a Windows device
-/// name such as `CON`, or too long) becomes `_<readable part>-<hash of the
-/// key>` instead.
+/// Converts a conversation key to a distinct directory name inside the trace
+/// directory on every platform. Lowercases ASCII letters and replaces
+/// everything except ASCII letters, digits, `.`, `-`, and `_` with `_`. This
+/// removes path separators and drive prefixes.
+///
+/// An unchanged key keeps its name unless it ends in `-` and 16 lowercase hex
+/// digits. All other keys get a `-<hash of the key>` suffix. That keeps
+/// `team/a`, `team:a`, and `Team_a` distinct even on case-insensitive
+/// filesystems and prevents a key from taking another's hashed name.
+///
+/// If the result is still unsafe, uses `_<readable part>-<hash of the key>`.
+/// This covers empty names, `.`, `..`, other leading or trailing dots,
+/// Windows device names like `CON`, and names that are too long.
 fn sanitize(key: &str) -> String {
     const MAX_LEN: usize = 100;
     let mapped: String = key

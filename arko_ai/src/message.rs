@@ -90,7 +90,7 @@ impl Image {
     }
 
     /// The image's width and height in pixels, read from the header of
-    /// inline PNG, JPEG, GIF or WebP data. Decodes only the first 48 bytes and,
+    /// inline PNG, JPEG, GIF, or WebP data. Decodes only the first 48 bytes and,
     /// for a JPEG, each segment's header up to its frame header, however much
     /// metadata comes before it. `None` for a
     /// URL or data whose size can't be read.
@@ -106,11 +106,11 @@ impl Image {
         image_size(&head)
     }
 
-    /// An estimate of the input tokens the image takes in a request to a
-    /// current Claude model (a token per 28 × 28 pixels, after scaling to
-    /// 2,576 pixels on the long side and 4,784 tokens). Other models count
-    /// images differently. [`Model::image_tokens`](crate::Model::image_tokens)
-    /// gives a given model's count.
+    /// Estimates image input tokens for a current Claude model. It counts one
+    /// token per 28 × 28 pixels after scaling to limits of 2,576 pixels on
+    /// the long side and 4,784 tokens. Other models count images differently.
+    /// Use [`Model::image_tokens`](crate::Model::image_tokens) for a specific
+    /// model.
     pub fn estimated_tokens(&self) -> usize {
         crate::image_tokens::anthropic_tokens(
             self.dimensions().filter(|(w, h)| *w > 0 && *h > 0),
@@ -171,7 +171,7 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// Width and height from an image file's first bytes (PNG, GIF or WebP).
+/// Width and height from an image file's first bytes (PNG, GIF, or WebP).
 fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let u16_le = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     let u24_le = |at: usize| {

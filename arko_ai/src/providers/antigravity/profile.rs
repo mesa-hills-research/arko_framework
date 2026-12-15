@@ -5,7 +5,7 @@
 //!
 //! - `config/agents/arko.md` is the agent `--agent arko` starts. Its body
 //!   replaces agy's whole system prompt, and its settings leave out agy's
-//!   built-in tools, skills and the project's customizations.
+//!   built-in tools, skills, and the project's customizations.
 //! - `config/mcp_config.json` starts the host's relay (`HELPER relay
 //!   DIR/relay.json`) as agy's MCP server and marks each tool eager, so the
 //!   model sees it as `mcp_arko_<tool>`.
@@ -41,13 +41,13 @@ const MCP_TIMEOUT_SECONDS: u64 = 604_800;
 /// The most hook input the gate reads, in bytes.
 const MAX_HOOK_INPUT: u64 = 64 * 1024 * 1024;
 
-/// The name the model, agy's hooks and its permission requests use for
+/// The name the model, agy's hooks, and its permission requests use for
 /// `tool`.
 pub fn qualified_tool_name(tool: &str) -> String {
     format!("mcp_{MCP_SERVER_NAME}_{tool}")
 }
 
-/// The host executable and the arguments before `relay`, `gate` or
+/// The host executable and the arguments before `relay`, `gate`, or
 /// `tripwire`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelperCommand {
@@ -328,7 +328,7 @@ fn hooks(helper: &HelperCommand, tripwire_file: &Path) -> io::Result<Value> {
     }))
 }
 
-/// `word` in single quotes, each quote in it closed, escaped and reopened.
+/// `word` in single quotes, each quote in it closed, escaped, and reopened.
 fn shell_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }

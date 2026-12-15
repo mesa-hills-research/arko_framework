@@ -7,7 +7,7 @@
 //! on, `ask_user` still waits for the answer by default, and an agent that
 //! passes `wait: false` gets it later, as context such as a note. The
 //! helpers here write those notes in one format. They are [`answer_note`],
-//! [`dismissed_note`], [`message_answers`] and [`still_open`]. The agent
+//! [`dismissed_note`], [`message_answers`], and [`still_open`]. The agent
 //! settles a question itself with `close_questions`.
 
 use serde::{Deserialize, Serialize};
@@ -50,7 +50,7 @@ pub struct AskedQuestion {
 pub struct CallQuestions {
     pub task_id: uuid::Uuid,
     pub agent_name: String,
-    /// The questions as text, with their ids, choices and defaults
+    /// The questions as text, with their ids, choices, and defaults
     /// ([`questions_text`]).
     pub questions: String,
     pub asked: Vec<AskedQuestion>,
@@ -118,7 +118,7 @@ impl QuestionLog {
         self.open.iter().find(|question| question.id == id)
     }
 
-    /// Settles the questions `ids` (answered, dismissed or closed). They are
+    /// Settles the questions `ids` (answered, dismissed, or closed). They are
     /// no longer open. Returns those that were.
     pub fn settle<S: AsRef<str>>(&mut self, ids: &[S]) -> Vec<AskedQuestion> {
         let mut settled = Vec::new();
@@ -168,13 +168,13 @@ fn number_of(id: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// The id `q{n}` of an id the agent wrote as `Q3`, `3` or ` q3 `.
+/// The id `q{n}` of an id the agent wrote as `Q3`, `3`, or ` q3 `.
 pub fn normalize_id(id: &str) -> Option<String> {
     number_of(id).map(|number| format!("q{number}"))
 }
 
 /// Reads `ask_user`'s `questions`, an array of questions (each an object
-/// with `question` and optionally `choices`, `multiple` and `default`, or a
+/// with `question` and optionally `choices`, `multiple`, and `default`, or a
 /// plain string), or one question as text (the form older configurations
 /// and models use). Text that holds a JSON array, as an output-based call
 /// carries it, is read as the array. Returns why it can't be read.
@@ -352,9 +352,9 @@ pub fn asked_reply(asked: &[AskedQuestion]) -> String {
     }
 }
 
-/// The questions as text, one block each, with their ids, choices and
-/// defaults, which is what a lead reads of a subagent's questions, and what a host
-/// that only shows text shows.
+/// Formats one text block per question with its ID, choices, and defaults. A
+/// lead sees its subagents' questions in this format. Text-only hosts use it
+/// too.
 ///
 /// ```text
 /// q3 Tabs or spaces?
@@ -568,7 +568,7 @@ pub fn message_answers<S: AsRef<str>>(ids: &[S], text: &str) -> String {
     format!("(This message answers {}.)\n{text}", id_list(ids))
 }
 
-/// The user's message with the questions still open named at its end, as in
+/// Appends the IDs of questions still open to the user's message, for example
 /// "(Still open: q5.)".
 pub fn still_open<S: AsRef<str>>(text: &str, ids: &[S]) -> String {
     if ids.is_empty() {

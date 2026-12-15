@@ -899,13 +899,14 @@ async fn clients_made_separately_from_one_auth_file_refresh_it_once() {
     .unwrap();
 }
 
-/// The first client's rotated tokens can't be saved, so the file keeps the
-/// spent refresh token, so the other clients of the file, one made from it
-/// afterwards, and the first client too (it doesn't rotate its tokens again
-/// before they are saved) stop with an error naming the recovery file, and no
-/// one is handed the unsaved tokens. Once the file can be written, the first
-/// client's next refresh saves them first (with their id_token) and
-/// refreshes them, and the others take the newest tokens from the file.
+/// The first client can't save its rotated tokens. The file still has the
+/// spent refresh token. All clients, even one created later from that file,
+/// get an error naming the recovery file instead of the unsaved tokens. The
+/// first client can't rotate again before saving.
+///
+/// Once the file is writable, the first client's next refresh saves the
+/// tokens with their `id_token` before refreshing them. The other clients
+/// read the newest tokens from the file.
 #[tokio::test]
 async fn a_rotation_another_client_could_not_save_stops_every_refresh_until_it_is_saved() {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -991,10 +992,10 @@ async fn a_refresh_dropped_after_its_request_was_sent_still_installs_and_saves_t
     .unwrap();
 }
 
-/// While one client's refresh waits on a stalled token endpoint (holding the
-/// file's refresh lock), another client of the same file keeps serving
-/// requests with its still valid token, also while it waits for that lock to
-/// refresh, and it then finds the first client's tokens in the file.
+/// The first client holds the file's refresh lock while the token endpoint
+/// stalls. A second client keeps serving requests with its valid token even
+/// while waiting for the same lock. It then finds the first client's tokens
+/// in the file.
 #[tokio::test]
 async fn a_client_waiting_for_another_clients_refresh_keeps_serving_requests() {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1368,12 +1369,12 @@ fn sent_refresh_tokens(server: &TestServer) -> Vec<String> {
         .collect()
 }
 
-/// B1 covers two clients of one `auth.json`. The first refreshes twice, and the
-/// second rotation can't be saved. The idle second client, whose tokens and
-/// the file's were both spent by those refreshes, gets an error naming the
-/// recovery file from its proactive refresh instead of taking the file's
-/// spent tokens and refreshing them, and once the file can be written, it takes
-/// the rotation. No refresh token reaches the server twice.
+/// Two clients share one `auth.json`. The first refreshes twice but can't
+/// save the second rotation. Both the idle client's tokens and the file's
+/// tokens are now spent. A proactive refresh by the idle client reports the
+/// recovery file instead of using the spent tokens. Once the file is
+/// writable, the idle client takes the rotation. No refresh token reaches the
+/// server twice.
 #[tokio::test]
 async fn an_idle_client_never_refreshes_tokens_another_client_spent() {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1560,12 +1561,12 @@ fn refused_as_spent(error: &Error) -> bool {
         && !error.is_retryable()
 }
 
-/// Once a refresh in this process exchanged a refresh token for a new one,
-/// no entry point sends it again or adopts stored credentials holding it, namely
-/// `refresh_chatgpt_oauth_token`, explicit refreshes (with and without
-/// rate-limit retries), the proactive refresh, the refresh after a
-/// `token_expired` 401, and the store reads before a refresh and after any
-/// other 401.
+/// Once this process exchanges a refresh token, it won't send that token
+/// again or adopt stored credentials that contain it. This covers
+/// `refresh_chatgpt_oauth_token`, explicit refreshes with and without
+/// rate-limit retries, proactive refreshes, and refreshes after a
+/// `token_expired` 401. It also covers store reads before a refresh and after
+/// any other 401.
 #[tokio::test]
 async fn a_spent_refresh_token_is_never_sent_or_adopted_again() {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1811,7 +1812,7 @@ async fn a_token_spent_at_one_token_url_is_not_sent_to_another() {
     .unwrap();
 }
 
-/// A refresh the server refuses because the token was reused, expired or
+/// A refresh the server refuses because the token was reused, expired, or
 /// revoked records the token, so later refreshes fail at once instead of
 /// sending it again. Other refusals don't.
 #[tokio::test]

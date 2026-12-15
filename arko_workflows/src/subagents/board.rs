@@ -473,10 +473,10 @@ impl Board {
         self.save_soon(ctx);
     }
 
-    /// Run `to` has mail that wakes it, unless it runs (it gets the mail at
-    /// its next turn boundary, or its wait returns it), a subagent that
-    /// finished, or that its lead's message restarts, goes on, and a run
-    /// the host drives gets `NewsWaiting`.
+    /// Wakes `to` for pending mail. An active run receives mail at the next
+    /// turn boundary or in its wait result. A finished subagent continues. A
+    /// message from its lead can also restart a stopped, interrupted, or
+    /// failed subagent. The host gets `NewsWaiting` for a run it drives.
     fn wake(&self, ctx: &Arc<SharedContext>, to: Uuid) {
         if ctx.registry.is_running(to) {
             return;
@@ -1040,7 +1040,7 @@ impl Board {
     }
 
     /// The configuration `record`'s run starts with, its agent's, as the
-    /// host's hook changes it synchronously (for resume, relaunch and
+    /// host's hook changes it synchronously (for resume, relaunch, and
     /// handover).
     pub(crate) fn prepared_config(
         &self,
@@ -1509,8 +1509,8 @@ impl Board {
         resumed
     }
 
-    /// Splits `runs`, the subagents to relaunch, into those whose lead is
-    /// running, relaunched too or driven by the host, and the orphans.
+    /// Separates orphaned subagents from those whose lead is running, is also
+    /// being relaunched, or is driven by the host.
     fn split_orphans(
         &self,
         runs: Vec<SubagentRecord>,
@@ -1601,7 +1601,7 @@ impl Board {
         self.posted_quietly(ctx);
     }
 
-    // ----- messages, waits and stops -----
+    // ----- messages, waits, and stops -----
 
     /// Sends `text` from run `from` to `to` (a run id, or `lead`), returning the
     /// tool's result.
@@ -2196,7 +2196,7 @@ impl Board {
     }
 
     /// Subagent `me`'s question goes to its lead, and its lead's next
-    /// message is the answer. A note, host/peer message or other waking
+    /// message is the answer. A note, host/peer message, or other waking
     /// context (`context_arrived`) also ends the wait so the subagent reads
     /// it at its next step.
     pub(crate) async fn ask(
@@ -2769,7 +2769,7 @@ impl Board {
         let workspace = run.isolated.clone().expect("checked above");
         // Closed before the removal, so that no message starts it again in a
         // workspace being removed, and closed in the registry too, so that
-        // no continuation, resume or recovery the host asks for does. The
+        // no continuation, resume, or recovery the host asks for does. The
         // registry is asked under the board's lock, so a run the host starts
         // in between is seen here, and the board's own launches wait for the
         // same lock. It's saved before the workspace goes, so a workflow that
@@ -3040,9 +3040,9 @@ fn move_to(record: &mut SubagentRecord, state: SubagentState) -> bool {
     true
 }
 
-/// Takes `record`, closed for a removal of its workspace that failed or
-/// never began, back to its state and time `before` the removal, and opens
-/// its run in the registry again, so the board and the registry agree.
+/// Restores the state and time in `before` if workspace removal failed or
+/// never started. Reopens the closed run in the registry to keep it
+/// consistent with the board.
 fn reopen_after_failed_removal(
     ctx: &SharedContext,
     record: &mut SubagentRecord,
@@ -3496,13 +3496,11 @@ fn holds_start(messages: &[arko_ai::Message], handle: &str) -> bool {
     })
 }
 
-/// Whether `task` holds `item`, in its conversation (a context update, a
-/// prompt or a tool result), in context it took and hasn't added, or given
-/// before its latest handover (its report covers it). The task's records say
-/// by the item's id. For context it saved without ids, its text says, as it
-/// did before tasks kept ids, and so does a tool result (`wait_for_agents`),
-/// which only holds the item with both its markers, so one cut short
-/// doesn't count.
+/// Checks whether `task` already has `item`. It may be in the conversation (a
+/// context update, prompt, or tool result), in context not yet added, or
+/// covered by the latest handover report. Checks the recorded item ID when
+/// available and the text for older context without IDs. A `wait_for_agents`
+/// result needs both text markers so a truncated item doesn't count.
 fn task_holds(task: &Task, item: &MailItem) -> bool {
     if let (Some(handover), Some(delivered)) = (task.handovers.last(), item.delivered_at)
         && handover.at >= delivered
@@ -3668,10 +3666,10 @@ const WAIT_MAIL_BYTES: usize = 39_000;
 /// Between a wait's status and its items.
 const MAIL_SEPARATOR: &str = "\n\n---\n\n";
 
-/// A wait's result, with the status first (`lead`, if any, and the runs still
-/// active), then the items that came, whole, in the order they came. An item
-/// that alone is over the `budget` is cut. It ends with who else has
-/// mail (`left`) that didn't fit, which stays in the mailbox.
+/// Formats the wait result. Starts with `lead` if present and the active
+/// runs, then lists items in arrival order. Only an item that exceeds
+/// `budget` on its own is truncated. Ends with the senders (`left`) whose
+/// mail didn't fit. Their mail stays in the mailbox.
 fn wait_result(
     lead: Option<&str>,
     items: &[MailItem],
@@ -3696,8 +3694,8 @@ fn wait_result(
     text
 }
 
-/// Who sent `senders`, once each, in order, a run by its id, `your lead` if
-/// it isn't one of the subagents, or `the host`.
+/// Lists each sender once in order. Uses the run ID for a subagent,
+/// `your lead` for another run, and `the host` for the host.
 fn sender_names(state: &SubagentsSnapshot, senders: &[MailSender]) -> Vec<String> {
     let mut names = Vec::new();
     for sender in senders {
@@ -4356,9 +4354,9 @@ mod group_tests {
     use super::super::tests::{builder, serve, wait};
     use super::*;
 
-    /// Two runs started at once in one group are linked both ways, and the
-    /// one recorded first, which is already at work or queued, is told of
-    /// the other, so neither depends on which started first.
+    /// Starting two runs at once in one group links them both ways. The first
+    /// run learns of the second whether it's already active or still queued.
+    /// Neither depends on start order.
     #[tokio::test]
     async fn runs_started_at_once_in_a_group_find_each_other() {
         let server = serve(vec![("r1", vec![wait()]), ("r2", vec![wait()])]).await;

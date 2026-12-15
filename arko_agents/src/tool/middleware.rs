@@ -73,8 +73,9 @@ pub enum ToolExecutionOutcome<'a> {
 
 /// Approval-independent middleware around actual tool execution.
 ///
-/// Unlike approval events, this boundary is used for auto-approved, manually
-/// approved, native, output-based, single, and batched calls alike.
+/// Unlike approval events, this middleware covers both automatic and manual
+/// approval. It applies to single and batched calls in native and
+/// output-based modes.
 #[async_trait]
 pub trait ToolExecutionMiddleware: Send + Sync {
     /// Returning an error pauses the task with

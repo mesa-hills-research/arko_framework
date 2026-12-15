@@ -1,17 +1,19 @@
-//! Operator notes guide a workflow's agents, posted while the
-//! workflow runs, without touching their configuration.
+//! Operator notes guide agents during a workflow without changing their
+//! configuration. Post a [`Note`] with
+//! [`Workflow::post_note`](crate::Workflow::post_note) or use a
+//! [`NotesHandle`] from any task.
 //!
-//! [`Workflow::post_note`](crate::Workflow::post_note) (or a
-//! [`NotesHandle`], from any task) posts a [`Note`]. A running agent gets it
-//! at its next safe turn boundary, in its `# Workflow context update` (at
-//! most [`PROMPT_MAX_NOTES`] and about [`PROMPT_MAX_BYTES`] of new notes per
-//! update, oldest first, the rest at the next boundaries). A standing note
-//! ([`NoteKind::Standing`], the default) is also shown in the initial prompt
-//! of every later run of its audience, newest first and capped, in the
-//! fresh conversation after a handover, and again after Claude Code compacts
-//! the conversation. A one-time note ([`NoteKind::Once`])
-//! reaches each run of its audience that has started when it is posted,
-//! once.
+//! Active agents receive new notes at the next safe turn boundary in
+//! `# Workflow context update`. Each update delivers the oldest notes first,
+//! up to [`PROMPT_MAX_NOTES`] and about [`PROMPT_MAX_BYTES`]. The rest arrive
+//! at later turn boundaries.
+//!
+//! - Standing notes ([`NoteKind::Standing`], the default) also appear in the
+//!   initial prompt of every later run in their audience. The newest come
+//!   first up to the prompt limit. They appear again after handover and after
+//!   Claude Code compacts the conversation.
+//! - A one-time note ([`NoteKind::Once`]) reaches each run in its audience
+//!   that has already started when the note is posted. Each receives it once.
 //!
 //! Each note is labelled with its source ([`NoteSource`]) and delivered in
 //! the user role as a refinement of the task. It doesn't change a role's
@@ -45,9 +47,9 @@ use arko_ai::image_store::ImageStore as _;
 /// that is really a document belongs in a file or a memory tier.
 pub const MAX_NOTE_BYTES: usize = 16 * 1024;
 
-/// At most this many notes are shown in a prompt (the newest standing
-/// notes, older ones are left out) or in one context update (the oldest new
-/// notes, the rest come at the next turn boundary).
+/// The maximum number of notes per prompt or context update. Prompts show the
+/// newest standing notes and omit older ones. Updates deliver the oldest new
+/// notes first and defer overflow to the next turn boundary.
 pub const PROMPT_MAX_NOTES: usize = 20;
 
 /// About this many bytes of notes are shown in a prompt or a context update,
@@ -83,7 +85,7 @@ pub enum NoteKind {
     Standing,
     /// Delivered once to each run of its audience that has started when it
     /// is posted, reaching a running run at its next turn boundary, one that isn't
-    /// running when it is continued, resumed or recovered. Later runs don't
+    /// running when it is continued, resumed, or recovered. Later runs don't
     /// get it.
     Once,
 }
@@ -509,7 +511,7 @@ impl NoteBoard {
         self.state.lock().notes.clone()
     }
 
-    /// Posts `note`, checking it, numbering it and logging it. With `id`, the note
+    /// Posts `note`, checking it, numbering it, and logging it. With `id`, the note
     /// posted under that id already, if any, is returned instead.
     pub(crate) fn post(
         &self,
@@ -540,11 +542,12 @@ impl NoteBoard {
         Ok(posted)
     }
 
-    /// The notes section of the initial prompt of run `task_id` of `agent`
-    /// (`review` for a completion verifier's review), made of the standing notes it
-    /// receives, newest first and capped, and the ids of those it shows,
-    /// which the task records with its prompt. Empty when there are none.
-    /// The run has then been given every note so far.
+    /// Builds the notes section of the initial prompt for run `task_id` of
+    /// `agent` (`review` for a completion verifier's review). Lists standing
+    /// notes for the run up to the limits, newest first. Returns the section
+    /// and the IDs of the notes shown, both empty if there are none. The task
+    /// saves these IDs with the prompt. All notes to date then count as
+    /// delivered to this run.
     pub(crate) fn initial_section(
         &self,
         ctx: &SharedContext,
@@ -570,16 +573,16 @@ impl NoteBoard {
         (section(&notes), shown_ids(&notes))
     }
 
-    /// The notes for the fresh conversation of run `task` of `agent` after a
-    /// handover, and for its conversation after Claude Code compacted it, made of
-    /// the standing notes it receives that its conversation holds whole, by
-    /// the task's records, newest first and capped, as an initial prompt
-    /// shows them, with the ids of those it shows. The notes still pending
-    /// in the task, also one whose first part the model has read, come with
-    /// its next input, and those it hasn't been given (such as one posted
-    /// while it wrote its report) in the context update before its first
-    /// request, so none is lost to the cap or given twice. The one-time
-    /// notes it holds aren't repeated (its report covers them).
+    /// Builds the notes and IDs for `agent` after a handover of `task` or
+    /// Claude Code compaction. Includes standing notes addressed to the agent
+    /// that the task records as fully delivered. As in an initial prompt, the
+    /// newest come first up to the limit. The handover report covers one-time
+    /// notes already received.
+    ///
+    /// Pending notes, including partially delivered ones, go with the next
+    /// input. New notes posted during the report arrive in the context update
+    /// before the first request. The limit therefore neither drops nor
+    /// duplicates those notes.
     pub(crate) fn handover_section(
         &self,
         agent: &str,
@@ -607,14 +610,15 @@ impl NoteBoard {
         (section(&notes), shown_ids(&notes))
     }
 
-    /// The notes run `task_id` of `agent` (`review` for a completion
-    /// verifier's review) receives that it hasn't been given, for its next
-    /// turn boundary, oldest first, as many as fit ([`PROMPT_MAX_NOTES`],
-    /// [`PROMPT_MAX_BYTES`]), with the numbers of the notes shown and their
-    /// images, each labelled with its note, or `None` when there are none. Only
-    /// the notes shown count as given, and the rest come at the next boundary.
-    /// The update comes in two texts, the operator's notes (empty without
-    /// one) and the others', each its own update.
+    /// Builds the next turn's update for `task_id` of `agent`. `review`
+    /// indicates a completion verifier's review. Includes undelivered notes
+    /// in order from oldest to newest up to [`PROMPT_MAX_NOTES`] and
+    /// [`PROMPT_MAX_BYTES`]. Only those shown count as delivered. The rest
+    /// wait for the next turn boundary.
+    ///
+    /// Returns the note numbers and images labelled by note. Operator notes
+    /// and other notes each get their own update text. The operator text can
+    /// be empty. Returns `None` if there are no notes.
     pub(crate) fn update_with_seqs(
         &self,
         ctx: &SharedContext,
@@ -756,11 +760,11 @@ impl NoteBoard {
         }
     }
 
-    /// Run `task` of `agent` was cut back (`Task::cut_back`). The notes it
-    /// was given in the messages the cut removed are given again at its next
-    /// turn boundary, as for a recovered run, except the one-time notes,
-    /// which went with the messages around them (such as what the user wrote
-    /// while it worked). One-time notes it hasn't been given still reach it.
+    /// Restores notes after a cut to `task` of `agent` (`Task::cut_back`). As
+    /// on recovery, notes in removed messages return at the next turn
+    /// boundary. One-time notes go with the messages removed (for example,
+    /// input from the user during the run). Undelivered one-time notes still
+    /// reach the agent.
     pub(crate) fn cut_back(&self, agent: &str, task: &arko_agents::Task, review: bool) {
         let given = self.given(task.id);
         self.recovered(agent, task, review);
@@ -798,10 +802,10 @@ impl NoteBoard {
         }
     }
 
-    /// Whether a run of `agent` receives a note only when it names it, namely a
-    /// completion verifier's `review` (the same agent run as an ordinary
-    /// delegation target is not one), or a run of an agent set with
-    /// `notes_by_name_only`.
+    /// Checks whether a note must name `agent` for this run to receive it.
+    /// This applies to agents configured with `notes_by_name_only` and to a
+    /// completion verifier's `review`, but not to an ordinary delegation to
+    /// the same verifier.
     fn named_only(&self, agent: &str, review: bool) -> bool {
         review || self.by_name_only.contains(agent)
     }
@@ -925,12 +929,13 @@ impl NoteBoard {
         }
     }
 
-    /// Whether a note's content reaching `agent` in a message (see
-    /// [`leaks`](Self::leaks)) is worth a warning, not just a debug line, because it
-    /// is for an agent the host marked independent (`notes_by_name_only`).
-    /// A completion verifier runs only while it reviews, inside its target's
-    /// call, and a message to it is refused at other times unless messages
-    /// are kept for finished agents, so it is warned about only then.
+    /// Checks whether a possible leak of a note to `agent` in a message (see
+    /// [`leaks`](Self::leaks)) warrants a warning instead of a debug entry.
+    /// Always warn for agents marked independent with `notes_by_name_only`.
+    /// Otherwise warn for a completion verifier only if the workflow keeps
+    /// messages for finished agents. A verifier runs inside its target's call
+    /// during review and otherwise rejects messages unless that setting is
+    /// on.
     fn leak_warns(&self, ctx: &SharedContext, agent: &str) -> bool {
         self.by_name_only.contains(agent) || ctx.keeps_messages_for_finished()
     }
@@ -1172,9 +1177,9 @@ fn is_break_or_control(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
-/// `text` trimmed, with every line break (CR LF, a lone CR, NEL, U+2028 and
-/// U+2029) made a LF, so every line of a note is indented when it is shown.
-/// Or why it can't be a note.
+/// Trims `text` and checks whether it's a valid note. Normalizes CRLF, lone
+/// CR, NEL, U+2028, and U+2029 to LF so every line is indented when
+/// displayed. Returns the normalized text or the reason for rejecting it.
 pub(crate) fn checked_text(text: &str) -> Result<String, String> {
     let text = text
         .replace("\r\n", "\n")
@@ -1388,12 +1393,12 @@ impl NotesHandle {
         Ok(posted)
     }
 
-    /// The number of the newest note agent run `agent_run_id` has been
-    /// given, in its prompt or at a turn boundary (notes are given oldest
-    /// first, so it has been given every earlier note it receives). 0 when
-    /// it has been given none. A run gets its notes in the context update
+    /// Returns the number of the newest note delivered to `agent_run_id` in a
+    /// prompt or at a turn boundary. Returns 0 if none were delivered. Notes
+    /// arrive oldest first, so the run has also received every earlier note
+    /// addressed to it.
     /// [`AgentEvent::ContextInjected`](arko_agents::AgentEvent::ContextInjected)
-    /// reports, whose ids name them (`note:<number>`).
+    /// reports the context update with IDs of the form `note:<number>`.
     pub fn given(&self, agent_run_id: Uuid) -> u64 {
         self.context
             .upgrade()
@@ -1524,7 +1529,7 @@ impl<S: arko_agents::TurnContextSource> arko_agents::TurnContextSource for WithN
         })
     }
 
-    /// An agent message's delivery: `message:<id>`.
+    /// Returns `message:<id>` for an agent message delivery.
     fn identify(&self, content: &str) -> Option<String> {
         let rest = content.strip_prefix("Message ")?;
         let (id, rest) = rest.split_once(' ')?;

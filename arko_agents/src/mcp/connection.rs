@@ -505,12 +505,11 @@ impl ListedGroup {
     }
 }
 
-/// A server's process, the tree of what it starts, and its group's place
-/// on the list for [`kill_mcp_servers`], owned together. However it ends
-/// (collected by its watcher, or dropped with the watcher's task when its
-/// runtime ends or the task is aborted), the tree is killed and the group
-/// unlisted before the child can be collected, while the group's ID is
-/// still the server's.
+/// A server process, its process tree, and its group registration for
+/// [`kill_mcp_servers`]. Cleanup kills the tree and unregisters the group
+/// before collecting the child, while the group ID still belongs to the
+/// server. This applies whether the watcher collects the process or the
+/// watcher task is dropped on abort or runtime shutdown.
 pub(crate) struct ServerProcess {
     tree: ProcessTree,
     listed: ListedGroup,
@@ -648,18 +647,18 @@ fn describe_exit(status: &std::io::Result<ExitStatus>) -> String {
     }
 }
 
-/// Watches a server process. It logs each stderr line at info level, tagged
-/// with the server's name and with `redactions` applied, and when the
-/// process exits on its own, logs one warning with its exit status and last
-/// stderr lines, records how it ended in `exit` (see [`describe_exit`]),
-/// and returns them.
-/// `stop` stops the process. Sent, it gets [`SHUTDOWN_GRACE`] to exit before
-/// it is killed. Dropped, it is killed at once. A stopped process's exit is
-/// logged at info level only.
+/// Watches the server and logs each stderr line at info level with the server
+/// name and `redactions` applied. If the server exits on its own, logs one
+/// warning with the exit status and last stderr lines. Records the outcome in
+/// `exit` (see [`describe_exit`]) and returns the exit details.
 ///
-/// The server's whole process tree goes with it. What the server started is
-/// killed when the server is killed and when it exits, and also if the task
-/// is dropped, as when its runtime ends.
+/// Sending `stop` gives the process [`SHUTDOWN_GRACE`] to exit before it's
+/// killed. Dropping the sender kills it immediately. An exit after a stop is
+/// logged only at info level.
+///
+/// The entire process tree stops with the server, whether the server exits on
+/// its own, is killed, or loses its watcher task (for example, when the
+/// runtime shuts down).
 fn watch_server(
     name: String,
     mut server: ServerProcess,
@@ -837,9 +836,9 @@ mod tests {
         }
     }
 
-    /// A watcher dropped with its runtime, while it waited or before it ran
-    /// at all, still kills the server's tree and unlists its group before the
-    /// server can be collected, whether the server runs or has exited.
+    /// Dropping the watcher with its runtime still kills the server tree and
+    /// unlists the group before the server can be collected. This holds even
+    /// if the watcher never ran or the server has already exited.
     #[test]
     fn a_dropped_watcher_ends_the_tree_before_the_server_is_collected() {
         use crate::mcp::manager::tests::Program;

@@ -2,7 +2,7 @@
 //!
 //! A batch is packed. Every text's tokens follow the previous text's, with no padding,
 //! so the linear layers run once over all tokens of the batch and attention runs per
-//! text, head and block of query rows. The linear layers run in int8
+//! text, head, and block of query rows. The linear layers run in int8
 //! ([`int8`](super::int8)) or in `f32` with `gemm`, attention in `f32` with `gemm`.
 //! Every other step is spread over the thread pool the caller runs this in.
 use super::Precision;
@@ -224,7 +224,7 @@ impl F32Linear {
     fn forward(&self, x: &[f32], y: &mut [f32]) {
         let rows = x.len() / self.inp;
         debug_assert_eq!(y.len(), rows * self.out);
-        // SAFETY: the slices hold `rows × inp`, `out × inp` and `rows × out` values,
+        // SAFETY: the slices hold `rows × inp`, `out × inp`, and `rows × out` values,
         // and the strides below stay inside them.
         unsafe {
             gemm(
@@ -261,7 +261,7 @@ impl F32Linear {
 }
 
 struct Layer {
-    /// Queries, keys and values, stacked, shaped `[3 × hidden, hidden]`.
+    /// Queries, keys, and values, stacked, shaped `[3 × hidden, hidden]`.
     qkv: Linear,
     q_norm: Option<Norm>,
     k_norm: Option<Norm>,
@@ -423,11 +423,12 @@ unsafe impl Sync for SharedMut {}
 const QUERY_BLOCK: usize = 128;
 
 impl Encoder {
-    /// Loads the weights, with the linear layers after attention in `precision`. The
-    /// query, key and value projection always runs in `f32`, because the softmax magnifies
-    /// errors in queries and keys, and in int8 it alone would take CodeRankEmbed's
-    /// vectors to a cosine similarity of about 0.987 with the `f32` ones, where the
-    /// other three layers together stay above 0.998.
+    /// Loads weights for the linear layers after attention in `precision`.
+    /// The query, key, and value projection stays in `f32` because softmax
+    /// amplifies query and key errors. For CodeRankEmbed, using int8 for that
+    /// projection alone lowers cosine similarity to the `f32` vectors to
+    /// about 0.987. Using int8 for all three other layers together keeps it
+    /// above 0.998.
     pub(crate) fn load(cfg: Config, t: &Tensors, precision: Precision) -> Result<Self, Error> {
         let (emb, layers) = read_weights(&cfg, t, |w| {
             Ok(Layer {
@@ -571,7 +572,7 @@ impl Encoder {
     }
 
     /// Scaled dot-product attention within each text, giving `ctx[tokens, hidden]` from the
-    /// packed `qkv[tokens, 3 × hidden]`. One task per text, head and block of query rows.
+    /// packed `qkv[tokens, 3 × hidden]`. One task per text, head, and block of query rows.
     fn attention(&self, qkv: &[f32], starts: &[usize], lens: &[usize], ctx: &mut [f32]) {
         let h = self.cfg.hidden;
         let heads = self.cfg.heads;
@@ -598,7 +599,7 @@ impl Encoder {
                 let rows = QUERY_BLOCK.min(len - r0);
                 scores.clear();
                 scores.resize(rows * len, 0.0);
-                // SAFETY: the query, key and value columns of this head and text lie
+                // SAFETY: the query, key, and value columns of this head and text lie
                 // inside `qkv`, and this task alone writes rows `start + r0..+rows`,
                 // columns `head × dh..+dh` of `ctx`.
                 unsafe {

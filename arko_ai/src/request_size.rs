@@ -32,7 +32,7 @@ pub struct RequestSizes {
     pub assistant_text: usize,
     /// Bytes of the model's tool calls, counting each tool's name and arguments.
     pub tool_calls: usize,
-    /// Bytes of tool results, counting each tool's name, output and image labels.
+    /// Bytes of tool results, counting each tool's name, output, and image labels.
     pub tool_results: usize,
     /// How many images the request holds, in user messages and tool
     /// results.

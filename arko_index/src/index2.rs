@@ -1,11 +1,12 @@
-//! A disk-resident inverted index that scores exactly like
-//! `search::search` (same tokens, same BM25 expression, same tie-break) but reads
-//! only the postings of the query terms instead of deserializing every document.
-//! [`BuildOptions::lexical_scope`] (off by default) also indexes each chunk's scope,
-//! which `search::index` does not.
+//! A disk-based inverted index. It reads only the postings for the query
+//! terms instead of deserializing every document. Scoring uses the same
+//! tokens, BM25 expression, and tie-break as `search::search`. Unlike
+//! `search::index`, this index can include each chunk's scope.
+//! [`BuildOptions::lexical_scope`] enables this and defaults to off.
 //!
-//! Layout of one generation directory `index2-<stamp>` (published atomically by
-//! rewriting `CURRENT2`, so readers keep the previous generation until the switch):
+//! Rewriting `CURRENT2` publishes a generation atomically. Until then,
+//! readers use the previous generation. Each `index2-<stamp>` directory
+//! contains:
 //!   meta.json  N, total token count, exact f64 bits of the average length
 //!   lens.dat   u32 LE token length per doc (doc ids follow (path, start_byte) order)
 //!   docs.off   u64 LE byte offset of each doc's Chunk JSON in docs.dat (N + 1)
@@ -16,25 +17,30 @@
 //!   files.dat  per file with chunks: u32 LE first doc, u32 LE path length, path
 //!              (for path and language filters)
 //! With embeddings ([`BuildOptions::dense`]), the following files are also written:
-//!   dense.json  the generation's embedding model, settings and vector store
+//!   dense.json  the generation's embedding model, settings, and vector store
 //!               ([`DenseIndexInfo`]), with the coverage it had when published
 //!   vkeys.dat   per doc, sorted by vector id: u128 BE id, u32 LE doc
 //!   vhash.dat   per doc, in doc order: the 32-byte hash of its embedded text
 //!   embed.spool the texts the cache lacked when the generation was built, until a
 //!               run has embedded them all
-//! The vectors themselves are in a store beside the generations,
-//! In `STATE_DIR/vectors-<digest of model and settings>/` ([`CaprockStore`]), a doc's vector
-//! id is a digest of its path and its embedded text, so an unchanged chunk keeps its
-//! vector, whatever its doc id, and a stored vector always embeds its doc's current text.
-//! A build publishes its generation as soon as the lexical files are written. An
-//! embedding run ([`embed`], or the build itself unless [`DenseBuild::embed_later`])
-//! then brings the store up to date for the current generation. It removes the vectors
-//! the generation lacks, adds the ones the cache holds, embeds the rest request by
-//! request, and records the coverage in `STATE_DIR/embed-progress.json` after each
-//! commit of the store. A run stops when a newer generation is published.
-//! Build memory is bounded. Postings accumulate up to `mem_budget` bytes, then spill
-//! to a sorted run file. Runs cover increasing doc ranges and are merged by term.
-//! Texts to embed are spooled to disk.
+//! The vector store ([`CaprockStore`]) sits beside the generations in
+//! `STATE_DIR/vectors-<digest of model and settings>/`. A vector id is a
+//! digest of the document's path, its embedded text's hash, and the number of
+//! earlier chunks with the same text in that file. If those inputs stay the
+//! same, the chunk keeps its vector even when its document id changes. A
+//! stored vector always represents the current text.
+//!
+//! A build publishes the generation as soon as it writes the lexical files.
+//! It then updates the vector store unless [`DenseBuild::embed_later`] defers
+//! that work to [`embed`]. The run removes vectors absent from the
+//! generation, adds cached vectors, and embeds the rest one request at a time.
+//! Each commit to the store updates the coverage in
+//! `STATE_DIR/embed-progress.json`. The run stops if a newer generation is
+//! published.
+//!
+//! To bound memory use during a build, postings accumulate up to `mem_budget`
+//! bytes before spilling to a sorted run file. Runs cover increasing document
+//! ranges and merge by term. Texts to embed are spooled to disk.
 use crate::{
     bench_v1::{Chunk, Error, Options},
     dense::{
@@ -172,8 +178,9 @@ impl Shard {
             }
         }
     }
-    /// Adds one file's postings for this shard, as (varint local doc, varint term
-    /// length, term, varint tf)*, with doc ids relative to `base`.
+    /// Adds one file's postings for this shard. The format is
+    /// `(varint local doc, varint term length, term, varint tf)*`. Document
+    /// ids are relative to `base`.
     fn ingest(&mut self, base: u32, buf: &[u8]) -> Result<(), Error> {
         let mut pos = 0;
         while pos < buf.len() {
@@ -249,7 +256,7 @@ struct DocText {
     embed_text: EmbedText,
 }
 
-/// Reads, chunks and tokenizes one file (runs on a worker thread).
+/// Reads, chunks, and tokenizes one file (runs on a worker thread).
 fn file_docs(
     item: &files::Listed,
     options: &Options,
@@ -464,12 +471,15 @@ pub fn index_with(
     )
 }
 
-/// Builds a new generation and publishes it. With [`BuildOptions::dense`] the chunks
-/// are also embedded. Texts the state's embedding cache holds for the embedder's model
-/// are reused, missing texts are copied from any [`DenseBuild::borrow_caches`] that hold
-/// them, the rest are embedded (stopping cleanly at the token cap), the vector store of
-/// the model and settings is brought up to date, and the settings are saved as the
-/// index's [`DenseConfig`]. Without it, a saved config is left as it is.
+/// Builds and publishes a new generation. With [`BuildOptions::dense`], the
+/// build also updates the vector store for the selected model and settings.
+/// It reuses embeddings from the state's cache for that model and copies
+/// missing entries from [`DenseBuild::borrow_caches`] where available. It
+/// embeds the remaining texts until it reaches the token cap, then stops
+/// cleanly.
+///
+/// A dense build saves the settings as the index's [`DenseConfig`]. A
+/// lexical-only build leaves any saved config unchanged.
 pub fn build(
     root: &Path,
     state_dir: &Path,
@@ -527,9 +537,9 @@ pub fn build(
     let mut files_dat = w("files.dat")?;
     // (first doc, path) of every file with chunks, for the vector keys.
     let mut file_table: Vec<(u32, String)> = Vec::new();
-    // For embeddings, the texts the model's cache holds (read only, since embedding runs write
-    // it), each doc's text hash (in doc order), the texts to embed, and the distinct
-    // hashes seen.
+    // Only embedding runs write the model cache. Track cached texts,
+    // per-document text hashes in document order, texts to embed, and
+    // distinct hashes seen.
     let cached = match dense {
         Some(d) => Some(cached_hashes(&state_dir, &d.embedder.descriptor())?),
         None => None,
@@ -1102,7 +1112,7 @@ impl EmbedLock {
 }
 
 /// How many of `keys` the store in `dir` holds, read only, giving 0 when it is missing,
-/// unreadable or of other settings (an embedding run then replaces it).
+/// unreadable, or of other settings (an embedding run then replaces it).
 fn stored_count(dir: &Path, config: &StoreConfig, keys: &[(VectorId, u32)]) -> u64 {
     let Ok(store) = CaprockStore::open(dir) else {
         return 0;
@@ -1117,22 +1127,26 @@ fn stored_count(dir: &Path, config: &StoreConfig, keys: &[(VectorId, u32)]) -> u
     (keys.len() - missing.len()) as u64
 }
 
-/// Embeds what the current generation of `state_dir` lacks and brings the vector store
-/// up to date for it, with the generation's model and settings. Waits for a run already
-/// in progress to finish, or to stop because this call's generation is newer. Then the
-/// store's vectors of chunks the generation lacks are removed, the vectors the
-/// embedding cache holds are added, and the remaining texts are embedded request by
-/// request. Each request's vectors are stored and committed at once, so dense and
-/// hybrid search use them while the run goes on.
+/// Updates the vector store for the current generation in `state_dir` using
+/// that generation's model and settings. If a run is in progress, waits for
+/// it to finish or to stop because this call targets a newer generation.
+/// Removes vectors for chunks missing from this generation, adds cached
+/// vectors, and embeds the rest one request at a time. Dense and hybrid
+/// searches can use each request's vectors as soon as the request commits.
 ///
-/// The run returns when every chunk has a vector (except texts over the model's input
-/// limit), at its token cap ([`DenseBuild::max_tokens`]), when [`DenseBuild::stop`] is
-/// set while texts are left to send ([`EmbedStats::stopped`]), or when a newer
-/// generation is published ([`EmbedStats::superseded`]). What it embedded stays in
-/// the cache, so a later run continues without paying for it again. Only the
-/// embedder, borrow caches, cap, progress callback and stop flag of `dense` apply. The
-/// quantization, vector index and embedded text are the generation's. An error when
-/// the generation has no embeddings or embeds with another model.
+/// Returns as soon as any of the following happens:
+///
+/// - Every chunk has a vector except those over the model's input limit.
+/// - The run reaches its token cap ([`DenseBuild::max_tokens`]).
+/// - [`DenseBuild::stop`] is set while texts remain to send
+///   ([`EmbedStats::stopped`]).
+/// - A newer generation is published ([`EmbedStats::superseded`]).
+///
+/// The cache keeps completed embeddings, so later runs can resume without
+/// paying for them again. Only the embedder, borrow caches, cap, progress
+/// callback, and stop flag come from `dense`. The generation determines the
+/// quantization, vector index, and embedded text. Returns an error if the
+/// generation has no embeddings or uses another model.
 pub fn embed(state_dir: &Path, dense: &DenseBuild<'_>) -> Result<EmbedStats, Error> {
     embed_run(state_dir, dense, None, false)
 }
@@ -1482,9 +1496,8 @@ fn remove_other_stores(state_dir: &Path, keep: Option<&str>) -> Result<(), Error
 /// order) and a u32 doc.
 const VKEY_BYTES: usize = 20;
 
-/// A doc's vector id is a digest of its path, its embedded text's hash, and how many
-/// docs of the file have the same text before it. A chunk keeps its id, so its
-/// vector, while its path and text stay the same, whatever its doc id.
+/// Computes a vector id independently of the document id. `occurrence` counts
+/// earlier chunks with the same text in this file.
 fn vector_id(path: &str, hash: &[u8; 32], occurrence: u32) -> VectorId {
     let mut h = Sha256::new();
     h.update((path.len() as u64).to_le_bytes());
@@ -1678,8 +1691,9 @@ impl Scores {
     /// The `k` best (doc, score) among the docs `allow` accepts, by score desc, doc
     /// asc, without collecting all touched documents first.
     fn top(self, k: usize, allow: &dyn Fn(u32) -> bool) -> Vec<(u32, f64)> {
-        // Doc ids are assigned in (path, start_byte) order, so the original tie-break
-        // (score desc, path asc, start_byte asc) is score desc, doc id asc.
+        // Document IDs follow (path, start_byte) order. Sorting by descending
+        // score then ascending ID preserves the original path and byte-offset
+        // tie-break.
         let cmp = |a: &(u32, f64), b: &(u32, f64)| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0));
         let mut best: Vec<(u32, f64)> = Vec::with_capacity(k + 1);
         if k == 0 {
@@ -2048,9 +2062,9 @@ mod tests {
             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     }
 
-    /// Reads of a generation that a build has since removed fail with "not found", so a
-    /// search starts over on the new generation instead of reporting that the index
-    /// has no embeddings or no file table.
+    /// Reading a generation that a build has removed fails with "not found".
+    /// The search retries on the new generation instead of reporting missing
+    /// embeddings or a missing file table.
     #[test]
     fn reads_of_a_removed_generation_are_not_found() {
         let root = tempfile::tempdir().unwrap();

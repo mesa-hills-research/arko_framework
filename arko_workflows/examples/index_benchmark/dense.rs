@@ -1,10 +1,10 @@
-//! Arm C's dense search (opt-in), with every arko_index chunk embedded with
-//! Voyage (`prepare --dense`), and a query service in the benchmark process
-//! that the agents' `arko_index_dense` command asks over a Unix socket, so
-//! the Voyage key never reaches an agent's shell.
+//! Arm C measures what a separate dense search adds to arm B's lexical
+//! index. `prepare --dense` embeds the same arko_index chunks with Voyage.
+//! For a dry run, `--mock-embeddings` uses an offline embedder instead.
 //!
-//! arko_index itself is lexical only (dense search is planned for it), and this
-//! arm measures what dense retrieval over the same chunks would add.
+//! The solver's `arko_index_dense` command sends queries over a Unix socket
+//! to a service in the benchmark process. The Voyage key stays out of the
+//! solver's shell.
 
 // The query service is Unix-only, and elsewhere its parts are unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::BenchResult;
 use crate::repos::PreparedRepo;
 
-/// The variables `arko_index_dense` reads, the service's socket and the
-/// repository it searches.
+/// Environment variables that tell `arko_index_dense` which socket to use and
+/// which repository to search.
 pub const SOCKET_VARIABLE: &str = "ARKO_DENSE_SOCKET";
 pub const REPO_VARIABLE: &str = "ARKO_DENSE_REPO";
 

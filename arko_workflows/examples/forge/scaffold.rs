@@ -4,8 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// A crate name from `name`, lowercase letters, digits, `-` and `_`,
-/// starting with a letter.
+/// Converts `name` to a crate name starting with a letter. The result
+/// contains only lowercase letters, digits, `-`, and `_`.
 pub fn crate_name(name: &str) -> Option<String> {
     let name: String = name
         .trim()

@@ -212,7 +212,7 @@ async fn without_a_stream_idle_timeout_a_quiet_stream_is_waited_for() {
 }
 
 /// A cache refresh sends the task's next request (its system prompt, tools,
-/// conversation and cache key) with a short ping after it and OpenAI's
+/// conversation, and cache key) with a short ping after it and OpenAI's
 /// smallest output limit, and returns the request's usage.
 #[tokio::test]
 async fn a_cache_refresh_sends_the_next_request_with_a_ping() {

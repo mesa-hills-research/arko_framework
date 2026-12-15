@@ -152,12 +152,10 @@ fn running(workflow: &Workflow, agent: &str) -> uuid::Uuid {
     runs[0]
 }
 
-/// A server for the coder (`CODER-TASK`, which calls `saver`, and completes
-/// once told its run is stopping), a reviewer that never gets an answer
-/// (`REVIEWER-TASK`), another agent that waits at its gate (`OTHER-TASK`),
-/// a run that completes at once (`EARLY-TASK`), runs restarted or
-/// reopened, which complete, and a completion verifier that rejects a
-/// progress report.
+/// Simulates a coder (`CODER-TASK`) that calls `saver` and completes on
+/// notice of a stop. `REVIEWER-TASK` never gets an answer, `OTHER-TASK` waits
+/// at its gate, and `EARLY-TASK` completes immediately. Restarted or reopened
+/// runs complete. The completion verifier rejects progress reports.
 async fn server() -> ResponsesServer {
     ResponsesServer::start(|_, body| {
         if body.contains(VERIFIER) {

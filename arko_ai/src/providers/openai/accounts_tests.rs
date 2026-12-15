@@ -2010,9 +2010,9 @@ async fn drawing_on_credits_is_reported_once_and_older_headers_never_report_it_a
         assert!(status.drawing_credits && status.using_credits());
         assert!(!status.exhausted);
 
-        // Two more are accepted while the window is still used up, then the
-        // operator presses a reset and the usage is read, then a request
-        // reports the window at 1% and ends before the two older ones.
+        // Two more requests succeed while the window is exhausted. The
+        // operator triggers a reset and usage is read. A newer request
+        // reports the window at 1% and finishes before both older requests.
         mock.expect([
             answer(PRIMARY, "/responses", 200, &turn("enc_4", "d"))
                 .weekly("100", Some("34571.40"))

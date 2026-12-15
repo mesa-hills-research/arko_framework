@@ -9,11 +9,11 @@ use crate::error::ArkoAgentsError;
 /// returns what loading makes of it. `path` is a skill folder (with a
 /// `SKILL.md`), a `.md` file, or a `.skill` or `.zip` bundle.
 ///
-/// The result has the front matter's `name`, `description`, `auto_load`,
-/// `models` and `workers`, the body and the `.md` resources, so a skill that
-/// passes is a skill that loads. It reads the one skill and doesn't
-/// deduplicate or filter. A host still checks what it limits itself, such as
-/// the form of the name, the number of files, or links in a folder.
+/// The result contains the front matter's `name`, `description`, `auto_load`,
+/// `models`, and `workers` plus the body and `.md` resources. A skill that
+/// passes can load. This check reads one skill without deduplication or
+/// filtering. The host still checks its own limits on names, file counts, or
+/// links in a folder.
 ///
 /// A bundle is checked further, because its entries would be written to a
 /// folder, so it is refused for the reasons [`read_bundle`] gives, and when
@@ -60,10 +60,9 @@ pub fn read_candidate(path: impl AsRef<Path>) -> Result<LoadedSkill, SkillLoadEr
 /// Reads the bytes of a `.skill` or `.zip` bundle as [`read_candidate`] reads
 /// a bundle file, with the `SKILL.md` at the root or in one top folder.
 ///
-/// Refuses a bundle that has an entry with an absolute path, a `..` or a
-/// link, a `.md` file that isn't UTF-8 text, more than 16 MB unpacked, more
-/// than 1,000 files, or a name or size that the local header and the central
-/// directory give differently.
+/// Rejects absolute paths, `..` components, links, and non-UTF-8 `.md` files.
+/// The bundle must contain at most 1,000 files and unpack to at most 16 MB.
+/// Each name and size must match in the local header and central directory.
 ///
 /// ```
 /// use arko_agents::skill::read_bundle;
@@ -81,14 +80,14 @@ pub fn read_bundle(bytes: &[u8]) -> Result<LoadedSkill, SkillLoadError> {
 /// `SKILL.md` is at the root of the bundle or in one folder, which becomes
 /// `dest`. Entries outside that folder are left out.
 ///
-/// The bundle is checked in full before anything is written, by the checks of
-/// [`read_bundle`] (an absolute path, a `..`, a link, text that isn't UTF-8,
-/// more than 16 MB unpacked, more than 1,000 files or headers that disagree
-/// refuse it). The files
-/// are then written to a hidden folder beside `dest` and renamed to it, so a
-/// failure leaves nothing at `dest`. Missing parent folders are made. `dest`
-/// itself must not exist. Files are written without the executable bit,
-/// whatever the bundle says.
+/// Checks the entire bundle with [`read_bundle`] before writing anything.
+/// Rejects absolute paths, `..` components, links, non-UTF-8 text, and
+/// conflicting headers. The unpacked limits are 16 MB and 1,000 files.
+///
+/// Creates missing parents, but `dest` itself must not exist. Files are
+/// written without the executable bit regardless of bundle permissions. They
+/// go into a hidden folder next to `dest`. The final rename puts that folder
+/// at `dest` so a failure leaves nothing there.
 ///
 /// ```
 /// use std::io::Write;

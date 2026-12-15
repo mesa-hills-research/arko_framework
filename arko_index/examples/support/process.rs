@@ -4,11 +4,10 @@
 
 use std::process::Command;
 
-/// A process watched for its end. On Unix it is identified by its id and its start
-/// time, so another process that later gets the same id is not taken for it (Linux
-/// reads the start time from `/proc`, macOS from `proc_pidinfo`, and other Unix
-/// systems check the id only). On Windows a handle to the process is held, which keeps
-/// its id from being reused.
+/// A process watched until it exits. Linux and macOS track the ID and start
+/// time to distinguish processes that reuse an ID. Linux reads the start time
+/// from `/proc` and macOS uses `proc_pidinfo`. Other Unix systems check only
+/// the ID. Windows keeps a process handle open to prevent ID reuse.
 pub struct Owner {
     pid: u32,
     #[cfg(unix)]
@@ -61,11 +60,11 @@ impl Owner {
     }
 }
 
-/// The owner of a background run this process starts is the program that ran the CLI.
-/// On Unix it is the leader of this process's session (the terminal's shell, or the
-/// harness that started a session), which outlives the `sh -c` that tools and harnesses
-/// often run a command through, or this process's parent when the session leader is
-/// init or this process. On Windows it is the parent process.
+/// Finds the program that started the CLI and owns its background run. On
+/// Unix the session leader (the terminal shell or a harness that started a
+/// session) usually outlives the `sh -c` wrapper tools often use. Use the
+/// leader unless it's init or the CLI itself. In those cases and on Windows,
+/// use the parent process.
 pub fn default_owner() -> Option<u32> {
     #[cfg(unix)]
     {

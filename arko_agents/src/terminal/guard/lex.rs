@@ -1,9 +1,8 @@
 //! Splits a command line into simple commands and words for the command
-//! guard. The lexers keep what matters for finding a command's targets,
-//! namely words, variable references, output redirections, where commands and
-//! pipelines begin, and where POSIX subshells open and close. Everything
-//! else (arithmetic, most expansions, parameter parsing) is left to the
-//! analysis or treated as unknown text.
+//! guard. To identify targets, the lexers preserve words, variable
+//! references, output redirections, command and pipeline boundaries, and the
+//! start and end of POSIX subshells. They leave arithmetic, most expansions,
+//! and parameter parsing to the analysis or treat them as unknown text.
 
 use super::ShellDialect;
 
@@ -94,7 +93,7 @@ pub(super) struct Command {
     /// How many POSIX subshells close after this command.
     pub closes: usize,
     /// Later POSIX pipelines its output reaches beyond its own, in a
-    /// subshell, group or compound command that is a pipeline's member, the
+    /// subshell, group, or compound command that is a pipeline's member, the
     /// next member's.
     pub feeds: Vec<usize>,
 }
@@ -111,7 +110,7 @@ pub(super) enum Subshell {
     Maybe,
 }
 
-/// A POSIX list being read, namely the line, or a `( … )`, `{ … }` or compound
+/// A POSIX list being read, namely the line, or a `( … )`, `{ … }`, or compound
 /// command (`while … done`, `if … fi`, …) in it. Indexes are of the
 /// commands read.
 struct List {
@@ -153,7 +152,7 @@ struct Builder {
     pending: Pending,
     pipeline: usize,
     heredocs: Vec<(String, bool)>,
-    /// POSIX only. Reserved words, groups and subshells are read.
+    /// POSIX only. Reserved words, groups, and subshells are read.
     posix: bool,
     /// `( … )` subshells opened since the last command.
     opens: usize,
@@ -202,7 +201,7 @@ impl Builder {
         match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::None => {
                 // A reserved word counts at the start of a command, also
-                // after `do`, `then`, `else`, `elif` and `!`.
+                // after `do`, `then`, `else`, `elif`, and `!`.
                 let reserved = self.posix
                     && !word.quoted
                     && self.current.words.iter().all(|before| {
@@ -669,10 +668,9 @@ fn substitution(inner: &[char]) -> Piece {
 /// template is a plain name. The random letters that replace the
 /// template's `X`s keep the path in the same directory.
 ///
-/// `None` when the call is more than `mktemp` alone with words of plain path
-/// characters (another command, an operator, a quote, an expansion or a
-/// pattern), or the path can't be told, so the substitution is only known
-/// when it runs.
+/// Returns `None` if the path is unknown until execution. The call must
+/// contain only `mktemp` and plain path characters. Another command, an
+/// operator, a quote, an expansion, or a pattern makes the result unknown.
 fn mktemp(arguments: &[&str]) -> Option<Piece> {
     let plain = |word: &str| {
         word.chars().all(|c| {

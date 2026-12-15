@@ -1,30 +1,30 @@
-//! How many input tokens an image takes, by the rule of the model's
-//! provider. Hosts and request estimates use this as the images' share of a
-//! request.
+//! Counts image input tokens according to each provider's rules. Hosts and
+//! request estimates use these counts for the image portion of a request.
 
 use crate::message::Image;
 use crate::model::{Model, Provider};
 
-/// The tokens an image of unknown size is counted as, outside Anthropic's
-/// models (whose limit caps an image's tokens).
+/// The default token estimate for an image of unknown size. Anthropic models
+/// use their own limits instead.
 const UNKNOWN_SIZE_TOKENS: usize = 1_600;
 
 impl Model {
     /// Counts the input tokens `image` takes in a request to this model using
     /// its provider's rule:
-    /// - Anthropic (and Claude Code, and OpenRouter's `anthropic/` models) uses
-    ///   a token per 28 × 28 pixels, after scaling the image down to the
-    ///   model's limit, 2,576 pixels on the long side and 4,784 tokens for
-    ///   Claude 4.7 and later, 1,568 and 1,568 for earlier models.
+    /// - Anthropic counts one token per 28 × 28 pixels after scaling to the
+    ///   model's limits. Claude 4.7 and later allow 2,576 pixels on the long
+    ///   side and 4,784 tokens. Earlier models allow 1,568 pixels and 1,568
+    ///   tokens. The same rules apply to Claude Code and OpenRouter's
+    ///   `anthropic/` models.
     /// - OpenAI uses patches of 32 × 32 pixels, after the model's own scaling,
     ///   times its multiplier (1.2 for current models), or tiles of 512
     ///   pixels for older models.
     /// - Google uses 258 tokens for an image up to 384 pixels a side, else 258
     ///   per tile of about two thirds of its shorter side.
     ///
-    /// An image whose size can't be read (a URL, a format whose header isn't
-    /// read) counts as an Anthropic model's limit, as 2,500 patches on
-    /// OpenAI's patch-based models, or as 1,600.
+    /// If the size is unknown (a URL or an unreadable image header), the
+    /// estimate is the model's limit for Anthropic, 2,500 patches for
+    /// patch-based OpenAI models and 1,600 tokens otherwise.
     pub fn image_tokens(&self, image: &Image) -> usize {
         let size = image.dimensions().filter(|(w, h)| *w > 0 && *h > 0);
         let (provider, id) = match (self.provider.clone(), self.id.split_once('/')) {

@@ -1,13 +1,16 @@
 //! Tool-using agents built on `arko_ai`.
 //!
-//! An [`AgentConfig`] describes an agent with its role and instructions, model, tools, and
-//! approval and error policies. A [`Task`] holds one run's conversation and state.
-//! [`AgentRuntime`] runs a task, streams [`AgentEvent`]s and takes [`UserCommand`]s for
-//! approvals, answers, error recovery, context updates, cancellation and suspension.
-//! [`ToolRegistry`] holds the built-in and custom tools an agent can be offered.
+//! [`AgentConfig`] sets an agent's role, instructions, model, tools, and
+//! approval and error policies. A [`Task`] holds the conversation and state
+//! for one run. [`ToolRegistry`] provides the built-in and custom tools
+//! available to agents.
+//!
+//! [`AgentRuntime`] runs a task and streams [`AgentEvent`]s. Send
+//! [`UserCommand`]s to approve calls, answer questions, recover from errors,
+//! update the context, or cancel or suspend the task.
 //!
 //! The crate's README has a first example, and `docs/arko_agents-guide.md` in the
-//! repository covers tools, approvals, recovery, Claude Code models and conversation
+//! repository covers tools, approvals, recovery, Claude Code models, and conversation
 //! handover.
 
 pub mod agent_config;

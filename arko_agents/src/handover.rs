@@ -3,7 +3,7 @@
 //! conversation, in the same task.
 //!
 //! Performance and cost both suffer as a conversation grows. A handover keeps
-//! the task (its ID, state, budget and usage history) and replaces only the
+//! the task (its ID, state, budget, and usage history) and replaces only the
 //! conversation. The runtime asks the agent for a report, then starts a new
 //! conversation whose first message is the task prompt followed by the
 //! report. Nothing outside the task sees the agent stop, so hosts that
@@ -17,23 +17,25 @@
 //! message and update its own records at the moment the conversation is
 //! replaced.
 //!
-//! How the agent gives the report depends on how it calls tools. With native
-//! tool calling and `handover` set, arko's runtime offers it the
-//! [`HANDOVER_REPORT_TOOL_NAME`] tool from the first request (so the tool
-//! list, and the prompt cache, stay the same when the report is asked for),
-//! and the report is that tool's `report` argument. Agents told that every
-//! response must call a tool can then follow that rule while they write it.
-//! Otherwise (output-based tool calling, Claude Code, or a host's request to
-//! an agent without `handover`) the report is a reply without a tool call.
+//! With native tool calling and `handover` enabled, arko offers
+//! [`HANDOVER_REPORT_TOOL_NAME`] from the first request. The tool list and
+//! prompt cache stay unchanged when the report is due. Agents submit it as
+//! the tool's `report` argument so they can follow instructions to call a
+//! tool in every response.
 //!
-//! A request still over the model's input limit after the overflow guard
-//! shortened its results hands over too, for an agent that hands over. The
-//! step that request added (the model's reply and its results) is left
-//! out, and the report is asked for from the conversation as it was at the
-//! last request the provider answered, with [`STEP_LEFT_OUT`] before the
-//! request. An agent whose model runs in Claude Code does the same for a
-//! turn that goes over the limit. The Claude Code session resumes at the
-//! message that ended the last request Claude Code answered.
+//! With output-based tool calling or Claude Code, the agent submits the
+//! report as a plain reply without a tool call. The same applies if the host
+//! asks an agent without `handover` for a report.
+//!
+//! An agent configured for handover also hands over if a request still
+//! exceeds the model's input limit after the overflow guard shortens the
+//! results. The runtime omits the latest step (the reply and its tool
+//! results). It requests a report from the conversation at the last request
+//! the provider answered and prefixes the request with [`STEP_LEFT_OUT`].
+//!
+//! A Claude Code agent does the same when a turn exceeds the limit. Its
+//! session resumes at the message that ended the last request Claude Code
+//! answered.
 //!
 //! An agent whose model runs in Claude Code can compact instead
 //! ([`HandoverConfig::compact_in_claude_code`]). At the threshold, or at a
@@ -142,18 +144,20 @@ pub const REPORT_HEADING: &str = "# Handover report";
 /// Said before the report in the fresh conversation's first message.
 pub const REPORT_INTRODUCTION: &str = "Your earlier conversation on this task was replaced with this one to keep your context small. Before it was replaced, you wrote the report below. Continue the task from it.";
 
-/// When an agent hands over. See the [module docs](self). At least one
-/// threshold must be set. In arko's own runtime it is checked before each
-/// model request against the estimated input of that request, using the latest
-/// request's reported input, plus what the conversation gained since (the
-/// reply, at least its reported output tokens, and the turn's tool
-/// results) at the bytes-per-token ratio calibrated from the task's own
-/// requests. This is the overflow guard's calibrated estimate, not the
-/// 10-bytes-per-token lower bound it decides by (see
-/// [`ToolResultLimits`](crate::agent_config::ToolResultLimits)). So a turn
-/// whose results take the conversation over the threshold hands over
-/// before the request that would carry them. The Claude Code runtime
-/// checks the latest request's input, as Claude Code reports it.
+/// Thresholds for handing over a conversation. Set at least one. See the
+/// [module docs](self).
+///
+/// Before each model request, arko's runtime estimates the input size. It
+/// starts with the latest request's reported input tokens and adds the reply
+/// and tool results using a bytes-per-token ratio calibrated from the task's
+/// requests. The reply counts for at least its reported output tokens. This
+/// uses the overflow guard's calibrated estimate rather than its lower bound
+/// of 10 bytes per token (see
+/// [`ToolResultLimits`](crate::agent_config::ToolResultLimits)).
+///
+/// If tool results push the conversation over the threshold, handover occurs
+/// before the request that would include them. The Claude Code runtime checks
+/// the latest input count reported by Claude Code.
 /// [`HandoverRequest::input_tokens`] and [`HandoverRecord::input_tokens`]
 /// record the latest request's reported input.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -312,16 +316,17 @@ pub fn default_report_request_for(with_tool: bool, completes: bool) -> &'static 
 /// Unset, the configuration's threshold applies. Set with
 /// [`AgentRuntime::with_handover_threshold`](crate::runtime::AgentRuntime::with_handover_threshold).
 ///
-/// The host may change it while the runs run, larger or smaller. Each
-/// check reads it, so the next one goes by the new threshold. Like
-/// [`HostDecisions`](crate::runtime::HostDecisions), this run-level setting is
-/// not part of the task or its configuration and is not saved, so the
-/// tools, the instructions and the conversation (and their prompt cache)
-/// stay as they are, and a task run later without it hands over as
-/// configured. Clones share the threshold. Use [`with_each`](Self::with_each)
-/// to give individual runs their own thresholds. Keep thresholds below the
-/// model's input limit with room for the report. [`with_most`](Self::with_most)
-/// can cap each run when the models have different limits.
+/// The host can raise or lower the threshold during a run. Each check uses
+/// the latest value. As with
+/// [`HostDecisions`](crate::runtime::HostDecisions), this setting applies
+/// only to the run. It isn't saved with the task or its configuration. Tools,
+/// instructions, conversation, and prompt cache stay unchanged. A later run
+/// without an override uses the configured threshold.
+///
+/// Clones share a threshold. Use [`with_each`](Self::with_each) for separate
+/// thresholds per run. Leave room below the model's input limit for the
+/// report. If the models have different limits,
+/// [`with_most`](Self::with_most) can cap each run separately.
 #[derive(Clone, Default)]
 pub struct HandoverThreshold {
     tokens: Arc<AtomicUsize>,
@@ -370,7 +375,7 @@ impl HandoverThreshold {
     }
 
     /// Caps each run's threshold at what `most` gives for its configuration
-    /// (`None` sets no cap). The cap applies to per-run, shared and configured
+    /// (`None` sets no cap). The cap applies to per-run, shared, and configured
     /// thresholds. The runtime calls `most` when it checks the threshold.
     /// Clones share `most`.
     pub fn with_most(
@@ -412,7 +417,7 @@ impl HandoverThreshold {
         task.agent_config.handover.is_some() || self.host_size(task).is_some()
     }
 
-    /// The per-run, shared or configured threshold, capped by
+    /// The per-run, shared, or configured threshold, capped by
     /// [`with_most`](Self::with_most). Uses the provider's context limit
     /// when it reports one.
     pub(crate) fn of(&self, task: &Task, context_limit: Option<usize>) -> Option<usize> {
@@ -598,11 +603,11 @@ impl HandoverSeed {
     }
 }
 
-/// The user's messages since the model's last reply before the handover's
-/// report request, oldest first. This is the input the conversation hasn't answered
-/// yet, which a chat's fresh conversation answers. Messages the runtime
-/// added (the report request, notes on errors) and tool results don't
-/// count, while context updates (notes from the user, mail) do.
+/// Returns unanswered user messages in chronological order. Starts after the
+/// last model reply before the handover report request. In a chat, the new
+/// conversation answers these messages. Includes context updates like user
+/// notes and mail. Excludes tool results and runtime messages like the report
+/// request and error notes.
 pub fn unanswered_user_messages(task: &Task) -> Vec<&arko_ai::Message> {
     let messages = &task.conversation.messages;
     // The report request, and the report after it, if it came.
@@ -706,29 +711,27 @@ pub trait HandoverHook: Send + Sync {
         None
     }
 
-    /// The questions `task`'s agent asked that are still open, as the host
-    /// keeps them, or `None` (the default) to go by the task's own log
-    /// ([`Task::questions`]), which knows of the answers given while the
-    /// agent waited and of the questions it closed. The fresh conversation
-    /// of a handover (after its report and context) and a compacted one
-    /// (with its next input) restate them, so the agent doesn't lose track.
-    /// An answer to questions the agent waited for leaves those the host
-    /// still has open, so a host can answer some of them. A host that
-    /// delivers answers later as context returns the questions it still has
-    /// open. Claude Code waits for an answer only when the turn that asked
-    /// ends, and doesn't wait for the questions this leaves out by then,
-    /// such as those the host answered while the turn went on.
+    /// Returns the questions still open for `task` according to the host. The
+    /// default (`None`) uses [`Task::questions`] to track answers received
+    /// while the agent waited and questions it closed. A fresh conversation
+    /// repeats open questions after the handover report and context. A
+    /// compacted conversation repeats them with its next input.
+    ///
+    /// A host can answer some questions while the agent waits and leave
+    /// others open. If the host sends answers later as context, return the
+    /// questions it still considers open. Claude Code waits only when the
+    /// turn that asked the questions ends. It skips questions omitted from
+    /// this list by then, including any the host answered during the turn.
     fn open_questions(&self, task: &Task) -> Option<Vec<crate::questions::AskedQuestion>> {
         let _ = task;
         None
     }
 
-    /// The number of the first of `count` questions `task`'s agent asks now
-    /// (they are `q{n}`, `q{n + 1}`, ...), which a host that shows the
-    /// questions of several tasks gives out, one ask at a time, so that no
-    /// two of them share an id, even in tasks that run at the same time.
-    /// `None` (the default) numbers them on from the task's own count. A
-    /// number below the task's own count is raised to it.
+    /// Returns the first number for the `count` questions that `task` is
+    /// asking now (`q{n}`, `q{n + 1}`, ...). A host displaying questions from
+    /// several tasks can assign numbers per request to keep IDs unique even
+    /// across concurrent tasks. `None` (the default) continues from the
+    /// task's own count. A lower number is raised to that count.
     fn question_numbers(&self, task: &Task, count: u32) -> Option<u32> {
         let _ = (task, count);
         None
@@ -816,7 +819,7 @@ pub fn same_for_handover(current: &AgentConfig, next: &AgentConfig) -> bool {
 /// the skills load from `config` in `workspace`, its `load_skill` replaces
 /// the runtime's (`config` lists it when it has skills to load), and the
 /// prompt lists its skills. Without skills, there is neither. An explicit
-/// per-tool entry for `load_skill` in `config` (its approval, time limit or
+/// per-tool entry for `load_skill` in `config` (its approval, time limit, or
 /// result cap) stays. Without one, a listed `load_skill` gets the entry
 /// [`SkillManager::setup`](crate::skill::SkillManager::setup) gives.
 pub(crate) fn handover_skills(
@@ -903,7 +906,7 @@ pub(crate) fn settle_waited(hook: Option<&dyn HandoverHook>, task: &mut Task) {
 
 /// Of `asked`, questions `task`'s agent waits for, those still open, meaning in the
 /// task's log (the agent didn't close them) and as `hook` says. The others
-/// were settled since they were asked (answered, dismissed or closed), and
+/// were settled since they were asked (answered, dismissed, or closed), and
 /// the log settles them too.
 pub(crate) fn still_open(
     hook: Option<&dyn HandoverHook>,

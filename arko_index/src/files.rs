@@ -95,7 +95,7 @@ pub enum SkipReason {
     Unreadable,
     /// A symbolic link. Links are never followed.
     Symlink,
-    /// Not a regular file, directory or symlink (FIFO, socket, device).
+    /// Not a regular file, directory, or symlink (FIFO, socket, device).
     Special,
     /// A `.git` directory.
     GitDir,
@@ -257,9 +257,9 @@ impl Report {
                 .iter()
                 .any(|s| !s.reason.is_default_exclusion())
     }
-    /// Entries a person is likely to want to know about one by one (everything but
-    /// binary files, symlinks and the built-in exclusions other than `CACHEDIR.TAG`,
-    /// which are only counted), at most `limit` per reason, then the warnings.
+    /// Lists up to `limit` skipped entries per reason, then the warnings.
+    /// Binary files, symlinks, and built-in exclusions are counted but omitted
+    /// from this list, except for `CACHEDIR.TAG` exclusions.
     pub fn notable(&self, limit: usize) -> Vec<String> {
         let mut out = Vec::new();
         let mut shown: BTreeMap<SkipReason, usize> = BTreeMap::new();
@@ -502,10 +502,18 @@ fn error_path(e: &ignore::Error) -> Option<&Path> {
 ///   way down, applies exactly as in a full walk. Used by the watcher's re-listing.
 /// * `on_dir`: see [`OnDir`].
 ///
-/// An entry is attributed to the first rule that removes it, in this order: ignore
-/// files (when honoured), symlink, special file, `.git` (directory or file), state
-/// directory, `exclude` pattern, `include` list (files), name not UTF-8, `CACHEDIR.TAG`
-/// (unless an `include` pattern matches the tagged directory itself).
+/// The report attributes each exclusion to the first matching rule:
+///
+/// 1. Ignore files, when enabled.
+/// 2. Symlinks.
+/// 3. Special files.
+/// 4. The `.git` directory or file.
+/// 5. The state directory.
+/// 6. An `exclude` pattern.
+/// 7. The `include` list for files.
+/// 8. Names that aren't UTF-8.
+/// 9. `CACHEDIR.TAG`, unless an `include` pattern matches the tagged
+///    directory itself.
 pub(crate) fn walk_files(
     root: &Path,
     state: Option<&Path>,

@@ -894,7 +894,8 @@ fn user_text(body: &str) -> String {
     text.join("\n")
 }
 
-/// The tool calls a request body replays, in order, name and output.
+/// Returns each tool name and output in the order the request body replays
+/// the results.
 fn tool_results(body: &str) -> Vec<(String, String)> {
     let body: Value = serde_json::from_str(body).unwrap();
     let items = body["input"].as_array().unwrap();

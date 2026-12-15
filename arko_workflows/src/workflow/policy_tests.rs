@@ -211,10 +211,10 @@ async fn approve_all_is_the_default_and_hooks_get_the_approval_reason() {
     assert!(workflow.context().approval_reasons.lock().is_empty());
 }
 
-/// Under `ApproveAll` one warning per agent, at its first call its
-/// configuration would have held, naming the tool and saying its other such
-/// calls are approved without further warnings. (It was once one per agent,
-/// tool and reason.)
+/// Under `ApproveAll` each agent gets one warning on the first call its
+/// configuration would have held. The warning names the tool and says that
+/// later calls that would require approval will go through without further
+/// warnings.
 #[tokio::test]
 async fn approve_all_warns_once_per_agent_naming_the_first_tool() {
     let workspace = Workspace::new();
@@ -1254,15 +1254,15 @@ async fn fail_fast_stops_the_other_agents_at_the_first_failure() {
     }
 }
 
-/// An agent running inside another agent's tool call (here a completion
-/// verifier with a default configuration, which auto-approves no call)
-/// can't be paused for the caller. Under `RespectAgentConfig` its
-/// `complete_task` is approved, so its review completes, and another call it
-/// needs approved, or its question without a user input handler, stops it
-/// with a reason, so the review fails, a bounded number of times, and the
-/// call returns `VerifierFailed` (the target is left paused for its
-/// caller). No paused verifier is left behind, and the verifier isn't asked
-/// again and again.
+/// An agent in another agent's tool call can't pause for the caller. Here the
+/// completion verifier's default configuration doesn't auto-approve any call.
+/// Under `RespectAgentConfig` its `complete_task` is approved so the review
+/// can finish.
+///
+/// A different call needing approval or a question without a user input
+/// handler stops the verifier with a reason. After a bounded number of failed
+/// reviews the call returns `VerifierFailed`. The target stays paused for its
+/// caller and no paused verifier remains.
 #[tokio::test]
 async fn a_nested_run_completes_under_its_own_config_and_is_stopped_on_other_decisions() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1630,12 +1630,11 @@ fn refusal() -> Reply {
     )
 }
 
-/// `ResolveRefusal` changes a refusal pause's input. A resolution for
-/// another pause, or without a change, is refused at once, and changes the
-/// runtime can't apply leave the agent paused, and the call returns with
-/// the runtime's error (it waited for ever once, because the resumed run's driver
-/// didn't know the pause it started in, and held the error for a pause
-/// that never came), and changes it can apply continue the agent.
+/// `ResolveRefusal` changes input at a refusal pause. A resolution for
+/// another pause or one that changes nothing is rejected immediately. If the
+/// runtime can't apply a change, the agent stays paused and the call must
+/// return the runtime error without waiting for another pause. A valid change
+/// continues the agent.
 #[tokio::test]
 async fn a_refusal_resolution_is_checked_and_one_that_cant_apply_returns_paused() {
     use arko_agents::RefusalResolution;

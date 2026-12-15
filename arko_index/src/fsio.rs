@@ -69,7 +69,7 @@ pub(crate) fn atomic_write(dir: &Path, name: &str, data: &[u8]) -> Result<(), Er
 
 /// The error when another process, or another handle in this one, holds the lock of an
 /// index or watcher state directory. The errors of [`index2::build`](crate::index2::build),
-/// [`search::index`](crate::search::index), [`bench_v1::open_watch`](crate::bench_v1::open_watch)
+/// [`search::index`](crate::search::index), [`bench_v1::open_watch`](crate::bench_v1::open_watch),
 /// and `watch2::Watcher2::open` downcast to it then, and only then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StateInUse {

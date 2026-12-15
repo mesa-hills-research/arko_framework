@@ -1,4 +1,4 @@
-//! The hub, the bridge and the shared servers, against the Python stub in
+//! The hub, the bridge, and the shared servers, against the Python stub in
 //! `tests/fixtures` (`ARKO_TEST_PYTHON` selects the interpreter).
 
 use std::collections::HashMap;
@@ -277,8 +277,8 @@ fn leaky(name: &str, stall: bool) -> McpServerConfig {
         .with_expanded([("API_KEY", ARG_SECRET)])
 }
 
-/// What an agent reads holds none of a server's secrets, its command or
-/// what it wrote.
+/// Checks that the agent sees none of the server's secrets, command, or
+/// output.
 fn assert_clean(text: &str) {
     for secret in [ENV_SECRET, ARG_SECRET, "python", "LEAKY_TOKEN", "token "] {
         assert!(!text.contains(secret), "{secret} in {text}");
@@ -286,7 +286,7 @@ fn assert_clean(text: &str) {
 }
 
 /// A failure's reason is the server's name and fixed words, wherever an
-/// agent reads it, in `servers`, `start` and `call`. What the server wrote, and
+/// agent reads it, in `servers`, `start`, and `call`. What the server wrote, and
 /// the program the host expanded, go to the log, with the values of its
 /// environment replaced by their names.
 #[tokio::test]

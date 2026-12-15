@@ -13,14 +13,13 @@ pub struct TurnContext {
     /// agent gets it in its hooks, as much as one holds at a time, the rest
     /// in the next one, or with its next input.
     pub content: String,
-    /// The part of the update the user typed themselves, such as the
-    /// operator's notes. Most agents get it after `content` in the same
-    /// update. During a turn, a Claude Code agent gets it as a message from
-    /// the user at the next tool boundary, even when context queued before
-    /// it, this update's `content` included, is longer than a hook holds and
-    /// comes in later hooks. So this text needs its own introduction rather
-    /// than one at the end of `content`. The user's notes keep their order
-    /// among themselves. May be empty.
+    /// Text the user typed, for example operator notes. May be empty. Most
+    /// agents receive it after `content` in the same update. During a Claude
+    /// Code turn the CLI delivers it as a user message at the next tool
+    /// boundary. Earlier context, including this update's `content`, may need
+    /// more space than one hook allows and arrive later. Give the text its
+    /// own introduction instead of introducing it at the end of `content`.
+    /// The user's notes stay in order relative to one another.
     pub user_content: String,
     /// The host's identifiers of the items in `content` (such as note
     /// numbers or message ids), in any form it chooses. The task records
@@ -156,16 +155,17 @@ pub trait TurnContextSource: Send + Sync {
         None
     }
 
-    /// Whether to hold the task's next model request, and why. With
-    /// `Some(reason)` the request isn't made and the task pauses for
-    /// error-recovery approval with
+    /// Returns a reason to hold the next model request or `None` to let it
+    /// proceed (the default). With `Some(reason)` the task pauses for
+    /// error-recovery approval regardless of the agent's LLM error policy.
+    /// The cause is
     /// [`ErrorRecoveryCause::BudgetExceeded`](crate::task::ErrorRecoveryCause::BudgetExceeded)
-    /// and `reason` as its error, whatever the agent's LLM error policy
-    /// (a workflow holds the requests of agents over their budget this
-    /// way). Continuing the pause asks again. Called before each request,
-    /// refusal fallbacks included. A Claude Code agent is asked before each
-    /// turn and at each message of a turn, and a turn it holds is
-    /// interrupted. The default holds nothing.
+    /// and the error is `reason`. Workflows use this to pause agents over
+    /// budget.
+    ///
+    /// The runtime checks again on continuation and before each request,
+    /// including refusal fallbacks. Claude Code checks before every turn and
+    /// at each message within a turn. A hold interrupts the turn.
     fn hold_request(&self, _task_id: Uuid) -> Option<String> {
         None
     }

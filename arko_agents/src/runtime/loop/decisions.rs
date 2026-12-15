@@ -415,7 +415,7 @@ impl AgentLoop {
                 }
             }
             // A call that changed the state (asked the user,
-            // completed or ended the task) or a suspension stops
+            // completed, or ended the task) or a suspension stops
             // the batch's approved calls.
             if !matches!(self.task.current_state, TaskState::InProgress) || self.stop_requested {
                 stopped = true;

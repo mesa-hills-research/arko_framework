@@ -3,7 +3,7 @@
 //!
 //! Builds an index2 with embeddings of the corpus given by `--corpus DIR`, then
 //! runs the evaluation questions (`breadth-depth-arko.json`, `behaviour-arko.json`)
-//! from the required `--eval-dir DIR` in lexical, dense and hybrid modes. Prints
+//! from the required `--eval-dir DIR` in lexical, dense, and hybrid modes. Prints
 //! each question's rank, the scores, and the tokens used.
 //!
 //! ```sh
@@ -27,7 +27,7 @@
 //!
 //! `--model hash` runs offline with the non-semantic hash embedder to exercise the
 //! harness. Its lexical column is the real lexical result. `--model local`,
-//! `local:MODEL`, `local:PRECISION` or `local:MODEL:PRECISION` runs a local model
+//! `local:MODEL`, `local:PRECISION`, or `local:MODEL:PRECISION` runs a local model
 //! with `--features local-embed`, in int8 by default or f32.
 mod support;
 

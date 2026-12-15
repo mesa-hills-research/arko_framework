@@ -243,7 +243,7 @@ async fn the_report_comes_from_the_report_tool() {
     assert_eq!(task.handovers.len(), 1);
     let record = &task.handovers[0];
     assert_eq!(record.report, "Tool report: nothing done yet.");
-    // The task prompt, the request, the report turn and its results.
+    // The task prompt, the request, the report turn, and its results.
     assert_eq!(record.replaced_messages, 4);
     assert!(task.handover_requested.is_none());
     let first = &texts(&task)[0];
@@ -514,7 +514,7 @@ async fn the_hook_sees_the_old_conversation_and_sets_the_seed() {
         vec![reply("Hooked report.", 10), native_complete()],
     );
     let (task, _events) = run(agent, &mut events).await;
-    // The task prompt, the report request and the report.
+    // The task prompt, the report request, and the report.
     assert_eq!(*hook.seen_messages.lock().unwrap(), Some(3));
     let first = &texts(&task)[0];
     assert!(

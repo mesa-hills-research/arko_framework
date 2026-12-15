@@ -41,10 +41,10 @@ pub enum ModelType {
 /// Standard list prices in USD per million tokens, plus documented price
 /// variants (see [`crate::pricing`]).
 ///
-/// Token classes without their own price (for example a cached-input price on
-/// a model with no caching discount, or cache writes on models that do not
-/// charge extra for them) are billed at the input rate. Constructors set the
-/// fields they need and take the rest from `..ModelPricing::default()`.
+/// Token classes without a separate price use the input rate. Examples
+/// include cached input without a caching discount and cache writes without
+/// an extra charge. Constructors set the fields they need and take the rest
+/// from `..ModelPricing::default()`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelPricing {
     pub input_cost_per_million: f64,
@@ -105,7 +105,7 @@ pub struct Model {
 ///
 /// `max_input_tokens` is the vendor's published maximum input tokens where one is
 /// given (OpenAI lists it separately for some models), otherwise the context window.
-/// OpenAI publishes no separate maximum input for GPT-5.1, 5.2, 5.4, 5.4-pro, 5.5 and
+/// OpenAI publishes no separate maximum input for GPT-5.1, 5.2, 5.4, 5.4-pro, 5.5, and
 /// 5.5-pro, so those entries use the context window.
 ///
 /// GPT-5.4/5.5 long-context rates apply "for the full session" per OpenAI's model
@@ -129,7 +129,7 @@ impl Model {
     /// Standard API pricing and limits, GPT-6.2 Astra's rates. Cache reads are
     /// 0.05x input, and above 272K input tokens input and cache rates double
     /// and output is 1.5x. It offers Fast mode (2x) and has no Flex tier, no
-    /// Ultrafast and no Pro reasoning mode. Its audio input is left out, as
+    /// Ultrafast, and no Pro reasoning mode. Its audio input is left out, as
     /// this client sends none.
     /// <https://developers.openai.com/api/docs/models/gpt-6.3-astra>
     /// <https://developers.openai.com/api/docs/pricing>
@@ -598,7 +598,7 @@ impl Model {
         }
     }
 
-    /// Reasoning effort medium, high or xhigh. No cached-input discount. Responses
+    /// Reasoning effort medium, high, or xhigh. No cached-input discount. Responses
     /// only. No Flex or Fast mode.
     /// <https://developers.openai.com/api/docs/models/gpt-5.2-pro>
     /// <https://developers.openai.com/api/docs/pricing>
@@ -734,7 +734,7 @@ impl Model {
         }
     }
 
-    /// Reasoning effort medium, high (default) or xhigh. No cached-input discount.
+    /// Reasoning effort medium, high (default), or xhigh. No cached-input discount.
     /// Responses and Batch only. Flex (Batch rates) for short context only, no Fast
     /// mode.
     /// <https://developers.openai.com/api/docs/models/gpt-5.5-pro>
@@ -1068,7 +1068,7 @@ impl Model {
     }
 
     /// Claude Fable 5.2 for organizations verified through one of Anthropic's
-    /// verification programs. The model, limits and prices are the same
+    /// verification programs. The model, limits, and prices are the same
     /// ([`Model::is_fable_or_mythos_5_2`]). Released 2026-11-09, retirement not
     /// sooner than 2027-11-09.
     /// <https://platform.claude.com/docs/en/models/mythos-5-2/overview>
@@ -1110,7 +1110,7 @@ impl Model {
 
     /// Claude Fable 5.1 for organizations verified through one of Anthropic's
     /// verification programs, such as the Cyber Verification Program. The
-    /// model, limits and prices are the same, so every Fable 5.1 rule applies too
+    /// model, limits, and prices are the same, so every Fable 5.1 rule applies too
     /// ([`Model::is_fable_or_mythos_5_1`]). Released 2026-09-01, retirement not
     /// sooner than 2027-09-01.
     /// <https://platform.claude.com/docs/en/models/mythos-5-1/overview>
@@ -1151,7 +1151,7 @@ impl Model {
 
     /// Released 2026-09-22. Retirement not sooner than 2027-09-22. Adaptive thinking
     /// is always on (default effort `medium`). `thinking` disabled or manual budgets,
-    /// non-default sampling parameters, prefill and forced tool choice are rejected.
+    /// non-default sampling parameters, prefill, and forced tool choice are rejected.
     /// Cache reads are 0.05x input. Fast mode is $8/$40 (2x).
     /// <https://platform.claude.com/docs/en/models/opus-5-5/overview>
     /// <https://platform.claude.com/docs/en/about-claude/pricing>
@@ -1241,7 +1241,7 @@ impl Model {
     /// Same prices as Sonnet 5 except cache reads, which cost $0.10 (0.05x input)
     /// since 2026-10-07, half the earlier $0.20. Adaptive thinking is on by default
     /// (default effort `high`, levels recalibrated from Sonnet 5). `thinking.type:
-    /// "disabled"`, manual budgets, non-default sampling parameters, prefill and
+    /// "disabled"`, manual budgets, non-default sampling parameters, prefill, and
     /// forced tool choice are rejected. No fast mode.
     /// <https://platform.claude.com/docs/en/about-claude/pricing>
     /// <https://www.anthropic.com/claude-haiku-5-5>
@@ -1302,7 +1302,7 @@ impl Model {
     /// thinking is on by default (default effort `medium`, all five levels).
     /// `thinking.type: "disabled"` is accepted at `high` effort or below, and arko
     /// sends it only without an Anthropic reasoning config, so at the default
-    /// effort. Manual budgets, non-default sampling parameters and prefill are
+    /// effort. Manual budgets, non-default sampling parameters, and prefill are
     /// rejected. A forced tool choice is accepted, and the response then starts
     /// with the tool call, without thinking. No fast mode.
     /// Prices depend on the prompt size. A prompt over 100,000 tokens (counting
@@ -1978,8 +1978,10 @@ impl Model {
         }
     }
 
-    /// Shared limits for Gemini 3.1+ Flash and Flash-Lite models, 1,048,576 input and
-    /// 65,536 output tokens, image input, implicit caching, no >200K price tier.
+    /// Sets the shared limits for Gemini 3.1+ Flash and Flash-Lite models.
+    /// They accept up to 1,048,576 input tokens and return up to 65,536
+    /// output tokens. They support image input and implicit caching. Pricing
+    /// doesn't change above 200K tokens.
     fn google_gemini_flash(id: &str, pricing: ModelPricing) -> Self {
         Self {
             provider: Provider::Google,
@@ -1995,7 +1997,7 @@ impl Model {
     }
 
     /// Introductory $0.75/$3.75 (cached $0.075) through 2026-12-31, then $1.50/$7.50
-    /// (cached $0.15) from 2027-01-01, for Gemini 3.6, 3.7 and 3.8 Flash.
+    /// (cached $0.15) from 2027-01-01, for Gemini 3.6, 3.7, and 3.8 Flash.
     /// https://ai.google.dev/gemini-api/docs/pricing
     fn google_gemini_3_6_to_3_8_flash_pricing() -> ModelPricing {
         ModelPricing {
@@ -2015,11 +2017,11 @@ impl Model {
         }
     }
 
-    /// Shared limits of the Gemini 4 models. Input, thinking and output share
+    /// Shared limits of the Gemini 4 models. Input, thinking, and output share
     /// one 1,048,576-token window, and a synchronous response stops at 65,536
     /// tokens (longer ones need background execution, which this client does
     /// not use). Image input, implicit caching only, one price across the
-    /// window. Thinking levels low, medium and high (Neon and Hydrogen add
+    /// window. Thinking levels low, medium, and high (Neon and Hydrogen add
     /// xhigh), and `minimal` returns an error.
     /// <https://ai.google.dev/gemini-api/docs/thinking>
     fn google_gemini_4(id: &str, pricing: ModelPricing) -> Self {
@@ -2058,7 +2060,7 @@ impl Model {
     }
 
     /// Google's most capable Gemini 4 model, which spends more thinking per
-    /// turn than Argon. Thinking levels low, medium (default) and high.
+    /// turn than Argon. Thinking levels low, medium (default), and high.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon>
     pub fn google_gemini_4_carbon() -> Self {
         Self::google_gemini_4(
@@ -2068,7 +2070,7 @@ impl Model {
     }
 
     /// Gemini 4 at Carbon's prices with faster replies and less thinking per
-    /// turn. Thinking levels low, medium (default) and high.
+    /// turn. Thinking levels low, medium (default), and high.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-argon>
     pub fn google_gemini_4_argon() -> Self {
         Self::google_gemini_4(
@@ -2078,9 +2080,9 @@ impl Model {
     }
 
     /// Gemini 4 with frontier-level intelligence and fast end-to-end task
-    /// completion for complex software engineering, knowledge work and
+    /// completion for complex software engineering, knowledge work, and
     /// science, between Hydrogen and Carbon. $3/$15 (cached $0.15) across the
-    /// window. Thinking levels low, medium, high (default) and xhigh.
+    /// window. Thinking levels low, medium, high (default), and xhigh.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-neon>
     /// <https://ai.google.dev/gemini-api/docs/pricing>
     pub fn google_gemini_4_neon() -> Self {
@@ -2096,7 +2098,7 @@ impl Model {
     }
 
     /// The efficient Gemini 4 model, Google's recommended upgrade from Gemini
-    /// 3.8 Flash. Thinking levels low, medium, high (default) and xhigh.
+    /// 3.8 Flash. Thinking levels low, medium, high (default), and xhigh.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen>
     /// <https://ai.google.dev/gemini-api/docs/pricing>
     pub fn google_gemini_4_hydrogen() -> Self {
@@ -2111,7 +2113,7 @@ impl Model {
         )
     }
 
-    /// GA 2026-09-02. Thinking levels low, medium (default) and high. `minimal`
+    /// GA 2026-09-02. Thinking levels low, medium (default), and high. `minimal`
     /// returns an error.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash>
     /// <https://ai.google.dev/gemini-api/docs/thinking>
@@ -2122,7 +2124,7 @@ impl Model {
         )
     }
 
-    /// GA 2026-08-13. Thinking levels low, medium (default) and high. `minimal`
+    /// GA 2026-08-13. Thinking levels low, medium (default), and high. `minimal`
     /// returns an error.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash>
     /// <https://ai.google.dev/gemini-api/docs/thinking>
@@ -2267,7 +2269,7 @@ impl Model {
 
     /// An OpenRouter model by slug, for example `anthropic/claude-sonnet-5`,
     /// `openrouter/auto`, `~anthropic/claude-sonnet-latest`,
-    /// `openai/gpt-6-luna:floor` or `@preset/name`.
+    /// `openai/gpt-6-luna:floor`, or `@preset/name`.
     ///
     /// No network call is made and nothing is known about the model. Limits
     /// are 0 (unknown), prices are 0 (costs come from OpenRouter's reported
@@ -2324,7 +2326,7 @@ impl Model {
     }
 
     /// `model` (a registered Anthropic model) run through the user's Claude
-    /// Code CLI, with the same id, limits and list prices (for estimates, calls
+    /// Code CLI, with the same id, limits, and list prices (for estimates, calls
     /// under a Claude subscription are billed nothing per call), with
     /// [`Provider::ClaudeCode`].
     pub fn claude_code(model: Model) -> Self {
@@ -2513,14 +2515,14 @@ impl Model {
         matches!(self.id.as_str(), "gpt-6.2-sol" | "gpt-6.2-astra")
     }
 
-    /// GPT-6.3 Astra. It takes GPT-6.2's efforts, request options and
+    /// GPT-6.3 Astra. It takes GPT-6.2's efforts, request options, and
     /// instruction placement, and rejects the `pro` reasoning mode.
     /// <https://developers.openai.com/api/docs/guides/latest-model>
     pub fn is_openai_gpt_6_3_astra(&self) -> bool {
         self.id == "gpt-6.3-astra"
     }
 
-    /// GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Luna share GPT-5.6's
+    /// GPT-6 Sol, GPT-6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna share GPT-5.6's
     /// reasoning controls. Unlike Astra, they accept `none`.
     pub fn is_openai_gpt_6_sol_or_luna(&self) -> bool {
         matches!(
@@ -2747,7 +2749,7 @@ impl Model {
             || self.is_haiku_5_5()
     }
 
-    /// Non-default `temperature`, `top_p` or `top_k` return 400 on these models.
+    /// Non-default `temperature`, `top_p`, or `top_k` return 400 on these models.
     pub fn omits_anthropic_sampling_parameters(&self) -> bool {
         self.is_fable_or_mythos_5_2()
             || self.is_fable_or_mythos_5_1()
@@ -2812,7 +2814,7 @@ impl Model {
     }
 
     /// Whether fast mode (`speed: "fast"`) is supported, on Fable 5.2, Mythos
-    /// 5.2, Opus 5.5, Opus 5 and Opus 4.8 on the Claude API. Opus 4.7 rejects
+    /// 5.2, Opus 5.5, Opus 5, and Opus 4.8 on the Claude API. Opus 4.7 rejects
     /// it. Opus 4.6 silently runs at standard speed.
     /// <https://platform.claude.com/docs/en/build-with-claude/fast-mode>
     pub fn supports_anthropic_fast_mode(&self) -> bool {
@@ -2924,7 +2926,7 @@ impl Model {
         self.is_gemini_2_5_pro() || self.is_gemini_2_5_flash() || self.is_gemini_2_5_flash_lite()
     }
 
-    /// Gemini 4 Carbon, Argon, Neon and Hydrogen.
+    /// Gemini 4 Carbon, Argon, Neon, and Hydrogen.
     pub fn is_gemini_4(&self) -> bool {
         matches!(
             self.id.as_str(),
@@ -3357,7 +3359,7 @@ mod tests {
         assert!(opus.supports_interleaved_thinking());
         assert!(opus.auto_enables_interleaved_thinking());
 
-        // Mythos 5.1 is Fable 5.1 under another id, so every rule, limit and
+        // Mythos 5.1 is Fable 5.1 under another id, so every rule, limit, and
         // price matches.
         let rules = |model: &Model| {
             [

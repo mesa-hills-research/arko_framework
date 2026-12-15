@@ -967,7 +967,7 @@ const FSHARP: Table = Table {
 };
 
 const GRAPHQL_OPERATIONS: &[&str] = &["query", "mutation", "subscription"];
-/// GraphQL has schema and type definitions, their extensions, directives, fragments and
+/// GraphQL has schema and type definitions, their extensions, directives, fragments, and
 /// named operations.
 const GRAPHQL: Table = Table {
     key: "graphql",

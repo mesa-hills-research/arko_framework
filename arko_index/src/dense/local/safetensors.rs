@@ -1,6 +1,6 @@
 //! A reader for the safetensors format, which is an 8-byte little-endian header length, a JSON
-//! header naming each tensor's dtype, shape and byte range, then the raw data. Tensors
-//! are converted to `f32` on reading (F32, F16 and BF16 are accepted).
+//! header naming each tensor's dtype, shape, and byte range, then the raw data. Tensors
+//! are converted to `f32` on reading (F32, F16, and BF16 are accepted).
 use crate::bench_v1::Error;
 use std::collections::HashMap;
 

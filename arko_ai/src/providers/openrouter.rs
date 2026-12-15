@@ -1,12 +1,12 @@
 //! OpenRouter provider on the native Chat Completions API
 //! (`POST https://openrouter.ai/api/v1/chat/completions`) with OpenRouter's
-//! routing, caching and reasoning extensions.
+//! routing, caching, and reasoning extensions.
 //!
-//! Attribution headers, metadata headers and model fallbacks are off by
+//! Attribution headers, metadata headers, and model fallbacks are off by
 //! default (see [`AppAttribution`] to opt in to attribution). Network calls
 //! are limited to the requests you make. Models are dynamic slugs
 //! ([`Model::openrouter`]). The catalog ([`OpenRouterClient::fetch_models`])
-//! adds limits, prices and request validation.
+//! adds limits, prices, and request validation.
 //! <https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion>
 
 mod catalog;
@@ -103,7 +103,7 @@ impl OpenRouterClient {
         self
     }
 
-    /// Sends requests to `base_url` (for example a regional hostname, a proxy
+    /// Sends requests to `base_url` (for example a regional hostname, a proxy,
     /// or a test server) instead of `https://openrouter.ai/api/v1`.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
@@ -257,7 +257,7 @@ impl OpenRouterClient {
     }
 }
 
-/// Converts an OpenRouter error body (from an HTTP error, a 200 response or
+/// Converts an OpenRouter error body (from an HTTP error, a 200 response, or
 /// a stream chunk) into an [`Error`].
 ///
 /// - `error.metadata.error_type` `refusal` (the provider refused as an error,

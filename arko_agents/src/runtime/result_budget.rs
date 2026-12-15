@@ -6,23 +6,20 @@
 //! Tokens are estimated from bytes. No tokenizer is in this crate's
 //! dependencies. Two estimates are used:
 //!
-//! - **Whether to act** uses a lower bound, the latest request's reported
-//!   input tokens, plus every byte added since at
-//!   [`LEAST_BYTES_PER_TOKEN`] (10). No content measured packs that many
-//!   bytes into a token (o200k, the GPT-5 and GPT-6 tokenizer, gives code 3.6 to
-//!   4.8, English 3.8 to 4.3, padded tables 8.6, and Claude's tokenizer counts
-//!   more tokens for the same text, not fewer), so the guard acts only when
-//!   the next request would certainly be over the model's input limit.
-//!   When it is unsure it sends the request. An underestimate is caught by
-//!   the provider's overflow error and the bounded recovery.
-//! - **How much to keep** uses the calibrated estimate, the bytes per token
-//!   of the task's own requests (each request's size in bytes over the
-//!   input tokens the provider reported for it). Content without bytes here
-//!   (images, reasoning a provider replays) counts in the reported tokens
-//!   only, which lowers the ratio, so a preview errs toward fewer bytes and
-//!   the request toward fitting. The ratio is clamped to
-//!   [`MIN_BYTES_PER_TOKEN`]..[`MAX_BYTES_PER_TOKEN`]. Before a task's first
-//!   request it is [`DEFAULT_BYTES_PER_TOKEN`].
+//! - The guard acts only if a lower bound exceeds the model's input limit. It
+//!   starts with the latest reported input token count and adds the bytes
+//!   since then at 10 bytes per token ([`LEAST_BYTES_PER_TOKEN`]). No
+//!   measured content packed that many bytes per token. The GPT-5 and GPT-6
+//!   tokenizer (o200k) gave 3.6 to 4.8 for code, 3.8 to 4.3 for English, and
+//!   8.6 for padded tables. Claude's tokenizer counted more tokens for the
+//!   same text. When uncertain, the guard sends the request. A provider
+//!   overflow error triggers bounded recovery if the guard underestimated.
+//! - To size a preview, divide each request's text bytes by its reported
+//!   input tokens. Images and replayed reasoning add tokens without adding
+//!   bytes here. The resulting lower ratio favors shorter previews and helps
+//!   the request fit. The estimate stays within
+//!   [`MIN_BYTES_PER_TOKEN`]..[`MAX_BYTES_PER_TOKEN`] and starts at
+//!   [`DEFAULT_BYTES_PER_TOKEN`] before the task's first request.
 
 use arko_ai as ai;
 
@@ -136,14 +133,15 @@ pub(crate) fn request_bytes_of(
         .text_bytes()
 }
 
-/// The bytes per token a request of `request_bytes` bytes of text (see
-/// [`ai::RequestSizes::text_bytes`]) that the provider counted as
-/// `input_tokens` input tokens shows, clamped to 2..4 (dense text such as
-/// JSON has fewer bytes per token, prose more). Replayed reasoning counts in
-/// the tokens only, which lowers it. arko's runtime passes the input its
-/// requests' images leave (their estimated tokens taken off). A Claude Code
-/// model's requests also hold Claude Code's own prompt and tools, which the
-/// ratio absorbs, so it runs low there. `None` when either is zero.
+/// Estimates bytes per token from `request_bytes`
+/// ([`ai::RequestSizes::text_bytes`]) and the provider's `input_tokens`.
+/// Returns `None` if either is zero. The ratio is clamped to 2..4. Dense text
+/// like JSON has fewer bytes per token than prose.
+///
+/// Replayed reasoning adds tokens but no text bytes, lowering the estimate.
+/// Arko subtracts estimated image tokens from its own requests' input counts.
+/// For Claude Code, the token count includes the CLI's own prompt and tools,
+/// so the estimate tends to run low.
 ///
 /// This is the ratio arko's runtime estimates requests by, and the one
 /// [`AgentEvent::ModelRequestStarted`](crate::runtime::event::AgentEvent::ModelRequestStarted)

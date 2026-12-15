@@ -24,8 +24,9 @@ pub enum NestedCallOutcome {
     Finished,
     /// The tool ran and failed.
     Failed,
-    /// A check refused the call (the agent's tools, the path or approval
-    /// policy, the middleware, a check inside the tool), and it didn't run.
+    /// A check blocked the call before it ran. The check can come from the
+    /// agent's tool list, a path or approval policy, the middleware, or the
+    /// tool itself.
     Refused,
     /// The middleware stopped or paused the task at the call, which the
     /// outer call then does.
@@ -121,7 +122,7 @@ pub enum AgentEvent {
     /// that passed `wait: false`), the agent goes on, and the host
     /// delivers the answers later as context. See [`crate::questions`].
     UserQuestionsAsked {
-        /// The questions as text, with their ids, choices and defaults
+        /// The questions as text, with their ids, choices, and defaults
         /// ([`questions_text`](crate::questions::questions_text)).
         questions: String,
         /// The questions, each with its id in the task. Empty in an event
@@ -184,16 +185,17 @@ pub enum AgentEvent {
         original_output: String,
         intercepted_output: String,
     },
-    /// A tool started a call of another tool from inside its own call
-    /// `outer_tool_call_id` ([`NestedCalls`](crate::tool::NestedCalls)),
-    /// such as code that calls the agent's tools. It is not a call of the
-    /// model's, so it has no `ToolCallFormatted` or `ToolResult`. A
-    /// `NestedToolCallFinished` of the same `tool_call_id` follows.
-    /// `parameters` holds each argument cut at [`NESTED_OUTPUT_BYTES`] and
-    /// its name at 256 bytes (a longer one becomes text that ends saying
-    /// how much was left out), and at most four times
-    /// [`NESTED_OUTPUT_BYTES`] of them, and `parameters_bytes` the size of
-    /// them all as JSON.
+    /// A call to one tool from another
+    /// ([`NestedCalls`](crate::tool::NestedCalls)). For example, code running
+    /// in `outer_tool_call_id` can call the agent's tools. The model didn't
+    /// make the nested call, so it emits neither `ToolCallFormatted` nor
+    /// `ToolResult`. A `NestedToolCallFinished` event follows with the same
+    /// `tool_call_id`.
+    ///
+    /// `parameters` limits each argument to [`NESTED_OUTPUT_BYTES`], each
+    /// name to 256 bytes and the total to four times [`NESTED_OUTPUT_BYTES`].
+    /// Longer names or values become text ending with the amount omitted.
+    /// `parameters_bytes` gives the full JSON size.
     NestedToolCallStarted {
         outer_tool_call_id: Uuid,
         tool_call_id: Uuid,
@@ -214,7 +216,7 @@ pub enum AgentEvent {
         output_bytes: usize,
     },
     /// A call didn't run. The user rejected it, its approval timed out, or
-    /// it was stopped, held or not reached. A Claude Code agent's call also
+    /// it was stopped, held, or not reached. A Claude Code agent's call also
     /// ends this way when Claude Code withdraws its request for approval or
     /// its session ends while it waits. `reason` says why, when there is
     /// one.
@@ -234,11 +236,11 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_kind: Option<arko_ai::ErrorKind>,
     },
-    /// Claude Code's own message about a model request that failed, such as
-    /// "API Error: Connection lost mid-response. The response above may be
-    /// incomplete." A host shows `text` as a line in a warning colour,
-    /// apart from the reply. The task keeps no message for it, so a
-    /// reopened conversation doesn't hold it as reply text.
+    /// Claude Code's message about a failed model request, for example "API
+    /// Error: Connection lost mid-response. The response above may be
+    /// incomplete." Display `text` separately from the reply as a line in a
+    /// warning colour. The task doesn't store this message, so a reopened
+    /// conversation won't include it in the reply.
     ///
     /// Claude Code then ends the turn with an error that carries the same
     /// text, so an `ErrorEncountered` and a retry or a pause follow it,
@@ -302,16 +304,19 @@ pub enum AgentEvent {
     UnavailableToolAttempted { tool_name: String },
     /// The task stream has ended.
     TaskStreamEnd,
-    /// A model request of the task is going out. In arko's own runtime it
-    /// is emitted just before each request is sent, after any credential
-    /// refresh, for every attempt, a retry and a refusal fallback's request
-    /// included. A Claude Code model's requests are made by Claude Code,
-    /// which shows one when its response starts (its `message_start`), so
-    /// it is emitted then, for the conversation's own requests and its
-    /// subagents'. A prompt cache is refreshed by each request that reads or
-    /// writes it, so a host times the cache's lifetime from the latest one
-    /// (its `sent_at`). The `ModelCallUsageReported` that follows tells
-    /// whether it read or wrote the cache.
+    /// The task is making a model request. Arko's own runtime emits this
+    /// event after any credential refresh, just before sending the request.
+    /// It does so on every attempt, including retries and requests to a
+    /// fallback model after a refusal.
+    ///
+    /// Claude Code first reports a request when the response begins
+    /// (`message_start`). The runtime emits the event then for both the
+    /// conversation and its subagents.
+    ///
+    /// Each request that reads or writes the prompt cache refreshes it.
+    /// Measure the cache lifetime from `sent_at` on the latest such request.
+    /// The subsequent `ModelCallUsageReported` tells you whether the request
+    /// read or wrote the cache.
     ModelRequestStarted {
         /// The model the request goes to, given by the configured model's id, or the
         /// refusal fallback's, or the model Claude Code reports.
@@ -323,7 +328,7 @@ pub enum AgentEvent {
         subagent: Option<String>,
         /// The request's size by section, as the runtime knows it. This covers what it
         /// sends in arko's own runtime or, for a Claude Code model, the task's
-        /// conversation, system prompt and arko tools, without what Claude
+        /// conversation, system prompt, and arko tools, without what Claude
         /// Code adds of its own. `None` for a subagent's request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sizes: Option<arko_ai::RequestSizes>,
@@ -371,7 +376,7 @@ pub enum AgentEvent {
     },
     /// The provider served a model call with another model than the one
     /// requested ([`ModelCallUsage::served_model_changed`]) through an OpenRouter
-    /// fallback, router or alias, or a ChatGPT backend reroute. Emitted after
+    /// fallback, router, or alias, or a ChatGPT backend reroute. Emitted after
     /// `ModelCallUsageReported`.
     ModelRerouted {
         provider: String,

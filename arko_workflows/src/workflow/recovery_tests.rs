@@ -1036,11 +1036,10 @@ async fn an_approval_wait_is_decided_again_on_recovery() {
     assert_eq!(probe.calls(), 1);
 }
 
-/// While one run runs and another has finished, a versioned checkpoint
-/// records the running one with a version of its task (never its live
-/// file), and retention keeps what the live checkpoint refers to, namely the
-/// running task's live file and the versions it names. Resuming from the
-/// versioned checkpoint recovers the running run.
+/// After one run finishes, a versioned checkpoint must reference a saved
+/// version of the active task rather than its live file. Retention keeps that
+/// live file and the versions referenced by the live checkpoint. Resuming the
+/// versioned checkpoint recovers the active run.
 #[tokio::test]
 async fn versioned_checkpoints_record_running_runs_and_retention_keeps_live_files() {
     let workspace = Workspace::new();
@@ -1809,12 +1808,10 @@ impl arko_agents::Tool for FailingTool {
     }
 }
 
-/// A Claude Code agent's pause after its turn (here a tool error under
-/// `ToolErrorPolicy::PauseAndAwaitApproval`) is decided by the workflow.
-/// `Automatic` continues it. (Claude Code reported such a pause by its
-/// state alone, and the run call waited for ever.) The error is reported
-/// once, by the pause, naming its call, as arko's own runtime reports it
-/// (it was reported first on its own too).
+/// The workflow decides a Claude Code pause after a turn (here a tool error
+/// under `ToolErrorPolicy::PauseAndAwaitApproval`). `Automatic` continues the
+/// run. As in Arko's own runtime, the pause must report the error once and
+/// identify the call.
 #[tokio::test]
 async fn a_claude_code_agents_tool_error_pause_is_continued() {
     use arko_agents::ToolErrorPolicy;
@@ -2986,15 +2983,15 @@ async fn a_note_taken_before_a_claude_code_compaction_isnt_given_again_on_recove
     assert_eq!(count, 1, "{given:#?}");
 }
 
-/// The operator's note goes to a Claude Code agent as the user's message
-/// with the first of three calls side by side (H1), and a host's note comes
-/// behind it before that message is done, which the second call's hook (H2)
-/// takes, raising the notes' mark. No call's result is reported, so H1 is
-/// never acknowledged, and the third call, which holds, is saved with the
-/// task. The workflow then crashes. Persistence freezes first, and the run
-/// is dropped with no end of its session. The saved task still holds both
-/// notes, behind the notes' mark, so the recovered run gets them, the
-/// operator's note included.
+/// Claude Code starts three calls in parallel. The first hook (H1) takes the
+/// operator's note as a user message. Before that message completes, a host
+/// note arrives. The second hook (H2) takes it and advances the note counter.
+/// No call reports a result, so H1 gets no acknowledgment. The third call
+/// waits and is saved with the task.
+///
+/// To simulate a crash, freeze persistence and drop the run without ending
+/// its session. The saved task still holds both notes even though the counter
+/// advanced. Recovery must deliver both, including the operator's note.
 #[tokio::test]
 async fn notes_waiting_behind_a_users_message_survive_a_crash() {
     let workspace = Workspace::new();

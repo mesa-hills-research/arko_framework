@@ -1,14 +1,13 @@
-//! A child process and the programs it starts, ended together.
+//! Stops a child process and the programs it starts together.
 //!
-//! Ending only the child leaves the programs it started running. That
-//! happens with a launcher such as `npx`, `uvx` or `sh -c`, which starts the
-//! program you meant to run, and with a program the child left running in the
-//! background. [`ProcessTree::spawn`] starts a command so that
-//! [`kill`](ProcessTree::kill), or dropping the tree, ends all of them.
+//! Killing a launcher like `npx`, `uvx`, or `sh -c` can leave the program it
+//! launched running. The same is true of programs the child starts in the
+//! background. With [`ProcessTree::spawn`], calling
+//! [`kill`](ProcessTree::kill) or dropping the tree ends them all.
 //!
-//! On Unix the command leads a process group of its own, which `kill` sends
-//! `SIGKILL`. On Windows the command is put in a job object that ends its
-//! processes when it is terminated or its last handle closes.
+//! On Unix the command leads a new process group. `kill` sends `SIGKILL` to
+//! the group. On Windows the command runs in a job object. Its processes end
+//! when the job terminates or its last handle closes.
 //!
 //! ```no_run
 //! use arko_ai::process_tree::ProcessTree;
@@ -25,9 +24,9 @@
 //! ```
 //!
 //! Kill the tree before collecting the child's exit status, as
-//! [`ProcessTree::wait`] does. On Unix the group's ID is the child's process
-//! ID, which is free for another program once the child is collected, and a
-//! later kill could then reach that program's group. [`exited`] waits for the
+//! [`ProcessTree::wait`] does. On Unix the process group ID is the child's
+//! process ID. Once the child is collected, that ID can be reused. Killing
+//! the group later could affect another program. [`exited`] waits for the
 //! child to exit without collecting it.
 //!
 //! # Limits

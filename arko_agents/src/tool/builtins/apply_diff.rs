@@ -1,19 +1,22 @@
 //! `apply_diff` changes an existing file with SEARCH/REPLACE blocks, several
 //! in one call.
 //!
-//! A block's search lines match whole lines of the file exactly, and must be
-//! found once, or at least once with `replace_all`. The one adjustment is for
-//! a file with CRLF line breaks, whose lines the search lines match and whose
-//! line breaks the replacement lines get. Every block matches the file as it
-//! was before the call, so blocks can't overlap, and their order in the diff
-//! doesn't matter. A call applies every block or none. It reads the file,
-//! checks every block and writes the file once, and an error names each block
-//! that failed and why. Everything outside the matched lines is kept byte for
-//! byte, a byte-order mark and the last line break included. A new file
-//! takes the file's place in one step, with its owner, group, permissions,
-//! ACL and other properties, and a file with a property a new file can't
-//! keep, such as a second hard link, is refused and left as it was (see
-//! `rewrite`).
+//! Each block searches for an exact sequence of whole lines. The sequence
+//! must occur exactly once or at least once with `replace_all`. For CRLF
+//! files, the search accounts for CRLF endings and the replacement uses them
+//! too.
+//!
+//! All blocks match against the original file. They can't overlap and their
+//! order doesn't matter. A call reads the file, checks all blocks, and writes
+//! once. It applies every block or none. An error identifies each failed
+//! block and explains why it failed.
+//!
+//! Everything outside the matched lines stays byte-for-byte identical,
+//! including the byte-order mark and final line break. A new file replaces
+//! the old one atomically and keeps its owner, group, permissions, ACL, and
+//! other properties. If a property can't be preserved (for example, a second
+//! hard link), the call refuses the edit and leaves the original untouched.
+//! See `rewrite`.
 //!
 //! A line of the file that is itself a marker is written in a block with a
 //! backslash before it (`\=======`), as the error that meets one says. Blocks
@@ -227,7 +230,7 @@ struct Found {
 }
 
 /// Where `needle`, whole lines joined with the file's line break, is in
-/// `text` as whole lines, each place's `at`, `end` and `next` (see
+/// `text` as whole lines, each place's `at`, `end`, and `next` (see
 /// [`Found`]). With `all`, the places that don't overlap, from the start, as
 /// [`str::replace`] takes them. Without, every place, overlapping ones
 /// included, so lines found twice are never taken as found once.
@@ -952,7 +955,7 @@ mod tests {
     async fn search_lines_match_whole_lines_exactly() {
         let ws = Workspace::new();
         ws.write("a.txt", b"x = 1\nxx = 1\n  y = 2\nlast");
-        // Part of a line, other indentation and trailing spaces don't match.
+        // Part of a line, other indentation, and trailing spaces don't match.
         for search in ["x = ", "y = 2", "  y = 2 ", "= 1\nxx"] {
             let error = ws.refused_diff("a.txt", &block(search, "z")).await;
             assert_eq!(blocks_named(&error), [1], "{search:?}: {error}");

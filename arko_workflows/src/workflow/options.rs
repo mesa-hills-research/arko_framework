@@ -14,21 +14,19 @@ use crate::error::WorkflowError;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct RunOptions {
-    /// The run's working directory, instead of the workflow's workspace. The
-    /// directory its shell, terminal and file tools work in and that its path
-    /// checks allow (the task's
-    /// [`current_working_directory`](arko_agents::Task::current_working_directory)),
-    /// and where its skills load from. Saved with the task, so a continued,
-    /// resumed or recovered run keeps it. A relative path is resolved against
-    /// the workflow's workspace. The directory must exist.
+    /// The run's working directory instead of the workflow's workspace. The
+    /// directory must exist. Relative paths resolve against the workflow's
+    /// workspace. Shell, terminal, and file tools work there, path checks
+    /// allow it, and skills load from it. The task saves it as
+    /// [`current_working_directory`](arko_agents::Task::current_working_directory)
+    /// across continuations, resumes, and recoveries.
     pub workspace: Option<PathBuf>,
-    /// Images that go with the prompt, after its text in the run's first
-    /// message (the task's
-    /// [`initial_task_images`](arko_agents::Task::initial_task_images)). A
-    /// fresh conversation after a handover starts with them again. An image
-    /// the agent's model can't take is refused (`WorkflowError::BuilderInvalid`
-    /// with [`arko_ai::Model::image_refusal`]'s reason), before the run
-    /// starts.
+    /// Images after the prompt text in the first message
+    /// ([`initial_task_images`](arko_agents::Task::initial_task_images)). A
+    /// handover starts the new conversation with them again. If the model
+    /// can't accept an image, the workflow returns
+    /// `WorkflowError::BuilderInvalid` before starting the run. See
+    /// [`arko_ai::Model::image_refusal`] for the reason.
     pub images: Vec<arko_ai::Image>,
     /// The configuration the run starts with, in place of its agent's
     /// registered one (see [`RunOptions::config`]).
@@ -61,19 +59,21 @@ impl RunOptions {
         Self::default()
     }
 
-    /// Starts the run with `config` in place of its agent's registered
-    /// configuration, without rebuilding the workflow, such as another
-    /// model, provider or runtime (an API model, a ChatGPT sign-in, Claude
-    /// Code), or other instructions or tools. The workflow adds its tools to `config`
-    /// as it does to the registered one, and the agent's name, its notes,
-    /// messages, subagents and budget stay the agent's. Images go by
-    /// `config`'s model. The task keeps the configuration, so the run is
-    /// continued, handed over and resumed from a checkpoint with it. A resume
-    /// doesn't compare it with the agent's registered one, as for
-    /// [`ContinueOptions::reconfigure`] (the task is marked
-    /// [`reconfigured`](arko_agents::Task::reconfigured)). The tools it
-    /// lists must be registered for the agent (`resume_only_agent_tool`
-    /// counts), or they aren't offered.
+    /// Starts the run with `config` instead of the registered agent
+    /// configuration. You can change the model, provider, runtime (an API
+    /// model, a ChatGPT sign-in, or Claude Code), instructions, or tools
+    /// without rebuilding the workflow. The agent keeps its name, notes,
+    /// messages, subagents, and budget. The model in `config` determines
+    /// image support.
+    ///
+    /// The workflow adds its tools as usual. Tools listed in `config` must be
+    /// registered for the agent to be offered (`resume_only_agent_tool`
+    /// counts).
+    ///
+    /// The task keeps `config` across continuations, handovers, and
+    /// checkpoint resumes. As with [`ContinueOptions::reconfigure`], the task
+    /// is marked [`reconfigured`](arko_agents::Task::reconfigured). A resume
+    /// skips the comparison with the registered configuration.
     pub fn config(mut self, config: arko_agents::AgentConfig) -> Self {
         self.config = Some(config);
         self
@@ -91,18 +91,20 @@ impl RunOptions {
         self
     }
 
-    /// With `optional` true, the run may end without a reply, such as a run
-    /// started for news rather than for a person's message. An agent whose
-    /// reply in text ends its task
-    /// ([`ends_task_with_text`](arko_agents::AgentToolConfig::ends_task_with_text))
-    /// then completes it with an empty summary when the model finishes a
-    /// response with no text and no tool call, instead of getting a note
-    /// asking for a reply. Other agents end without one by calling `complete_task` with
-    /// an empty summary. Off by default. The agent's prompt stays as it is,
-    /// so say in it or in the run's prompt when a reply may be left out. A
-    /// run that resumes from a pause or a crash keeps the setting
-    /// ([`Task::reply_optional`](arko_agents::Task::reply_optional)), and
-    /// each continuation sets it again ([`ContinueOptions::reply_optional`]).
+    /// Allows a run to end without a reply when `optional` is true. For
+    /// example, a run started for news rather than a user message may need no
+    /// reply. The setting defaults to off. It leaves the agent's prompt
+    /// unchanged, so say when a reply is optional in the agent or run prompt.
+    ///
+    /// If a text reply ends the task
+    /// ([`ends_task_with_text`](arko_agents::AgentToolConfig::ends_task_with_text)),
+    /// a response with neither text nor a tool call completes it with an
+    /// empty summary instead of prompting for a reply. Other agents can call
+    /// `complete_task` with an empty summary.
+    ///
+    /// A resume after a pause or crash keeps the setting
+    /// ([`Task::reply_optional`](arko_agents::Task::reply_optional)). Each
+    /// continuation sets it anew ([`ContinueOptions::reply_optional`]).
     pub fn reply_optional(mut self, optional: bool) -> Self {
         self.reply_optional = optional;
         self
@@ -151,19 +153,20 @@ impl ContinueOptions {
         self
     }
 
-    /// Continues the run with `config` in place of the configuration saved
-    /// in its task, such as a switch between a chat (no tools) and an agent
-    /// (tools), with the same conversation, its prompt cache key and run ID,
-    /// under `config`'s tools and a system message written from `config`.
-    /// The workflow adds its tools to `config` as it does for a new run
-    /// (none to a chat). The model must stay the same. The new tools and
-    /// system message make the next request write the provider's prompt
-    /// cache afresh. A Claude Code agent's session resumes with the new
-    /// flags and prompt. The task keeps the configuration from then on, also
-    /// across a resume from a checkpoint, which doesn't compare it with the
-    /// agent's registered one. Only [`Workflow::continue_agent_with`] and
-    /// a continued run's [`Workflow::restart_with`] take it
-    /// (`BuilderInvalid` otherwise).
+    /// Replaces the saved configuration with `config` for this and later
+    /// turns. You can switch between a chat (no tools) and an agent (tools),
+    /// for example. The model must stay the same. The conversation, prompt
+    /// cache key, and run ID stay with the run.
+    ///
+    /// The new configuration supplies the tools and system message. The
+    /// workflow adds its tools as for a new run (none for a chat). The next
+    /// request rewrites the provider's prompt cache. Claude Code resumes the
+    /// session with the new flags and prompt.
+    ///
+    /// Resuming from a checkpoint keeps this configuration without comparing
+    /// it to the registered one. Only [`Workflow::continue_agent_with`] and
+    /// [`Workflow::restart_with`] for a continued run accept this option.
+    /// Other calls return `BuilderInvalid`.
     ///
     /// [`Workflow::continue_agent_with`]: crate::Workflow::continue_agent_with
     /// [`Workflow::restart_with`]: crate::Workflow::restart_with
@@ -172,21 +175,24 @@ impl ContinueOptions {
         self
     }
 
-    /// Cuts the run's conversation back to just before message `index`,
-    /// one of its task's [`user_turns`](arko_agents::Task::user_turns), and
-    /// sends the prompt in its place, as an edited message or the same one
-    /// again (regenerate). The messages from `index` on go, with what waited
-    /// with them (calls, results, a question, a pause). See
-    /// [`Task::cut_back`](arko_agents::Task::cut_back). Index `0` starts the
-    /// conversation over from the prompt, as a new run's (with the
-    /// workflow's notes and list of recipients), under the same run ID. A
-    /// run that isn't running can be cut back whatever its status, whether
-    /// completed, waiting for input, paused, cancelled, failed or
-    /// interrupted. The notes the removed messages gave it are given again,
-    /// except one-time notes, which went with them. Messages from other
-    /// agents in them are not delivered again. A Claude Code agent's session
-    /// resumes at the reply before the cut. Only
-    /// [`Workflow::continue_agent_with`] takes it.
+    /// Replaces the conversation message at `index` with the prompt. Use the
+    /// `index` field of a turn returned by
+    /// [`user_turns`](arko_agents::Task::user_turns). Edit the prompt or send
+    /// the same one to regenerate the response. The cut
+    /// removes all messages from `index` onward, including pending calls,
+    /// results, questions, and pauses. See
+    /// [`Task::cut_back`](arko_agents::Task::cut_back).
+    ///
+    /// Index `0` starts the conversation over under the same run ID. The
+    /// prompt gets the workflow's notes and recipient list as for a new run.
+    /// Notes in removed messages are delivered again except for one-time
+    /// notes. Messages from other agents aren't redelivered. Claude Code
+    /// resumes the session at the reply before the cut.
+    ///
+    /// [`Workflow::continue_agent_with`] accepts this option for any inactive
+    /// run (completed, waiting for input, paused, cancelled, failed, or
+    /// interrupted). `Workflow::restart_with` accepts it only for
+    /// `Restart::Continue`.
     ///
     /// [`Workflow::continue_agent_with`]: crate::Workflow::continue_agent_with
     pub fn cut_back_to(mut self, index: usize) -> Self {
@@ -194,16 +200,17 @@ impl ContinueOptions {
         self
     }
 
-    /// Continues the run in `workspace` instead of its working directory,
-    /// such as a chat that becomes an agent working on a folder. Its tools
-    /// work there, its path checks allow it, and skills load from it, as
-    /// [`RunOptions::workspace`] sets for a new run (resolved the same way,
-    /// against the workflow's workspace, and it must exist). A run that
-    /// moves gets its system prompt written again, since the prompt may
-    /// state the directory. A Claude Code agent's conversation stays in the
-    /// directory its session started in (Claude Code finds a session only
-    /// from that directory), so moving one with a session is refused
-    /// (`BuilderInvalid`). Only [`Workflow::continue_agent_with`] takes it.
+    /// Continues the run in `workspace`. For example, a chat can become an
+    /// agent working in a folder. As with [`RunOptions::workspace`], the
+    /// directory must exist and relative paths resolve against the workflow's
+    /// workspace. Tools work there, path checks allow it, and skills load
+    /// from it.
+    ///
+    /// Moving a run rewrites the system prompt because it may name the
+    /// directory. A Claude Code session stays in its original directory so
+    /// the CLI can find it. The run's tools use the new directory. Use this
+    /// option with [`Workflow::continue_agent_with`] or with
+    /// `Workflow::restart_with` for `Restart::Continue`.
     ///
     /// [`Workflow::continue_agent_with`]: crate::Workflow::continue_agent_with
     pub fn workspace(mut self, workspace: impl Into<PathBuf>) -> Self {
@@ -211,13 +218,13 @@ impl ContinueOptions {
         self
     }
 
-    /// With `optional` true, the continued run may end without a reply, as
-    /// [`RunOptions::reply_optional`] says. Each continuation sets it, so
-    /// one without it asks for a reply again.
-    /// [`Workflow::continue_agent_with`], [`Workflow::reopen_agent_with`]
-    /// and [`Workflow::restart_with`] take it. A run that is recovered
-    /// (its restart is [`Restart::Recover`]) goes on with the setting its
-    /// task was saved with.
+    /// Allows the continued run to end without a reply when `optional` is
+    /// true (see [`RunOptions::reply_optional`]). A continuation without it
+    /// requires a reply again.
+    ///
+    /// [`Workflow::continue_agent_with`], [`Workflow::reopen_agent_with`],
+    /// and [`Workflow::restart_with`] accept this option. A recovered run
+    /// ([`Restart::Recover`]) uses the setting saved in its task.
     ///
     /// [`Workflow::continue_agent_with`]: crate::Workflow::continue_agent_with
     /// [`Workflow::reopen_agent_with`]: crate::Workflow::reopen_agent_with

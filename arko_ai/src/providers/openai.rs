@@ -310,10 +310,10 @@ fn response_error(
     Error::provider_error(label, Some(status.as_u16()), header_delay, body)
 }
 
-/// Whether an error body (of a 400) refuses the request's reasoning
-/// summaries, as OpenAI does for an organization that isn't verified for
-/// them: "Your organization must be verified to generate reasoning
-/// summaries. ...", with `param` `reasoning.summary`.
+/// Checks whether an HTTP 400 response rejects reasoning summaries. For an
+/// organization without verification, OpenAI reports "Your organization must
+/// be verified to generate reasoning summaries. ..." with `param` set to
+/// `reasoning.summary`.
 fn refuses_reasoning_summaries(body: &str) -> bool {
     let Ok(body) = serde_json::from_str::<Value>(body) else {
         return false;
@@ -390,14 +390,13 @@ const OAUTH_REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
 /// applications that don't install a process-wide rustls crypto provider,
 /// since this crate builds reqwest without one.
 ///
-/// The refresh token rotates. Once this succeeds, the old one stops working,
-/// so store the returned tokens (see [`crate::CodexAuthFile`]). A later call
-/// (or any other refresh in the process) with a refresh token that a refresh
-/// here already exchanged for a new one, or that the server refused as
-/// reused, expired or revoked, fails with
-/// [`Error::AuthenticationFailed`] without a request (a second use would
-/// sign the user out). Refresh tokens are unique, so this holds whatever
-/// `token_url` either refresh used.
+/// A successful refresh invalidates the old refresh token. Save the returned
+/// tokens (see [`crate::CodexAuthFile`]). The process tracks tokens already
+/// exchanged for new ones and tokens the server refused as reused, expired, or
+/// revoked. Any later refresh in this process with one of those tokens fails
+/// with [`Error::AuthenticationFailed`] before sending a request. A second
+/// use would sign the user out. Refresh tokens are unique, so this applies
+/// even if the two calls use different `token_url` values.
 pub async fn refresh_chatgpt_oauth_token(
     http_client: &reqwest::Client,
     refresh_token: &str,
@@ -456,7 +455,7 @@ async fn request_oauth_refresh(
             .text()
             .await
             .unwrap_or_else(|_| "<unavailable error body>".into());
-        // Reused, expired or revoked, so the token can never be used again.
+        // Reused, expired, or revoked, so the token can never be used again.
         if spent_tokens::refused_for_good(&error_text) {
             spent_tokens::record(refresh_token);
         }
@@ -652,23 +651,24 @@ impl OpenAIClient {
         self
     }
 
-    /// Configures whether an explicit
-    /// [`refresh_oauth_token`](Self::refresh_oauth_token) call retries HTTP
-    /// 429 responses (off by default). When enabled, it retries up to 8 times,
-    /// waiting for the advertised reset (at most 15 minutes per wait) when
-    /// available and otherwise backing off from 30 seconds to 15 minutes,
-    /// before the 429 is returned. No lock is held while waiting, so other
-    /// callers keep using and refreshing the credentials. A retry finding
-    /// them replaced returns them instead of refreshing.
+    /// Configures retries on HTTP 429 for explicit
+    /// [`refresh_oauth_token`](Self::refresh_oauth_token) calls. Retries are
+    /// off by default. When enabled, the client retries up to 8 times before
+    /// returning the 429. It waits for the advertised reset (up to 15 minutes
+    /// per wait) or backs off from 30 seconds to 15 minutes if the reset time
+    /// is unknown.
     ///
-    /// The refreshes requests make on their own
-    /// (after a request rejected as expired, and
-    /// [`refresh_oauth_token_if_expiring`](Self::refresh_oauth_token_if_expiring),
-    /// which the arko_agents runtime calls before each request) and
-    /// [`refresh_oauth_token_once`](Self::refresh_oauth_token_once) never
-    /// wait. A 429 from them is returned as the request's error, which an
-    /// agent's own rate-limit recovery then handles. So turning this on for
-    /// a client that only runs agents changes nothing.
+    /// The client holds no lock while waiting. Other callers can still use or
+    /// refresh the credentials. If a retry finds new credentials, it returns
+    /// them instead of refreshing again.
+    ///
+    /// After an expiry error the automatic refresh returns a 429 immediately.
+    /// [`refresh_oauth_token_if_expiring`](Self::refresh_oauth_token_if_expiring)
+    /// and [`refresh_oauth_token_once`](Self::refresh_oauth_token_once) also
+    /// return it without waiting. The arko_agents runtime calls
+    /// `refresh_oauth_token_if_expiring` before each request. The agent
+    /// handles a 429 as a request error through rate-limit recovery, so this
+    /// option has no effect on clients used only for agents.
     pub fn with_oauth_rate_limit_retries(mut self, enabled: bool) -> Self {
         self.retry_oauth_rate_limits = enabled;
         self
@@ -821,20 +821,19 @@ impl OpenAIClient {
     /// [`Error::HttpError`]), so a stalled token endpoint holds the
     /// credentials no longer than that.
     ///
-    /// No refresh (here or on any other path) sends a refresh token that a
-    /// refresh in this process already exchanged for a new one, or that the
-    /// server refused as reused, expired or revoked, nor adopts stored
-    /// credentials holding one. That fails with
-    /// [`Error::AuthenticationFailed`] (a second use would sign the user
-    /// out).
+    /// Every refresh path rejects tokens this process already exchanged for a
+    /// new one or the server refused as reused, expired, or revoked. The
+    /// client neither sends those tokens nor adopts stored credentials
+    /// containing them. It returns [`Error::AuthenticationFailed`] because a
+    /// second use would sign the user out.
     pub async fn refresh_oauth_token(&self) -> Result<OAuthRefreshResult, Error> {
         self.refresh_explicitly(self.retry_oauth_rate_limits).await
     }
 
-    /// Refreshes the ChatGPT OAuth credentials if the access token expires
-    /// within `margin` (a token whose expiry can't be read counts as
-    /// expiring), making at most one refresh request (an HTTP 429 is
-    /// returned at once, as with [`refresh_oauth_token_once`](Self::refresh_oauth_token_once)).
+    /// Refreshes ChatGPT OAuth credentials if the access token expires within
+    /// `margin` or its expiry can't be read. Makes at most one refresh
+    /// request and returns HTTP 429 immediately, as
+    /// [`refresh_oauth_token_once`](Self::refresh_oauth_token_once) does.
     ///
     /// The decision is made under the credential lock, after the credential
     /// store (if any) has been read, so concurrent calls on one client, its
@@ -1175,11 +1174,10 @@ impl OpenAIClient {
         self.auth.read().await.clone()
     }
 
-    /// Sends `request`, refreshing ChatGPT credentials once on a 401 they
-    /// can recover from. A 400 refusing the reasoning summaries it asks for
-    /// (an organization not verified for them) sends it once more without
-    /// them, and the client asks for none from then on, and the third value is
-    /// then `true`.
+    /// Sends `request`. On a recoverable 401, refreshes ChatGPT credentials
+    /// once. If a 400 rejects reasoning summaries (for an unverified
+    /// organization), retries once without them and sets the third return
+    /// value to `true`. The client omits summaries from then on.
     async fn send_response_request(
         &self,
         request: &mut OpenAIRequest,
@@ -1369,16 +1367,17 @@ impl OpenAIClient {
         }
     }
 
-    /// Headers other than authentication. The application's `originator`
-    /// and `User-Agent` go out only when configured. ChatGPT OAuth requests
-    /// carry the conversation's identity as Codex does, with `session-id` (the
-    /// backend derives prompt-cache affinity from it), `thread-id` and
-    /// `x-client-request-id`, all set to the conversation's
-    /// `prompt_cache_key`, plus the turn's `x-codex-turn-state` when one is
-    /// held (see [`Conversation::openai_turn_state`]) and Codex's
-    /// `x-codex-routing-hint` (`model=<model>`, with `;tier=priority` in Fast
-    /// mode). The backend's routing cookies, when it set any, are added once
-    /// the request is built.
+    /// Applies headers other than authentication. Sends the application's
+    /// `originator` and `User-Agent` only if configured.
+    ///
+    /// For ChatGPT OAuth, follows Codex and sets `session-id`, `thread-id`,
+    /// and `x-client-request-id` to the conversation's `prompt_cache_key`.
+    /// The backend uses `session-id` for prompt-cache affinity. Includes
+    /// `x-codex-turn-state` when available (see
+    /// [`Conversation::openai_turn_state`]). Codex's `x-codex-routing-hint`
+    /// is `model=<model>` with `;tier=priority` appended in Fast mode. Any
+    /// routing cookies set by the backend are added after building the
+    /// request.
     fn apply_request_headers(
         &self,
         auth: &OpenAIAuth,
@@ -2110,15 +2109,16 @@ impl OpenAIClient {
         usage.with_stop_metadata(Some(reason), details)
     }
 
-    /// The `service_tier` sent over ChatGPT OAuth, as Codex sends it there
-    /// (`service_tier_for_request` in openai/codex
-    /// `codex-rs/protocol/src/openai_models.rs`) is Fast as `priority` for the
-    /// models whose Codex catalog entry offers it, and `Default`, Codex's
-    /// "standard routing" choice, as no tier at all. Fast on another model is
-    /// an error rather than Codex's silent omission, as on the API-key path.
-    /// Flex and Auto stay refused, because no catalog entry offers them (Codex passes
-    /// a configured `flex` through as "an API request option", but whether
-    /// the ChatGPT backend honors it is unverified).
+    /// Selects `service_tier` for ChatGPT OAuth. Fast maps to `priority` for
+    /// models that offer it in the Codex catalog. `Default` (Codex's
+    /// "standard routing") omits the tier. See `service_tier_for_request` in
+    /// openai/codex `codex-rs/protocol/src/openai_models.rs`.
+    ///
+    /// Unlike Codex, the client returns an error for unsupported Fast mode
+    /// rather than silently omitting it. This matches the API-key path. Flex
+    /// and Auto are rejected because no catalog entry offers them. Codex
+    /// passes a configured `flex` through as "an API request option", but
+    /// whether the ChatGPT backend honors it is unverified.
     fn chatgpt_oauth_service_tier(
         tier: OpenAIServiceTier,
         request_model: &str,
@@ -2572,15 +2572,13 @@ impl OpenAIClient {
                             self.convert_message_to_openai(message)?,
                         ));
                     }
-                    // A reasoning item must be followed by the item it led
-                    // to, since the API rejects one replayed with nothing after it
-                    // ("Item 'rs_…' of type 'reasoning' was provided without
-                    // its required following item", openai/codex#1498). A
-                    // response cut off after its reasoning (`incomplete`,
-                    // such as at `max_output_tokens`), or whose calls the
-                    // application dropped, ends that way, so its trailing
-                    // reasoning is left out rather than padded with an empty
-                    // assistant message. The items stay stored as received.
+                    // The API rejects a reasoning item without the item it led to
+                    // ("Item 'rs_…' of type 'reasoning' was provided without its
+                    // required following item", openai/codex#1498). A response can
+                    // end in reasoning if it's `incomplete` (for example, at
+                    // `max_output_tokens`) or if the application dropped its
+                    // calls. Omit trailing reasoning on replay rather than adding
+                    // an empty assistant message. Keep the stored items unchanged.
                     while request.input.len() > start
                         && matches!(
                             request.input.last(),
@@ -2719,12 +2717,12 @@ impl OpenAIClient {
         }
     }
 
-    /// Replays a response's stored output items verbatim and in order (see
-    /// [`ReasoningArtifact::OpenAIOutputItems`]). A `function_call` item is
-    /// replayed only if the message still holds that call, so every
-    /// replayed call gets an output (an application that drops a call, such
-    /// as an agent keeping a refused turn, drops its item too). Calls the
-    /// message holds without an item follow in the reconstructed shape.
+    /// Replays the stored response items verbatim in order (see
+    /// [`ReasoningArtifact::OpenAIOutputItems`]). Replays a `function_call`
+    /// only if the message still holds the call so every replayed call has an
+    /// output. If an application drops a call (for example, when keeping a
+    /// refused turn), its item drops out too. Calls without stored items
+    /// follow in reconstructed form.
     fn replay_output_items(input: &mut Vec<OpenAIInputEntry>, message: &Message, items: &[Value]) {
         let held: HashSet<&str> = message
             .tool_calls
@@ -2943,7 +2941,7 @@ impl OpenAIClient {
         }
     }
 
-    /// Returns the assistant message, any refusal texts and the output items
+    /// Returns the assistant message, any refusal texts, and the output items
     /// kept for replay. Refusal text is never part of the message text.
     /// Function calls that didn't finish (an `incomplete` response cut them
     /// off) are dropped. The caller stores the replay items on the message.
@@ -3011,11 +3009,11 @@ impl OpenAIClient {
         (message, refusals, replay_items)
     }
 
-    /// The form of an output item that later requests replay, or `None` for
-    /// items that aren't replayed, namely reasoning without `encrypted_content`
-    /// (it can't be replayed with `store: false`), unfinished function
-    /// calls, and item types arko doesn't request. Like Codex, `status` is
-    /// dropped. Everything else is kept as sent.
+    /// Returns an output item for replay in later requests. Like Codex, drops
+    /// `status` but otherwise preserves the item as sent. Returns `None` for
+    /// unfinished function calls, types Arko doesn't request, and reasoning
+    /// without `encrypted_content` (unavailable for replay with
+    /// `store: false`).
     fn replay_item(item: &Value) -> Option<Value> {
         let replayable = match item.get("type").and_then(Value::as_str)? {
             "message" => true,

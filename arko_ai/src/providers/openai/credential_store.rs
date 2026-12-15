@@ -24,11 +24,10 @@ use std::sync::Arc;
 /// step 1 without refreshing, as Codex's unauthorized recovery re-reads
 /// `auth.json`. Newer tokens are adopted and the request is sent once more.
 ///
-/// Whatever the store returns, the client never sends a refresh token that
-/// a refresh in this process already exchanged for a new one (or that the
-/// server refused as reused, expired or revoked), and never adopts stored
-/// credentials holding one. That refresh fails with
-/// [`Error::AuthenticationFailed`].
+/// The client rejects refresh tokens this process already exchanged or the
+/// server refused as reused, expired, or revoked. Regardless of what the store
+/// returns, the client won't send those tokens or adopt credentials
+/// containing them. The refresh fails with [`Error::AuthenticationFailed`].
 ///
 /// The client holds the store's [`refresh_lock`](Self::refresh_lock) when it
 /// has one, and its own credential lock, across these calls, so neither
@@ -59,15 +58,17 @@ pub trait ChatGptOAuthStore: Send + Sync {
         id_token: Option<&str>,
     ) -> Result<(), Error>;
 
-    /// A lock shared by every store of the same credentials in this process
-    /// (for a Codex `auth.json`, every [`CodexAuthStore`](crate::codex_auth::CodexAuthStore)
-    /// of the same file), held from [`before_refresh`](Self::before_refresh)
-    /// to [`save_refreshed`](Self::save_refreshed), so clients with different
-    /// stores of the same credentials then never refresh concurrently. A
-    /// client takes this lock first, then its own credential lock, so while
-    /// it waits for another client's refresh its requests go on with the
-    /// credentials it holds. `None` (the default) when no other store shares
-    /// the credentials.
+    /// Returns the lock shared by all stores of these credentials in the
+    /// process. For example, every
+    /// [`CodexAuthStore`](crate::codex_auth::CodexAuthStore) for the same
+    /// `auth.json` shares a lock. Returns `None` by default when no other
+    /// store shares the credentials.
+    ///
+    /// Clients hold the lock from [`before_refresh`](Self::before_refresh)
+    /// through [`save_refreshed`](Self::save_refreshed) so different stores
+    /// can't refresh the same credentials concurrently. A client acquires the
+    /// shared lock before its own credential lock. While it waits for another
+    /// client to refresh, requests can use its current credentials.
     fn refresh_lock(&self) -> Option<Arc<tokio::sync::Mutex<()>>> {
         None
     }

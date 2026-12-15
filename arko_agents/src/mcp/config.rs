@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crate::error::ArkoAgentsError;
 
-/// One MCP server, run over stdio, with the program, its arguments and its
-/// environment, already expanded.
+/// Configuration for an MCP server that runs over stdio. The program,
+/// arguments, and environment have already been expanded.
 ///
 /// The struct is `#[non_exhaustive]`, so fields can be added without
 /// breaking callers. Build one with [`McpServerConfig::new`] and set the
@@ -24,12 +24,12 @@ pub struct McpServerConfig {
     /// it to the main agent. Defaults to `true`.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub workers: bool,
-    /// Whether one process serves every [`McpHub`](super::McpHub) of the
-    /// process that names the same command, arguments and environment, as
-    /// sessions open at the same time do. The host's own environment and
-    /// working directory count too, as they were when the server was first
-    /// started. Only for a server that keeps nothing per client. Defaults to
-    /// `false`, a process per hub.
+    /// Whether [`McpHub`](super::McpHub) instances in the same host process
+    /// can share one server process. They must use the same command,
+    /// arguments, and environment. The host's environment and working
+    /// directory must also match those at server startup. Enable this only
+    /// for servers that keep no per-client state. Defaults to `false` (one
+    /// process per hub).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
     /// What the server is for, in a sentence (such as why an agent added
@@ -37,7 +37,7 @@ pub struct McpServerConfig {
     /// sentence of the server's own instructions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The `${VAR}`s the host put into the command, arguments and
+    /// The `${VAR}`s the host put into the command, arguments, and
     /// environment, as variable names and values. A server can print them
     /// to its stderr, so the log shows `${VAR}` in place of each value, as
     /// it does for the values of `env`. Not saved.

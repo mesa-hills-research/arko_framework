@@ -10,7 +10,7 @@ pub struct UserInputRequest {
     pub workflow_run_id: uuid::Uuid,
     pub agent_run_id: uuid::Uuid,
     pub agent_name: String,
-    /// The questions as text, with their ids, choices and defaults
+    /// The questions as text, with their ids, choices, and defaults
     /// ([`arko_agents::questions::questions_text`]).
     pub questions: String,
     /// The questions, each with its id in the agent's task (`q1`, `q2`, ...).
@@ -20,7 +20,7 @@ pub struct UserInputRequest {
     /// that passed `wait: false`), the agent goes on, and the answers reach
     /// it later.
     pub wait: bool,
-    /// Fires when a note, waking mail or other context arrives for the run
+    /// Fires when a note, waking mail, or other context arrives for the run
     /// while [`UserInputHandler::respond`] waits (`wait` is true), so the
     /// handler can return and let the agent read it. Context that arrived
     /// before the wait started fires it at once. Never fires when `wait` is
@@ -47,13 +47,13 @@ pub trait UserInputHandler: Send + Sync {
         self.respond(request).await
     }
 
-    /// Takes questions the agent asked without waiting for the answer
-    /// (`request.wait` is false). It runs in the background, while the agent
-    /// goes on. An answer it returns reaches the agent in its mailbox, as a
-    /// subagent's report does, at its next turn boundary, or, for a run that
-    /// ended, when the host continues it (the workflow sends
-    /// [`NewsWaiting`](crate::subagents::SubagentEventKind::NewsWaiting)).
-    /// The default answers with [`respond`](Self::respond).
+    /// Handles questions in the background when the agent isn't waiting for
+    /// an answer (`request.wait` is false). Like a subagent report, the
+    /// answer goes to the agent's mailbox for delivery at the next turn
+    /// boundary. If the run ended, the workflow sends
+    /// [`NewsWaiting`](crate::subagents::SubagentEventKind::NewsWaiting) and
+    /// delivers the answer when the host continues it. The default calls
+    /// [`respond`](Self::respond).
     ///
     /// A host that shows questions and gathers answers over time returns
     /// `Ok(None)` and delivers each answer itself, as a note or the run's
@@ -64,18 +64,18 @@ pub trait UserInputHandler: Send + Sync {
         self.respond(request).await.map(Some)
     }
 
-    /// The questions of agent run `agent_run_id` that are still open, which
-    /// its fresh conversation restates after a handover (and its
-    /// conversation after Claude Code compacted it), or `None` (the default)
-    /// to go by the task's own record
-    /// ([`QuestionLog`](arko_agents::questions::QuestionLog)), which knows
-    /// only of answers given while the agent waited and the questions it
-    /// closed. An answer to questions the agent waited for
-    /// ([`respond`](Self::respond)) leaves those this returns open, so a
-    /// host may answer some of them. An agent in Claude Code waits for an
-    /// answer only when the turn that asked ends, and doesn't wait for the
-    /// questions this leaves out by then, such as those answered while the
-    /// turn went on.
+    /// Returns the open questions for `agent_run_id`. A fresh conversation
+    /// restates them after handover, as does Claude Code after compaction.
+    /// The default `None` uses the task's
+    /// [`QuestionLog`](arko_agents::questions::QuestionLog). It tracks only
+    /// answers received while the agent waited and questions the agent
+    /// closed.
+    ///
+    /// A host can answer just some of the questions the agent waited for.
+    /// After [`respond`](Self::respond), questions listed here remain open.
+    /// Claude Code starts waiting only when the turn that asked the questions
+    /// ends. It skips questions already omitted from the list by then,
+    /// including those answered during the turn.
     fn open_questions(&self, agent_run_id: uuid::Uuid) -> Option<Vec<AskedQuestion>> {
         let _ = agent_run_id;
         None

@@ -1,5 +1,5 @@
 //! Response and stream parsing for text, refusals, tool calls, verbatim
-//! `reasoning_details`, stop reasons, usage and cost.
+//! `reasoning_details`, stop reasons, usage, and cost.
 //!
 //! Unknown fields and enum values are ignored. OpenRouter adds them without
 //! notice.
@@ -241,7 +241,7 @@ impl ToolCallAssembler {
 }
 
 /// Merges streamed `reasoning_details` chunks into whole items. Chunks with
-/// the same `index` and `type` are one item. `text`, `summary` and `data`
+/// the same `index` and `type` are one item. `text`, `summary`, and `data`
 /// are concatenated and any other non-null field (signature, id, format)
 /// is taken. OpenRouter documents only that chunks "concatenate in order".
 /// This rule is to be confirmed against non-streaming output.

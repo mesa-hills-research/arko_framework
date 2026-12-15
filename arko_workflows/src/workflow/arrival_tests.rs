@@ -651,7 +651,7 @@ impl crate::subagents::SubagentHook for ApprovalStartHook {
 }
 
 /// `SubagentHook::prepare_start` receives `StartCall` (with `call_id`,
-/// `tool_call_id`, `stop` and `context_arrived`), wakes on notes posted
+/// `tool_call_id`, `stop`, and `context_arrived`), wakes on notes posted
 /// before or during the wait, returns `StartOutcome::NotStarted` without
 /// launching the subagent or failing the call, and starts the subagent once
 /// approved with its handle recycled.
@@ -921,9 +921,9 @@ async fn a_note_ends_a_user_input_handler_wait() {
     assert!(bodies[2].contains("During question."), "{}", bodies[2]);
 }
 
-/// The same in Claude Code: when a Claude Code agent parks on `ask_user`,
-/// posting a note wakes `UserInputHandler::respond` via `context_arrived`,
-/// and the note reaches Claude Code with its next turn.
+/// When a Claude Code agent waits on `ask_user`, posting a note wakes
+/// `UserInputHandler::respond` through `context_arrived`. The note reaches
+/// Claude Code on the next turn.
 #[tokio::test]
 async fn a_note_ends_a_user_input_handler_wait_in_claude_code() {
     let fake = FakeClaude::new(json!([

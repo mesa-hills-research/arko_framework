@@ -231,7 +231,7 @@ mod tests {
     }
 
     /// Whatever changes in the old messages shows in the copy, such as an edit in
-    /// the text, an image replaced by another of the same size, one added
+    /// the text, an image replaced by another of the same size, one added,
     /// and one removed.
     #[test]
     fn a_refreshed_copy_follows_edits_to_old_messages_and_images() {

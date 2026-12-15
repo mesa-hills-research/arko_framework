@@ -72,7 +72,7 @@ fn base(model: &Model) -> GenerationConfig {
     }
 }
 
-/// An empty tool list sends no `tools`, no tool choice and no parallel-call
+/// An empty tool list sends no `tools`, no tool choice, and no parallel-call
 /// setting (providers refuse a tool choice without tools), so the request is
 /// the one sent without a tool configuration, byte for byte. Gemini, which
 /// can't turn parallel calls off, doesn't refuse the setting either when
@@ -101,10 +101,10 @@ fn an_empty_tool_list_sends_no_tool_fields() {
     }
 }
 
-/// A conversation that called a tool, continued without tools (an agent
-/// switched to a chat) holds the ask, a reply with its reasoning, text and a
-/// call, the call's result with an image and the user's next words beside
-/// it, and the reply after.
+/// An agent switches to a chat without tools. Its conversation keeps the
+/// request and reply (reasoning, text, and a tool call). The tool result
+/// includes an image alongside the user's next message. The next reply
+/// follows.
 fn conversation_with_tool_history(model: Model) -> Conversation {
     use crate::message::{Content, Image, Message};
     use crate::reasoning::ReasoningArtifact;

@@ -74,11 +74,12 @@ pub const TOOLS_DENSE: &str = r#"
   (embeddings) and prints the 10 best in the same JSON format, so it finds code that does what
   you describe even when it uses other words."#;
 
-/// The guided tool section (a variant's `"prompt": "guided"`), which tool to use when,
-/// with worked examples. `{rg}` is the note on ripgrep, filled like the other
-/// sections, and [`guided_tools`] fills the rest: `{ranking}` and `{ranks}` say how
-/// `search2` ranks (lexically, or hybrid when the index embeds), `{dense_use}` and
-/// `{dense_example}` add arm C's `arko_index_dense`.
+/// The guided tool section (`"prompt": "guided"`) explains when to use each
+/// tool with worked examples. The ripgrep note fills `{rg}` as in the other
+/// sections. [`guided_tools`] fills `{ranking}` and `{ranks}` with lexical or
+/// hybrid `search2` ranking details depending on whether the index embeds. It
+/// adds arm C's `arko_index_dense` through `{dense_use}` and
+/// `{dense_example}`.
 pub const TOOLS_GUIDED: &str = r#"The usual command-line tools are installed{rg}, and also
 `arko_index`, a code search engine with a prebuilt index of this checkout. Which tool to use:
 - `arko_index search2 "$ARKO_INDEX_STATE" '...'` first for "where is X handled", "how does Y

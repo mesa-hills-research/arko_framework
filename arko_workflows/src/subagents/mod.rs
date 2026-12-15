@@ -1,54 +1,61 @@
-//! Background subagents are agent runs that an agent starts and that run while
-//! it goes on with its own work.
+//! Background subagents work while the agent that started them continues its
+//! own work.
 //!
-//! With [`WorkflowBuilder::subagents`](crate::WorkflowBuilder::subagents),
-//! the agents [`WorkflowServicesConfig`](crate::services::WorkflowServicesConfig)
-//! names as callers get tools to start runs of its targets in the background
-//! (`start_agent`, which returns a run id such as `r1` at once), to message
-//! them (`message_agent`), to wait for their reports and messages
-//! (`wait_for_agents`), to list them (`list_agents`) and to stop them
-//! (`stop_agent`). A subagent gets `message_agent` and `wait_for_agents`
-//! to talk with the run that started it (its lead) and, when the lead
-//! allows it, with the lead's other runs (its peers).
+//! Enable [`WorkflowBuilder::subagents`](crate::WorkflowBuilder::subagents)
+//! to give callers in
+//! [`WorkflowServicesConfig`](crate::services::WorkflowServicesConfig) tools
+//! for working with their targets:
 //!
-//! A subagent is an ordinary run of the same workflow. Its costs go into the
-//! workflow's ledger, its result is checkpointed with the others, and the
-//! workflow's budget, policies, hooks and notes apply to it. It is not
-//! inside a tool call of its lead, so the lead's run can end, or be stopped,
-//! while it runs on. Stopping or cancelling the whole workflow stops it too.
+//! - `start_agent` starts a background run and immediately returns an ID like
+//!   `r1`.
+//! - `message_agent` sends a message and `wait_for_agents` waits for reports
+//!   and messages.
+//! - `list_agents` lists runs and `stop_agent` stops one.
 //!
-//! A subagent may start subagents of its own when
-//! [`SubagentsConfig::max_depth`] allows it. Stopping a subagent, with
+//! A subagent gets `message_agent` and `wait_for_agents` to talk to the run
+//! that started it (its lead). With the lead's permission it can also talk to
+//! the lead's other runs (its peers).
+//!
+//! Each subagent shares the workflow's ledger, checkpoints, budget, policies,
+//! hooks, and notes. It runs outside its lead's tool call, so it can keep
+//! running after the lead finishes or stops. Stopping or cancelling the
+//! workflow stops its subagents too.
+//!
+//! A subagent can start its own subagents up to
+//! [`SubagentsConfig::max_depth`]. Stopping it with
 //! [`Workflow::stop_subagent`](crate::Workflow::stop_subagent) or its lead's
-//! `stop_agent`, also stops the subagents it started that still run or wait
-//! for a place, and theirs in turn, with the same wrap-up. A subagent that
-//! ends in any other way stops them too, since they would report to a run
-//! that is gone. Each of them is told which run's stop or end reached it.
-//! A subagent isn't done while its own subagents run or wait for a place.
-//! Its `complete_task` is answered with them and what to do, and doesn't
-//! complete, unless the run is being stopped, which reports at once. After
-//! five refusals in a row the next call is accepted, and the subagents that
-//! still work are stopped with the run.
+//! `stop_agent` stops all active and queued descendants with the same
+//! wrap-up. Any other end to a subagent run also stops its descendants
+//! because they'd have nobody to report to. Each learns which run ended or
+//! stopped.
 //!
-//! Reports, failures, stops and messages go through a mailbox kept per run.
-//! An item reaches its recipient in the first way that applies:
-//! - a `wait_for_agents` call that waits for it returns it, whole.
-//! - while the recipient runs, at its next turn boundary, in its
-//!   `# Workflow context update` (a long item as an excerpt, with the file
-//!   that holds all of it).
-//! - otherwise it waits in the mailbox. A subagent that had finished is
-//!   continued with it. For a run the host drives, the workflow sends
-//!   [`SubagentEventKind::NewsWaiting`], and the host continues the run (with
-//!   [`Workflow::continue_agent`](crate::Workflow::continue_agent), say),
-//!   and the news arrives at the continuation's first turn boundary, or the
-//!   host takes it with [`Workflow::take_news`](crate::Workflow::take_news).
+//! A subagent normally can't finish until its own subagents finish. While any
+//! remain active or queued, `complete_task` lists them and tells the caller
+//! what to do. A run being stopped can report immediately. After five
+//! consecutive refusals the next call succeeds and any subagents still
+//! working stop with the run.
 //!
-//! The runs, their mailboxes and their workspaces are saved in checkpoints.
-//! After a resume, the runs that were running are `interrupted`.
+//! Each run has a mailbox for reports, failures, stops, and messages. The
+//! first applicable delivery method wins:
+//!
+//! - A `wait_for_agents` call waiting for an item returns it in full if it
+//!   fits the result limit.
+//! - An active recipient gets the item at its next turn boundary in
+//!   `# Workflow context update`. A long item arrives as an excerpt with the
+//!   path to the full text.
+//! - Otherwise the item stays in the mailbox. A finished subagent continues
+//!   with it. For a host-driven run the workflow sends
+//!   [`SubagentEventKind::NewsWaiting`]. The host can continue the run with
+//!   [`Workflow::continue_agent`](crate::Workflow::continue_agent) to receive
+//!   the news at the first turn boundary or collect it with
+//!   [`Workflow::take_news`](crate::Workflow::take_news).
+//!
+//! Checkpoints save the runs, mailboxes, and workspaces. After a resume,
+//! previously active runs are `interrupted`.
 //! [`Workflow::resume_subagents`](crate::Workflow::resume_subagents)
-//! relaunches them, except those whose own lead, a subagent too, isn't
-//! running or relaunched. They are stopped instead, since they would report
-//! to a run that is gone. A message to one restarts it.
+//! relaunches them unless the lead is itself a subagent and neither active
+//! nor relaunched. Runs without an active lead stop instead. A message can
+//! restart them.
 
 mod board;
 pub(crate) use board::context_arrived_says;
@@ -398,7 +405,7 @@ pub struct StartCall {
     pub call_id: Option<String>,
     /// Fires when the caller's run is stopping ([`TaskContext::stop`]).
     pub stop: StopSignal,
-    /// Fires when a note, waking mail or other context arrives for the
+    /// Fires when a note, waking mail, or other context arrives for the
     /// caller's run while the hook waits ([`TaskContext::context_arrived`]).
     pub context_arrived: ContextSignal,
 }
@@ -422,28 +429,26 @@ impl StartCall {
 pub enum StartOutcome {
     /// Start the subagent with the prepared configuration.
     Start,
-    /// Don't start the subagent, and return this text as the `start_agent`
-    /// call's result instead of a tool error (for example when a note
-    /// arrived while the hook waited for approval, so the agent reads it
-    /// without failing the call).
+    /// Returns this text from `start_agent` without starting the subagent or
+    /// raising a tool error. For example, if a note arrived while the hook
+    /// waited for approval, the caller can read it without failing the call.
     NotStarted(String),
 }
 
-/// Adjusts a subagent's configuration as it starts, such as its prompt
-/// cache from a host parameter of `start_agent`. Set with
-/// [`SubagentsConfig::hook`]. A closure
-/// `Fn(&StartRequest, &mut AgentConfig) -> Result<(), String>` is one.
+/// A hook for changing a subagent's initial configuration. For example, a
+/// host parameter of `start_agent` can set the prompt cache. Register a hook
+/// with [`SubagentsConfig::hook`]. A closure of type
+/// `Fn(&StartRequest, &mut AgentConfig) -> Result<(), String>` also works.
 #[async_trait]
 pub trait SubagentHook: Send + Sync {
-    /// Changes `config`, the registered configuration of `request.agent`,
-    /// for the run `request` starts. An error refuses the start, and the
-    /// caller is told why.
+    /// Adjusts the registered `config` of `request.agent` for this run. An
+    /// error prevents startup and tells the caller why.
     ///
-    /// When a workflow resumes from a checkpoint or prepares a handover,
-    /// `prepare` is called again for each saved subagent run, so that its
-    /// saved configuration can be checked against the registered one with
-    /// the same changes. It should make the same changes for the same
-    /// request and never wait on a person.
+    /// On checkpoint resume or handover preparation, the workflow calls
+    /// `prepare` again for each saved subagent run. It compares the saved
+    /// configuration with the registered one after applying the same changes.
+    /// Make the same changes for the same request and don't wait for user
+    /// input.
     fn prepare(&self, request: &StartRequest, config: &mut AgentConfig) -> Result<(), String>;
 
     /// Async counterpart to [`prepare`](Self::prepare), called only for a
@@ -474,37 +479,36 @@ pub trait SubagentHook: Send + Sync {
         None
     }
 
-    /// A line (or a few) that the lead's news of the run `record` ends with,
-    /// such as what the run used, or `None` (the default). It is added after a
-    /// blank line to the body of the news that the run finished, failed or
-    /// stopped, and to the news of a run a checkpoint restores that was
-    /// running. The text is trimmed, and a blank one counts as none.
-    /// `record` is the run as it ended. `result` is the run's recorded
-    /// result, if it has one (a run stopped before it started has none), so
-    /// a host reads the run's usage from it ([`AgentResult::info`]) without
-    /// reaching the workflow, which isn't built yet when a restore calls the
-    /// hook. The hook is called as the run ends, without any lock of the
-    /// workflow held, so it should be quick. A panic in it is logged and
-    /// counts as no line.
+    /// Returns text to append to the lead's news about `record` or `None`
+    /// (the default). For example, report the run's usage. The workflow trims
+    /// the text and ignores blank replies. It adds the text after a blank
+    /// line when a run finishes, fails, or stops and when a checkpoint
+    /// restores a previously active run.
+    ///
+    /// `record` describes the run as it ended. `result` contains the recorded
+    /// result if available. A run stopped before startup has none. Read usage
+    /// from [`AgentResult::info`] rather than from the workflow. During
+    /// restore, the workflow hasn't been built yet.
+    ///
+    /// The hook runs at the end of the run without holding workflow locks.
+    /// Keep it quick. A panic is logged and adds no text.
     fn report_note(&self, record: &SubagentRecord, result: Option<&AgentResult>) -> Option<String> {
         let _ = (record, result);
         None
     }
 
-    /// Whether the run `record` describes is offered the tools that start
-    /// agent runs, namely `start_agent`, `list_agents`, `stop_agent`, `link_agents`
-    /// and `run_workflow_agent`. The default is `true`, so every subagent at
-    /// a depth under [`SubagentsConfig::max_depth`], of an agent that is a
-    /// caller, gets them. With `false` the run is not a caller. It keeps
-    /// `message_agent` and `wait_for_agents` to talk with its lead and
-    /// peers, and a start it still attempts is refused.
+    /// Returns whether to offer `start_agent`, `list_agents`, `stop_agent`,
+    /// `link_agents`, and `run_workflow_agent`. The default `true` offers
+    /// them to subagents of a caller agent below
+    /// [`SubagentsConfig::max_depth`]. Returning `false` prevents the run
+    /// from starting agents even if it tries. It keeps `message_agent` and
+    /// `wait_for_agents` for talking to its lead and peers.
     ///
-    /// Only subagent runs are asked, never a run the host drives. The
-    /// answer is read each time the run's tools are set up, as it starts,
-    /// continues, is reconfigured, recovers and resumes, and it must be the
-    /// same each time for the same record. Decide from the record, such as
-    /// its `parameters` and `depth`. It narrows what `max_depth` allows and
-    /// can't widen it.
+    /// Only subagent runs use this hook. The workflow checks it on startup,
+    /// continuation, reconfiguration, recovery, and resume. Decide from
+    /// `record` (for example, `parameters` and `depth`) and return the same
+    /// answer each time for the same record. This hook can narrow the depth
+    /// limit but can't extend it.
     fn offers_start_tools(&self, record: &SubagentRecord) -> bool {
         let _ = record;
         true
@@ -545,8 +549,8 @@ pub enum SubagentState {
     /// It ended without finishing (an error, or a pause no one can answer).
     /// A message continues it if its run can go on.
     Failed,
-    /// Its lead, the host or a stop of the workflow stopped it. A message
-    /// restarts it where it stopped.
+    /// The lead or host stopped the run, or the workflow stopped. A message
+    /// restarts the run where it left off.
     Stopped,
     /// The workflow ended while it ran (it resumed from a checkpoint since).
     /// [`Workflow::resume_subagents`](crate::Workflow::resume_subagents) or a
@@ -582,7 +586,7 @@ impl SubagentState {
 pub enum PendingLaunch {
     /// A new run, with this initial prompt.
     Start { prompt: String },
-    /// Its run goes on (continued, restarted or recovered), with this
+    /// Its run goes on (continued, restarted, or recovered), with this
     /// message (may be empty).
     Resume { message: String },
 }
@@ -700,7 +704,7 @@ pub struct MailItem {
     /// What the item is, as its recipient is told, such as "r1 (agent `coder`)
     /// finished. Its report:".
     pub heading: String,
-    /// The report, message or reason, whole.
+    /// The full report, message, or reason.
     pub body: String,
     pub at: DateTime<Utc>,
     /// When it reached its recipient in a context update, a wait's result
@@ -737,13 +741,14 @@ impl MailItem {
         format!("[end of mail {}]", self.id)
     }
 
-    /// Whether `text` holds the item, meaning its marker and its end marker, so an
-    /// item cut short doesn't count.
+    /// Checks for both the start and end markers in `text`. A truncated item
+    /// doesn't count.
     pub(crate) fn held_in(&self, text: &str) -> bool {
         text.contains(&self.marker()) && text.contains(&self.end_marker())
     }
 
-    /// The whole item with its marker, heading and body, and its end marker.
+    /// Returns the start marker and heading on one line, the trimmed body,
+    /// and the end marker.
     pub fn text(&self) -> String {
         format!(
             "{} {}\n\n{}\n\n{}",
@@ -772,7 +777,7 @@ impl MailItem {
         while !body.is_char_boundary(end) {
             end -= 1;
         }
-        // The file is the heading, a blank line and the body.
+        // The file is the heading, a blank line, and the body.
         let mut line = self.heading.matches('\n').count() + 3;
         if let Some(newline) = body[..end].rfind('\n') {
             line += body[..newline].matches('\n').count() + 1;
@@ -873,8 +878,7 @@ pub enum SubagentEventKind {
     Queued,
     /// Its run started.
     Started,
-    /// Its run goes on again, continued with a message, restarted or
-    /// recovered.
+    /// The run continued after a message, restart, or recovery.
     Resumed,
     /// It completed with this report.
     Finished { summary: String },

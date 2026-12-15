@@ -1,18 +1,16 @@
 //! The run's registry of agent statuses.
 //!
-//! One registry per workflow run records, under one lock, which agents are
-//! running (and whether a running agent is waiting, and why), how each
-//! agent's latest run ended, and a version that every status change
-//! increases. Agents read it three ways:
+//! A single lock protects each workflow run's registry. It tracks active
+//! agents, why they're waiting, and how each agent's latest run ended. Every
+//! status change increments a version number. Agents read the registry in
+//! three ways:
 //!
-//! - an agent's initial prompt lists its permitted recipients with their
-//!   statuses from a registry snapshot, and the run records the snapshot's
-//!   version as seen.
-//! - at each safe turn boundary a running agent is told about every
-//!   permitted recipient that started after the version it has seen, and
-//!   then has seen the current version (start notices are derived from the
-//!   registry, not queued when an agent starts, so no ordering of starts
-//!   loses or repeats one).
+//! - The initial prompt lists permitted recipients and their statuses from a
+//!   snapshot. The run records the snapshot version.
+//! - At each safe turn boundary the run learns which permitted recipients
+//!   started since that version, then records the current version. Deriving
+//!   notices from the registry instead of queuing them at startup prevents
+//!   missing or duplicate notices regardless of start order.
 //! - `list_recipients` reports current statuses.
 //!
 //! A watch channel publishes the version, so `wait_for_message` wakes when
@@ -76,8 +74,9 @@ impl AgentStatus {
         matches!(self, Self::Running | Self::Waiting(_))
     }
 
-    /// A compact description, as agents are shown it, `not_started`,
-    /// `running`, `waiting (rate_limited until 2026-09-27T12:00:00Z)`, or
+    /// Returns the short status shown to agents. Examples include
+    /// `not_started`, `running`,
+    /// `waiting (rate_limited until 2026-09-27T12:00:00Z)`, and
     /// `finished (completed)`.
     pub fn describe(&self) -> String {
         match self {
@@ -180,12 +179,11 @@ struct Run {
 struct RegistryState {
     saved: RegistrySnapshot,
     runs: HashMap<Uuid, Run>,
-    /// The runs writing a report on request (`Workflow::request_report`),
-    /// by task ID, with their agents, until the report's outcome is
-    /// recorded. They count as running for their own ID, and stopping their
-    /// agent stops them. Otherwise they aren't runs of their agents, so the
-    /// agents' records, statuses and starts, and with them checkpoints, stay
-    /// as they were.
+    /// Runs writing a report on request (`Workflow::request_report`). Maps
+    /// each task ID to its agent until the outcome is recorded. The task ID
+    /// counts as running, and stopping the agent stops the run. Otherwise the
+    /// run leaves the agent's records, status, starts, and checkpoints
+    /// unchanged.
     reports: HashMap<Uuid, String>,
     /// Per run being recovered (see
     /// [`AgentRegistry::claim_recovery`]), a receiver that closes when its
@@ -448,7 +446,7 @@ impl AgentRegistry {
     }
 
     /// Closes run `task_id` for good, unless it runs, so that no
-    /// continuation, resume or recovery starts it again. Its subagent's
+    /// continuation, resume, or recovery starts it again. Its subagent's
     /// isolated workspace is being removed.
     pub(crate) fn close(&self, task_id: Uuid) -> Result<(), StartRefused> {
         let mut state = self.state.lock();
@@ -644,11 +642,11 @@ impl AgentRegistry {
         }
     }
 
-    /// Whether the budget holds up the whole run because some run waits for a
-    /// raise ([`WaitReason::BudgetExceeded`]), and every other running run
-    /// does too, waits for a message, or waits in a tool call for a run it
-    /// started (one of them, in turn). Nothing then runs until the budget
-    /// is raised.
+    /// Checks whether the whole workflow is waiting for a budget increase. At
+    /// least one run must be waiting for a raise
+    /// ([`WaitReason::BudgetExceeded`]). Every other active run must be
+    /// waiting for a raise, a message, or a run it started inside a tool
+    /// call. Nothing can proceed until the budget increases.
     pub fn blocked_on_budget(&self) -> bool {
         let state = self.state.lock();
         let mut held = false;
@@ -783,7 +781,7 @@ fn until_passed(reason: &WaitReason, now: DateTime<Utc>) -> bool {
 }
 
 /// Why run `task_id` can't start again now, if it can't. Every
-/// continuation, resume, recovery and report of a known run is admitted by
+/// continuation, resume, recovery, and report of a known run is admitted by
 /// it.
 fn refusal(state: &RegistryState, task_id: Uuid) -> Option<StartRefused> {
     if state.runs.contains_key(&task_id) || state.reports.contains_key(&task_id) {
@@ -1245,9 +1243,8 @@ mod tests {
         );
     }
 
-    /// A closed run is refused by every start of a run that ran before, a
-    /// continuation's, a resume's and a recovery's, and may still write a
-    /// report. A run that runs can't be closed.
+    /// A closed run can still write a report, but attempts to continue,
+    /// resume, or recover it fail. A running task can't be closed.
     #[test]
     fn a_closed_run_is_never_started_again() {
         let registry = AgentRegistry::default();

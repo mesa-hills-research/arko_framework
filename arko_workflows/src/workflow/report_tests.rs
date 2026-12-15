@@ -828,10 +828,9 @@ async fn a_dropped_report_call_leaves_the_run_to_go_on() {
     );
 }
 
-/// A report asked of a result other than the recorded one (here, with a
-/// note waiting), whose save then fails, the run put back as it was asked
-/// of can't be saved, so checkpoints keep the state saved before, and a
-/// resume has that state.
+/// The report request uses a result with a pending note rather than the
+/// recorded result. Saving the restored run fails. Checkpoints keep the
+/// earlier saved state and resume uses that state.
 #[tokio::test]
 async fn a_failed_save_after_a_report_keeps_the_state_saved_before() {
     let workspace = Workspace::new();

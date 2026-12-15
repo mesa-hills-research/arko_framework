@@ -1,9 +1,14 @@
-//! Syntax-aware, exact source partitioning, offline BM25 search, optional dense
-//! (embedding) and hybrid search, and durable watchers. Chunking and the polling
-//! watcher are in [`bench_v1`], the indexes in [`search`] and [`index2`], embeddings in
-//! [`dense`], vector storage in [`vector`], lexical, dense and hybrid search in
-//! [`hybrid`], and the inotify watcher in `watch2` (Linux). See
-//! `docs/arko_index-reference.md` for the rules and trade-offs.
+//! Syntax-aware source partitioning, offline BM25 search, and durable file
+//! watchers. Chunks reproduce the source exactly. Dense (embedding) and
+//! hybrid search are optional.
+//!
+//! - [`bench_v1`] handles chunking and polling. On Linux, `watch2` watches
+//!   files with inotify.
+//! - [`search`] and [`index2`] provide the indexes.
+//! - [`dense`] handles embeddings and [`vector`] stores the vectors.
+//! - [`hybrid`] supports lexical, dense, and hybrid search.
+//!
+//! See `docs/arko_index-reference.md` for the rules and trade-offs.
 pub mod bench_v1;
 pub mod dense;
 mod files;

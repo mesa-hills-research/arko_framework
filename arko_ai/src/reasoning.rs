@@ -277,8 +277,8 @@ pub enum ReasoningConfig {
     /// Supported on Claude 4.6 and later models
     /// ([`Model::supports_anthropic_adaptive_thinking`](crate::Model::supports_anthropic_adaptive_thinking)).
     ///
-    /// Claude Fable 5.x, Mythos 5.x, Opus 5.5 and Sonnet 5.5 always use adaptive
-    /// thinking. Claude Opus 5, Sonnet 5 and Haiku 5.5 also think adaptively by
+    /// Claude Fable 5.x, Mythos 5.x, Opus 5.5, and Sonnet 5.5 always use adaptive
+    /// thinking. Claude Opus 5, Sonnet 5, and Haiku 5.5 also think adaptively by
     /// default when this configuration is absent.
     AnthropicAdaptive {
         effort: Option<AnthropicReasoningEffort>,
@@ -321,7 +321,7 @@ impl ReasoningConfig {
     ///   budget. A budget combined with an effort fails because OpenRouter accepts
     ///   one or the other.
     /// - `AnthropicAdaptive` becomes the effort, or `enabled: true` without one.
-    /// - For `Google`, `-1` (dynamic) becomes `enabled: true`, `0` `enabled: false`
+    /// - For `Google`, `-1` (dynamic) becomes `enabled: true`, `0` `enabled: false`,
     ///   and a positive budget `max_tokens`.
     /// - `Gemini` becomes the thinking level as an effort.
     ///
@@ -509,7 +509,7 @@ pub enum ReasoningArtifact {
     },
     /// OpenRouter `reasoning_details` items, kept verbatim and in order. They
     /// are sent back unmodified on the assistant turn because they carry the
-    /// signatures and encrypted reasoning that Claude, Gemini and OpenAI models
+    /// signatures and encrypted reasoning that Claude, Gemini, and OpenAI models
     /// need to continue after tool calls. Items are opaque JSON. Encrypted
     /// items (`reasoning.encrypted`) hold no readable text.
     OpenRouter { details: Vec<serde_json::Value> },

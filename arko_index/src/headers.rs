@@ -105,14 +105,15 @@ fn atx(body: &str) -> Option<(usize, String)> {
     Some((level, title.to_owned()))
 }
 
-/// A line that can be the text of a setext heading, meaning not blank, not indented as code,
-/// not a list item, quote, table row, HTML or fence.
+/// Checks whether a line can supply the text of a setext heading. Rejects
+/// blank lines, indented code, list items, quotes, table rows, HTML, and
+/// fences.
 fn plain(line: &str) -> bool {
     let body = line.trim_start();
     if body.is_empty() || indent(line) > 3 {
         return false;
     }
-    // A list marker is followed by a space, a tab or the end of the line.
+    // A list marker is followed by a space, a tab, or the end of the line.
     let marker_end = |at: usize| matches!(body.as_bytes().get(at), None | Some(b' ' | b'\t'));
     let first = body.as_bytes()[0];
     if matches!(first, b'>' | b'|' | b'<')

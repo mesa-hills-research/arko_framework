@@ -220,10 +220,9 @@ async fn memory_tools_follow_each_agents_access() {
     assert_eq!(offered(&workflow, "reader", &tools), [true, false, true]);
 }
 
-/// Of the workflow's tools, only those whose calls change nothing are
-/// read-only. `read_memory`, `list_memories`, `list_recipients` and
-/// `list_agents`, besides the built-in reads. The tools that write, send,
-/// start or stop runs, or take messages and reports aren't.
+/// The built-in reads, `read_memory`, `list_memories`, `list_recipients`, and
+/// `list_agents` are read-only. Tools that write, send, start or stop runs,
+/// or take messages and reports change state.
 #[test]
 fn only_the_workflow_tools_that_read_are_read_only() {
     let workspace = Workspace::new();

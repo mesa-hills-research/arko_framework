@@ -1,7 +1,8 @@
-//! The embedding cache of a state directory, holding vectors by (model descriptor, SHA-256 of
-//! the rendered text), kept across index generations so a rebuild embeds only new or
-//! changed texts, and a model change embeds everything with the new model (each
-//! descriptor has its own directory, so switching back is free).
+//! The state directory's embedding cache survives index rebuilds. It keys
+//! each vector by model descriptor and SHA-256 of the rendered text, so a
+//! rebuild embeds only new or changed texts. Each descriptor has its own
+//! directory. Switching to a new model embeds everything again, but switching
+//! back is free.
 //!
 //! `STATE_DIR/embed-cache/<descriptor key>/`:
 //!
@@ -140,7 +141,7 @@ fn open_donor(state_dir: &Path, descriptor: &ModelDescriptor) -> Option<DonorCac
     })
 }
 
-/// Whether `v` is finite, has `dims` components and can be L2-normalized in `f32`
+/// Whether `v` is finite, has `dims` components, and can be L2-normalized in `f32`
 /// (matching the vector store's requirements).
 fn is_valid_vector(v: &[f32], dims: usize) -> bool {
     if v.len() != dims || v.iter().any(|x| !x.is_finite()) {
@@ -525,7 +526,7 @@ mod tests {
         let donor2 = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
 
-        // Donor 1 holds h(1), h(2) and h(3), with h(2) corrupted to NaN and h(3) zeroed.
+        // Donor 1 holds h(1), h(2), and h(3), with h(2) corrupted to NaN and h(3) zeroed.
         let mut c1 = Cache::open(donor1.path(), &d).unwrap();
         c1.append(&[
             (h(1), vec![1.0, 2.0, 3.0]),

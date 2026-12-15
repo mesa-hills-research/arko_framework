@@ -90,7 +90,7 @@ impl CacheRefresh {
 const DEFAULT_COMMAND_CHANNEL_SIZE: usize = 10;
 
 /// Whether the host decides every wait of a run itself. Every tool
-/// approval, answer and error-recovery decision the task waits for is
+/// approval, answer, and error-recovery decision the task waits for is
 /// decided by the host (or the host stops the run), however long it takes.
 /// While it is set, the task's
 /// [`user_command_timeout_seconds`](crate::agent_config::AgentConfig::user_command_timeout_seconds)
@@ -246,26 +246,32 @@ impl AgentRuntime {
         self
     }
 
-    /// Keeps `task`'s prompt cache warm while it waits between turns. Sends its
-    /// next request (system prompt, tools, conversation) with a short ping
-    /// after it and caps the output where the provider allows (one token on
-    /// Anthropic, OpenAI's minimum of 16, the ChatGPT backend takes no cap).
-    /// Discards the reply, so the provider reads the cached prefix and
-    /// its lifetime starts over. A task waiting with calls of the model's
-    /// that have no results yet (paused for an approval) sends its last
-    /// request again unchanged instead, which ends where the cache entry the
-    /// next request reads ends. A provider that refuses the cap gets the
-    /// request once more with 1,024 (see [`CacheRefresh::refused_cap`]). A
-    /// Claude Code task pings a fork of its session that isn't saved.
-    /// Nothing is added to the task. Unsupported
-    /// (`arko_ai::Error::UnsupportedFeature`) for Gemini, OpenRouter models
-    /// other than Anthropic's and Anthropic's with reasoning on (OpenRouter
-    /// derives the thinking budget from the cap, so a capped request would
-    /// miss the cached conversation), a manual Anthropic thinking budget,
-    /// and a task that has made no request with its current prompt.
-    /// `tool_registry` and `skill_prompt_context` are the task's own, as for
-    /// [`run_task`](Self::run_task), so the request offers the same tools.
-    /// The host refreshes a task its runtime isn't running.
+    /// Refreshes `task`'s prompt cache while it waits between turns. Call
+    /// this while the runtime isn't running the task. Pass the task's own
+    /// `tool_registry` and `skill_prompt_context` as for
+    /// [`run_task`](Self::run_task) so the request offers the same tools.
+    ///
+    /// Sends the next request (system prompt, tools, conversation) followed
+    /// by a short ping. The response is discarded. Reading the cached prefix
+    /// restarts its lifetime without adding anything to the task. If model
+    /// tool calls still lack results (for example, while awaiting approval),
+    /// the runtime resends the last request unchanged. It ends at the cached
+    /// prefix the next request will use. A Claude Code task pings an unsaved
+    /// fork of its session.
+    ///
+    /// The output limit is one token for Anthropic or OpenAI's minimum of 16
+    /// tokens. ChatGPT doesn't accept a limit. If the provider rejects the
+    /// cap, the runtime retries once with 1,024 tokens (see
+    /// [`CacheRefresh::refused_cap`]).
+    ///
+    /// Returns `arko_ai::Error::UnsupportedFeature` in these cases:
+    ///
+    /// - Gemini or a non-Anthropic OpenRouter model.
+    /// - An Anthropic OpenRouter model with reasoning enabled. OpenRouter
+    ///   derives the thinking budget from the cap, so the request would miss
+    ///   the cached conversation.
+    /// - A manual Anthropic thinking budget.
+    /// - A task that hasn't sent a request with its current prompt.
     pub async fn refresh_prompt_cache(
         &self,
         task: Task,

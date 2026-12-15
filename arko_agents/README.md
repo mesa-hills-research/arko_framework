@@ -1,23 +1,25 @@
 # arko_agents
 
-arko_agents runs tool-using agents on [arko_ai](../arko_ai/README.md). An `AgentConfig`
-describes an agent with its role and instructions, model, tools, and approval and error
-policies. A `Task` holds one run's conversation and state. `AgentRuntime` runs a task, streams
-`AgentEvent`s and takes `UserCommand`s for approvals, answers, error recovery, context
-updates, cancellation and suspension.
+arko_agents runs tool-using agents on [arko_ai](../arko_ai/README.md). Use `AgentConfig`
+to set the agent's role, instructions, model, tools, and approval and error policies. A
+`Task` holds the conversation and state for one run.
+
+`AgentRuntime` runs the task and streams `AgentEvent`s. Send `UserCommand`s to approve
+tool calls, answer questions, recover from errors, update the context, or cancel or suspend
+the task.
 
 - Built-in tools for files (`read_file`, `write_file`, `edit_file`, `apply_diff`,
-  `list_files`), for talking to the user (`ask_user`, `close_questions`, `message_user`) and
+  `list_files`), for talking to the user (`ask_user`, `close_questions`, `message_user`), and
   for finishing (`complete_task`)
-- Custom tools, MCP servers and skills
-- Interactive terminals in a PTY or with pipes, with background jobs, input requests,
-  monitors that alert the agent, and a guard against destructive commands
-- Native tool calls, or tool calls written in the model's output for models without them
-- Approvals, workspace path rules, tool time limits and limits on tool result size
-- Recovery from failed model calls, refusals and requests over the model's input limit
-- Conversation handover, which continues a long task in a fresh conversation that starts
-  from the agent's own report
-- Snapshots of running tasks, and saved tasks that can be resumed
+- Custom tools, MCP servers, and skills
+- Interactive terminals that use a PTY or pipes and support background jobs, input requests,
+  monitor alerts for the agent, and a guard against destructive commands
+- Native tool calls or calls parsed from the output of models without native support
+- Approvals, workspace path rules, tool time limits, and limits on tool result size
+- Recovery from failed model calls, refusals, and requests over the model's input limit
+- Conversation handover for long tasks. The agent continues in a fresh conversation
+  based on its own report.
+- Snapshots of running tasks and the option to resume saved tasks
 - Models run through installed Claude Code and Antigravity CLIs
 
 ## Install
@@ -107,12 +109,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The task's working directory is the agent's workspace. File tools resolve relative paths
-against it and reject paths outside it by default. The guide's
-[Running tasks](../docs/arko_agents-guide.md#running-tasks) explains the event and command
-channels.
+against it and reject paths outside it by default. See
+[Running tasks](../docs/arko_agents-guide.md#running-tasks) for details on the event and
+command channels.
 
-The `arko_agents_cli` example runs one agent from a JSON configuration, with interactive
-approvals, answers and error recovery:
+The `arko_agents_cli` example runs one agent from a JSON configuration. You can approve
+calls, answer questions, and handle errors interactively:
 
 ```bash
 cargo run -p arko_agents --example arko_agents_cli -- \
@@ -122,13 +124,13 @@ cargo run -p arko_agents --example arko_agents_cli -- \
 
 ## Documentation
 
-- The [arko_agents guide](../docs/arko_agents-guide.md) covers agent configuration, tools and
-  approvals, running tasks, snapshots and recovery, monitoring, Claude Code models,
-  conversation handover and refusals.
+- The [arko_agents guide](../docs/arko_agents-guide.md) explains how to configure agents, approve
+  tool calls, run tasks, and recover from snapshots. It also covers monitoring, Claude Code
+  models, conversation handover, and refusals.
 - [Interactive terminals](../docs/interactive-terminals.md) describes the terminal tools, their
-  background jobs, monitors and the command guard.
+  background jobs, monitors, and the command guard.
 - [Context management](../docs/context-efficiency.md) describes file-tree change notices,
-  tool-result distillation and background shell jobs.
+  tool-result distillation, and background shell jobs.
 - The [reference map](../docs/reference-map.md#arko_agents) lists every public type with its
   defaults and the file that defines it.
 

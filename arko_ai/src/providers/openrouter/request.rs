@@ -211,10 +211,10 @@ fn assistant_message(message: &Message, raw_invalid_arguments: bool) -> Result<V
             .tool_calls
             .iter()
             .map(|call| {
-                // Invalid arguments are replayed exactly as the model wrote
-                // them to OpenAI models, and other vendors need a JSON object
-                // (Claude `tool_use.input`), so they get `{}` as with the
-                // direct providers, and the tool result explains the error.
+                // Replay invalid arguments verbatim for OpenAI. Other
+                // providers need a JSON object (for example, Claude's
+                // `tool_use.input`). Send `{}` as for direct requests and
+                // explain the error in the tool result.
                 let arguments = match &call.invalid_arguments {
                     Some(raw) if raw_invalid_arguments => raw.clone(),
                     _ => serde_json::to_string(&call.replay_arguments())
@@ -649,7 +649,7 @@ impl OpenRouterClient {
         {
             provider = overrides.merged_over(&provider);
         }
-        // An explicit sort, order or sorting variant already decides routing
+        // An explicit sort, order, or sorting variant already decides routing
         // (and turns Auto Exacto off, or in `order`'s case also sticky
         // routing).
         let explicit = provider.sort.is_some() || provider.order.is_some() || is_sort_variant(slug);

@@ -245,9 +245,10 @@ impl PlanWindow {
         }
     }
 
-    /// The window a reported window is, by its length when reported (300
-    /// minutes is five-hour, 10080 is seven-day, another length is neither),
-    /// otherwise by position (primary is five-hour, secondary is seven-day).
+    /// Identifies a five-hour or seven-day window by length (300 or 10,080
+    /// minutes). Other lengths match neither. If the report omits the length,
+    /// the primary window counts as five hours and the secondary as seven
+    /// days.
     fn of(window: &PlanUsageWindow, primary: bool) -> Option<Self> {
         match window.window_minutes {
             Some(300) => Some(PlanWindow::FiveHour),

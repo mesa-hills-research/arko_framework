@@ -2,10 +2,12 @@
 use crate::{bench_v1::Error, files, files::FileRules, par};
 use std::{os::unix::fs::MetadataExt, path::Path, time::Instant};
 
-/// Prints one JSON line of timings for the current full `read_dir` pass (read, UTF-8
-/// check, copy, SHA-256 of every file, what each watcher poll does), a walk that only
-/// lists files, a metadata-only pass (lstat for size, mtime, ctime, inode), and the same
-/// read+hash and metadata passes with `threads` workers.
+/// Prints one line of JSON with timings for several ways to scan files. A
+/// full `read_dir` pass reads each file, checks UTF-8, copies the text, and
+/// computes SHA-256 as in each watcher poll. A directory walk just lists
+/// files. The metadata pass uses `lstat` to get size, mtime, ctime, and inode.
+/// The benchmark repeats the read-and-hash and metadata passes with `threads`
+/// workers.
 pub fn bench_scan(root: &Path, threads: usize) -> Result<(), Error> {
     bench_scan_with(root, threads, &FileRules::default())
 }

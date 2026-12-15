@@ -47,7 +47,7 @@ pub enum StopKind {
 }
 
 impl StopKind {
-    /// The kind's saved name, `operator`, `drain`, `limit` or
+    /// The kind's saved name, `operator`, `drain`, `limit`, or
     /// `failure`.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -347,30 +347,33 @@ pub(crate) fn continued_message(result: &AgentResult, note: &str) -> String {
     }
 }
 
-/// Stops the run when the process gets Ctrl-C or `SIGTERM`.
+/// Handles Ctrl-C (`SIGINT`) and `SIGTERM` on Unix and Ctrl-C and Ctrl-Break
+/// on Windows.
 ///
-/// The first signal stops the run with `request`. The second ends a
-/// wrap-up in progress at once (the run is cancelled, its agents still get
-/// the grace period). A third kills the children of running
-/// [`StopAwareCommand`](arko_agents::StopAwareCommand)s, the MCP servers,
-/// and active [`TerminalManager`](arko_agents::terminal::TerminalManager)
-/// jobs with what they started (on Unix,
+/// 1. The first signal stops the run with `request`.
+/// 2. The second ends an active wrap-up immediately. The run is cancelled but
+///    agents still get the grace period.
+/// 3. The third kills the children of active
+///    [`StopAwareCommand`](arko_agents::StopAwareCommand)s, MCP servers, and
+///    active [`TerminalManager`](arko_agents::terminal::TerminalManager) jobs
+///    along with their descendants. The process exits immediately as for an
+///    unhandled signal, with status 128 plus the signal number (130 for
+///    Ctrl-C).
+///
+/// On Unix the third signal uses
 /// [`kill_stop_aware_commands`](arko_agents::kill_stop_aware_commands),
 /// [`kill_mcp_servers`](arko_agents::kill_mcp_servers), and
-/// [`kill_terminal_jobs`](arko_agents::kill_terminal_jobs))
-/// and exits the process at once with status `128 + the signal's number`
-/// (130 for Ctrl-C), as an unhandled signal would end it. Handles Ctrl-C (`SIGINT`) and `SIGTERM` on Unix, and
-/// Ctrl-C and Ctrl-Break on Windows.
+/// [`kill_terminal_jobs`](arko_agents::kill_terminal_jobs).
 ///
 /// Call it within a Tokio runtime, before the signals can arrive. The
 /// handlers are installed before it returns. Once installed they replace
 /// the default action for the rest of the process. Abort the returned task
 /// to stop listening (the signals are then ignored).
 ///
-/// Under systemd, give the unit `TimeoutStopSec` longer than the wrap-up
-/// plus the cancel grace period plus the longest tool stop grace, and
-/// `KillMode=mixed`, so the main process gets `SIGTERM` and its children
-/// are left to it until the timeout.
+/// Under systemd, set `TimeoutStopSec` longer than the combined wrap-up,
+/// cancel grace period, and longest tool stop grace period. Use
+/// `KillMode=mixed` so the main process receives `SIGTERM` and can handle its
+/// children until the timeout.
 pub fn stop_on_signals(
     handle: WorkflowCancelHandle,
     request: StopRequest,

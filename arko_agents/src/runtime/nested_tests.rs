@@ -1,6 +1,5 @@
-//! Calls a tool makes from inside its own call ([`NestedCalls`]). Each test
-//! fails if a nested call skips the gate: the call would run, or wait, or
-//! leave no events.
+//! Tests calls made inside a tool ([`NestedCalls`]). A skipped gate would let
+//! a call run, leave it waiting, or omit its events.
 
 use super::tool_call_tests::{
     agent, complete, config, drain, native_call, turn, wait_for, workspace,
@@ -1653,8 +1652,8 @@ impl Tool for DropsItsAsk {
     }
 }
 
-/// A nested ask stopped before the task's loop took it asks nothing: the
-/// task records no question, and the host hears of none.
+/// Stopping a nested question before the task loop takes it leaves no
+/// question in the task and sends nothing to the host.
 #[tokio::test]
 async fn a_nested_ask_stopped_before_it_was_taken_asks_nothing() {
     let workspace = workspace();

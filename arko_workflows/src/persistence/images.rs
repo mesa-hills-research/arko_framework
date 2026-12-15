@@ -1,5 +1,5 @@
 //! The images of a persisted run, saved once each in the run directory's
-//! `images` folder. The checkpoints, task files and event log refer to them
+//! `images` folder. The checkpoints, task files, and event log refer to them
 //! by name (see [`arko_ai::image_store`]). A conversation saved at every
 //! step doesn't rewrite its images.
 
@@ -23,7 +23,7 @@ const CACHE_BYTES: usize = 256 << 20;
 /// A run directory's image files, `images/<SHA-256 of the image>.<type>`,
 /// each written once (atomically, flushed to disk before a file that refers
 /// to it is written). Files are never removed while the run directory
-/// exists. Older checkpoints, task versions and the event log may refer to
+/// exists. Older checkpoints, task versions, and the event log may refer to
 /// them.
 ///
 /// Wrap code that reads a run directory's task files or checkpoints

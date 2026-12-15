@@ -559,10 +559,11 @@ impl GoogleClient {
         }
     }
 
-    /// Maps an interaction status. The Interactions API reports only
-    /// `status` (in_progress, requires_action, completed, failed, cancelled,
-    /// incomplete) with no finish or safety reason. `incomplete` is
-    /// documented as "e.g. hitting max_tokens", so it maps to `MaxTokens`.
+    /// Maps the Interactions API's `status` (`in_progress`,
+    /// `requires_action`, `completed`, `failed`, `cancelled`, or
+    /// `incomplete`). The API gives no finish or safety reason. It documents
+    /// `incomplete` as "e.g. hitting max_tokens", so that status maps to
+    /// `MaxTokens`.
     /// https://ai.google.dev/api/interactions-api-v1
     fn finish_turn(message: &mut Message, status: &str, trailing_tool_call: bool) -> StopReason {
         match status {
@@ -633,7 +634,7 @@ impl GoogleClient {
             ));
         }
 
-        // temperature, top_p and top_k are no longer part of the Interactions
+        // temperature, top_p, and top_k are no longer part of the Interactions
         // API generation_config (deprecated 2026-07-21, absent from the v1
         // spec). Reject rather than silently ignore an explicit value.
         // https://ai.google.dev/gemini-api/docs/changelog
@@ -715,13 +716,16 @@ impl GoogleClient {
         )?)?)
     }
 
-    /// The `thinking_level` and `thinking_summaries` to send. Both are
-    /// optional in the Interactions API, so without a reasoning configuration
-    /// neither is sent and the model's own defaults apply, with thinking at its
-    /// documented default level (medium on Gemini 4 Carbon and Argon and on
-    /// 3.5 to 3.8 Flash, high on Gemini 4 Neon and Hydrogen, minimal on 3.1
-    /// and 3.5 Flash-Lite, high on 3 Pro, 3 Flash and 3.1 Pro, dynamic on 2.5)
-    /// and no thought summaries.
+    /// Selects `thinking_level` and `thinking_summaries` for the Interactions
+    /// API. Without a reasoning configuration both fields are omitted. The
+    /// model defaults to no thought summaries and the documented thinking
+    /// level:
+    ///
+    /// - Medium on Gemini 4 Carbon, 4 Argon, and 3.5 to 3.8 Flash.
+    /// - High on Gemini 4 Neon, 4 Hydrogen, 3 Pro, 3 Flash, and 3.1 Pro.
+    /// - Minimal on 3.1 and 3.5 Flash-Lite.
+    /// - Dynamic on 2.5.
+    ///
     /// https://ai.google.dev/gemini-api/docs/thinking
     /// https://ai.google.dev/static/api/interactions-v1.openapi.json
     fn resolve_thinking(
@@ -785,7 +789,7 @@ impl GoogleClient {
                     .map(|level| Self::thinking_level_request_value(level).to_string()),
                     summaries_value(*include_summaries),
                 )),
-                // Gemini 2.5 on the Interactions API takes LOW, MEDIUM and HIGH.
+                // Gemini 2.5 on the Interactions API takes LOW, MEDIUM, and HIGH.
                 // https://ai.google.dev/gemini-api/docs/thinking
                 Some(ReasoningConfig::Gemini {
                     thinking_level,
@@ -814,10 +818,11 @@ impl GoogleClient {
         }
     }
 
-    /// Gemini 2.5 models on the Interactions API accept only LOW, MEDIUM and
-    /// HIGH, so a zero budget (thinking off) has no level. 2.5 Pro can't turn
-    /// thinking off and 2.5 Flash has no documented off switch there, so they
-    /// are rejected. 2.5 Flash-Lite thinks only when asked, so the level is
+    /// The Interactions API accepts only LOW, MEDIUM, and HIGH for Gemini
+    /// 2.5. A zero budget means thinking is off, so no level matches. Reject
+    /// it for 2.5 Pro (thinking can't be disabled) and 2.5 Flash (no
+    /// documented off switch here). Omit the level for 2.5 Flash-Lite because
+    /// it thinks only on request.
     /// omitted. https://ai.google.dev/gemini-api/docs/thinking
     fn budget_level_without_thinking_levels(
         model: &crate::model::Model,
@@ -1072,16 +1077,17 @@ impl GoogleClient {
         })
     }
 
-    /// Gemini 3.x sends a user message's tool results, with the rest of the message
-    /// folded into its last result, so no `user_input` step follows them.
-    /// Google advises it: "We often see clients provide additional
+    /// For Gemini 3.x, folds the rest of a user message into its last tool
+    /// result instead of sending a separate `user_input` step. Google
+    /// explains why. "We often see clients provide additional
     /// instructions along with function responses as subsequent Parts. This
     /// can lead to unexpected model behavior (e.g. thought leakage) and
     /// result in lower quality outputs. Instead, append any extra
     /// instructions to the end of the function response text separated by
     /// two newlines."
-    /// (https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5#inline-instructions),
-    /// and images go inside the function response, not after it.
+    /// (https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5#inline-instructions)
+    ///
+    /// Images go inside the function response rather than after it.
     ///
     /// Each text (an `ask_user` answer, a recovery note, environment details)
     /// is appended to the last result's output text after a blank line. Each
@@ -1142,12 +1148,13 @@ impl GoogleClient {
         Ok(steps)
     }
 
-    /// `message`'s tool-result images as content blocks after its results,
-    /// for models that don't take them inside a result (Gemini 2.x: "The
+    /// Places tool-result images from `message` after the results as separate
+    /// content blocks for models that don't accept inline images. For Gemini
+    /// 2.x, Google says "The
     /// Gemini models including 2.5 Pro model do not currently support
     /// receiving images or other binary data directly within the
-    /// FunctionResponse part", Google's workaround being the image after the
-    /// function response).
+    /// FunctionResponse part" and recommends putting images after the
+    /// function response.
     fn moved_result_images(
         &self,
         message: &Message,
@@ -1295,7 +1302,7 @@ impl GoogleClient {
     }
 }
 
-/// Gemini codes for output blocked by policy, safety or content
+/// Gemini codes for output blocked by policy, safety, or content
 /// restrictions. They arrive in the standard error object of HTTP and SSE
 /// responses. https://ai.google.dev/gemini-api/docs/api-errors
 const GENERATION_BLOCKED_CODES: &[&str] = &[
@@ -2135,7 +2142,7 @@ mod model_rule_tests {
         );
     }
 
-    /// The Gemini 4 models take low, medium and high, Neon and Hydrogen also
+    /// The Gemini 4 models take low, medium, and high, Neon and Hydrogen also
     /// xhigh, and every one rejects minimal, also from a zero budget.
     /// https://ai.google.dev/gemini-api/docs/thinking
     #[test]

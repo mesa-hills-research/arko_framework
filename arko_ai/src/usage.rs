@@ -87,12 +87,13 @@ pub struct ModelCallUsage {
     pub subagent: Option<String>,
 }
 
-/// How much of a subscription plan's usage limits is used, as the ChatGPT
-/// backend reports it on every ChatGPT OAuth response (`x-codex-*` headers,
-/// which Codex shows as its rate-limit status) and the Claude Code CLI in
-/// its `rate_limit_event`s. Requests fail with a usage limit error
-/// ([`RetryClass::UsageLimit`](crate::error::RetryClass::UsageLimit)) once a
-/// window is used up, until it resets.
+/// Subscription plan usage. The ChatGPT backend reports usage in `x-codex-*`
+/// headers on every ChatGPT OAuth response. Codex displays these as its
+/// rate-limit status. The Claude Code CLI reports usage in
+/// `rate_limit_event`s. Once a window is exhausted, requests fail with a
+/// usage limit error
+/// ([`RetryClass::UsageLimit`](crate::error::RetryClass::UsageLimit)) until
+/// it resets.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlanUsage {
     /// The subscription the report is of, set by the component that reads
@@ -136,7 +137,7 @@ pub struct ExtraUsage {
     /// (`isUsingOverage`, `overageInUse`).
     #[serde(default)]
     pub in_use: bool,
-    /// Whether extra usage takes requests, as `allowed`, `allowed_warning` or
+    /// Whether extra usage takes requests, as `allowed`, `allowed_warning`, or
     /// `rejected` (`overageStatus`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -163,7 +164,7 @@ pub struct ExtraUsage {
     pub currency: Option<String>,
     /// The digits after the decimal point of the currency, so an amount
     /// divided by 10 to this power is in whole units. Claude Code reports
-    /// it, and else it is 2, with 0 for JPY, KRW and VND as Claude Code
+    /// it, and else it is 2, with 0 for JPY, KRW, and VND as Claude Code
     /// shows them. `None` until the amounts are read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimal_places: Option<u32>,
@@ -277,7 +278,7 @@ impl PlanUsage {
                 resets_at: whole(&format!("x-codex-{prefix}-reset-at")).filter(|t| *t > 0),
                 reset_after_seconds: whole(&format!("x-codex-{prefix}-reset-after-seconds")),
             };
-            // A window with nothing used, no length and no reset time is a
+            // A window with nothing used, no length, and no reset time is a
             // placeholder (the backend sends zeros for an unused secondary).
             (used_percent != 0.0 || window.window_minutes.is_some() || window.resets_at.is_some())
                 .then_some(window)
@@ -526,7 +527,7 @@ pub enum BillingKind {
 ///   for a record whose counts add up several model requests. A sum of
 ///   records has none.
 ///
-/// Costs are USD estimates at list prices, for the tier, residency and date
+/// Costs are USD estimates at list prices, for the tier, residency, and date
 /// that applied. `total_cost` is their sum. `billed_cost` is what the account
 /// is actually charged (see [`BillingKind`]).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -801,7 +802,7 @@ fn add_counts(a: Option<usize>, b: Option<usize>) -> Option<usize> {
 }
 
 impl std::ops::AddAssign<&UsageInfo> for UsageInfo {
-    /// Adds another call's usage. Tier, region and billing kind are kept when
+    /// Adds another call's usage. Tier, region, and billing kind are kept when
     /// both sides agree. Otherwise the tier and region become unknown and the
     /// billing kind becomes [`BillingKind::Mixed`].
     fn add_assign(&mut self, other: &UsageInfo) {

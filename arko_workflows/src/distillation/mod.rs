@@ -774,10 +774,10 @@ impl DistillationConfig {
     /// The settings of a distillation request. `chatgpt_oauth` when the
     /// request goes to the ChatGPT OAuth backend.
     ///
-    /// Without a set limit, the default limit is sent where the provider
-    /// takes one, since a summary is meant to be short, and the cap bounds what a
-    /// runaway response costs (a summary cut off at it is not used). The
-    /// ChatGPT OAuth backend rejects a limit, so none is sent there.
+    /// Applies the default limit unless one is set. A summary should be
+    /// short, and the limit bounds the cost of a runaway response. Truncated
+    /// summaries are discarded. ChatGPT OAuth rejects limits, so requests
+    /// there omit them.
     fn generation_config(&self, chatgpt_oauth: bool) -> arko_ai::GenerationConfig {
         arko_ai::GenerationConfig {
             max_tokens: match self.max_output_tokens {
@@ -794,12 +794,11 @@ impl DistillationConfig {
     /// the output of `tool_name` called with `params` (JSON) by an agent
     /// working on `task_prompt`.
     ///
-    /// Prompt caching is turned off where the provider allows it. Each
-    /// request is a one-off whose prompt ends with a tool output no later
-    /// request repeats, so a cache write (billed above the input rate on
-    /// Anthropic and on OpenAI models that bill cache writes) would never be
-    /// read. The ChatGPT OAuth backend caches implicitly and can't turn it
-    /// off, so nothing is asked there.
+    /// Disables prompt caching where possible. Each prompt ends with a tool
+    /// output that later requests won't reuse. A cache write would go unread
+    /// and cost more than ordinary input on Anthropic and OpenAI models that
+    /// bill for writes. ChatGPT OAuth caches automatically and has no
+    /// opt-out, so the request omits this setting.
     fn request(
         &self,
         task_prompt: &str,
@@ -889,11 +888,10 @@ fn distillation_input_tokens(conversation: &arko_ai::Conversation) -> usize {
     (bytes as f64 / DISTILLATION_BYTES_PER_TOKEN).ceil() as usize
 }
 
-/// The distilled text when `response` is a complete summary, else why it
-/// can't stand in for the tool output, namely a refusal (whatever text accompanies
-/// it), a turn cut short by a token limit, a turn that ended any other way
-/// than the model finishing (including an unreported stop reason), or no
-/// text at all.
+/// Returns the summary or explains why it can't replace the tool output.
+/// Rejects refusals even if they include text. Also rejects empty responses,
+/// token-limit truncation, and any other ending than normal model completion
+/// (including a missing stop reason).
 fn complete_summary(response: &arko_ai::GenerationResponse) -> Result<String, Rejection> {
     let rejection = |reason: String, retryable: bool| Err(Rejection { reason, retryable });
     if let Some(refusal) = &response.refusal {

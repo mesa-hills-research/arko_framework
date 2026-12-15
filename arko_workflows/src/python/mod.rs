@@ -178,11 +178,11 @@ impl PyWorkflowBuilder {
         Ok(())
     }
 
-    /// What happens over the budget is `"pause"` (the default, where each agent is
-    /// held before its next model request until `set_budget` raises the
-    /// budget, a run the host started raises `AgentPaused`, or waits with
-    /// `wait_for_raise=True`) or `"cancel"` (the agent is cancelled,
-    /// `reopen_agent` continues it).
+    /// Sets what happens when the run exceeds its budget. The default
+    /// `"pause"` holds each agent before its next model request until
+    /// `set_budget` raises the budget. A host-started run raises
+    /// `AgentPaused` unless `wait_for_raise=True` makes it wait instead. With
+    /// `"cancel"` the run is cancelled. Use `reopen_agent` to continue it.
     #[pyo3(signature = (policy, wait_for_raise=false))]
     fn budget_exceeded_policy(&mut self, policy: &str, wait_for_raise: bool) -> PyResult<()> {
         self.budget_exceeded_policy = match policy {
@@ -198,16 +198,18 @@ impl PyWorkflowBuilder {
         Ok(())
     }
 
-    /// Persist the run in `checkpoint_dir`. As in Rust, a checkpoint after
-    /// every finalized agent run (`auto_checkpoint=True`), every checkpoint
-    /// and task version kept (`retain_checkpoints=None`, a count of at least
-    /// 1 keeps the newest checkpoints and the task versions they refer to,
-    /// and 0 raises `ValueError`), and every event logged
-    /// (`event_log="full"`, `"lifecycle_only"` leaves out streamed
-    /// fragments). Running agents are saved as they run, so a workflow that
-    /// stops resumes them where they were (`task_journal=True`, see
-    /// `interrupted_runs` and `recover_agent`), in compact JSON
-    /// (`pretty_json=False`).
+    /// Saves the run in `checkpoint_dir`. The defaults match Rust:
+    ///
+    /// - `auto_checkpoint=True` saves a checkpoint after each finalized agent
+    ///   run.
+    /// - `retain_checkpoints=None` keeps all checkpoints and task versions. A
+    ///   positive count keeps the newest checkpoints and their task versions.
+    ///   Zero raises `ValueError`.
+    /// - `event_log="full"` logs every event. Use `"lifecycle_only"` to omit
+    ///   streamed fragments.
+    /// - `task_journal=True` saves active agents so they can resume where
+    ///   they stopped. See `interrupted_runs` and `recover_agent`.
+    /// - `pretty_json=False` writes compact JSON.
     #[pyo3(signature = (checkpoint_dir, auto_checkpoint=true, retain_checkpoints=None, event_log="full", task_journal=true, pretty_json=false))]
     fn persistence(
         &mut self,
@@ -511,10 +513,10 @@ impl PyWorkflow {
         })
     }
 
-    /// Continue a paused agent (`AgentPaused`) with `"approve"` or `"reject"`
-    /// every call awaiting approval, or `"continue"` (the failed request is
-    /// sent again, `note`, when given, is added for the model first) or
-    /// `"fail"` (`note` is the reason) after an error-recovery pause.
+    /// Continues a paused agent (`AgentPaused`). Use `"approve"` or
+    /// `"reject"` for all calls awaiting approval. After an error-recovery
+    /// pause, `"continue"` adds `note` for the model if provided and retries
+    /// the failed request. With `"fail"`, `note` is the failure reason.
     #[pyo3(signature = (previous, decision, note=None))]
     fn resume_agent<'py>(
         &self,
@@ -757,10 +759,10 @@ pub struct PyAgentResult {
     /// `"refusal"`. `None` otherwise.
     #[pyo3(get)]
     pub failure_cause: Option<String>,
-    /// The kind of the model-request error a `"Failed"` run failed on, when
-    /// it was classified, such as `"authentication"` (a lost login),
-    /// `"context_overflow"` (a request over the model's input limit),
-    /// `"billing"`, and so on. `None` otherwise.
+    /// The classified model request error for a `"Failed"` run or `None`
+    /// otherwise. Examples include `"authentication"` (a lost login),
+    /// `"context_overflow"` (a request over the model's input limit), and
+    /// `"billing"`.
     #[pyo3(get)]
     pub failure_kind: Option<String>,
     /// The full result, to continue or resume the run.

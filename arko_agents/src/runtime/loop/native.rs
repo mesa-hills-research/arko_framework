@@ -1,6 +1,6 @@
-//! Native tool calling, with a turn's calls checked, run in order or held for
-//! approval, the approved and held calls run once decided, each call's result
-//! recorded, and the turn's results added to the conversation.
+//! Native tool calling. Checks calls in order and runs them or holds them for
+//! approval. After the decision, runs approved and held calls, records each
+//! result, and adds the turn's results to the conversation.
 
 use super::*;
 
@@ -361,11 +361,11 @@ impl AgentLoop {
         }
     }
 
-    /// A native call that finished. `ask_user` awaits the answer and
-    /// `complete_task` completes the task (unless another call of its
-    /// group already ended it), `message_user` sends its message to the
-    /// host, the result events are sent, and the result carries the host's
-    /// message and the tool's images.
+    /// Handles a finished native call. `ask_user` waits for an answer,
+    /// `message_user` sends its message to the host, and `complete_task`
+    /// completes the task unless another call in the group already ended it.
+    /// Emits result events and includes the host's message and tool images in
+    /// the result.
     async fn finish_native_result(
         &mut self,
         call: &ai::ToolCall,
@@ -645,13 +645,15 @@ impl AgentLoop {
         Ok(Flow::Proceed)
     }
 
-    /// A native turn without calls. It is the handover report when one is
-    /// due and the agent isn't offered `handover_report`, the final reply
-    /// of an agent whose reply in text ends the task (which completes it,
-    /// also without text when the run's reply is optional, see
-    /// [`Task::reply_optional`](crate::Task::reply_optional)), or else a
-    /// response without a tool call, which gets a note and is asked again
-    /// under the error policy. Calls the stream announced are rejected.
+    /// Handles a native turn without calls and rejects any calls the stream
+    /// announced. If a handover report is due and `handover_report` isn't
+    /// available, the turn supplies the report.
+    ///
+    /// For agents that finish with a text reply, the reply completes the
+    /// task. A response without text also completes it when the reply is
+    /// optional (see [`Task::reply_optional`](crate::Task::reply_optional)).
+    /// Otherwise a response missing a required tool call gets a note and a
+    /// retry under the error policy.
     async fn native_turn_without_calls(
         &mut self,
         final_generation_response: Option<ai::GenerationResponse>,
@@ -883,12 +885,12 @@ impl AgentLoop {
         Ok(NativeCall::Run(run))
     }
 
-    /// Runs a native turn's planned calls. A turn a call stopped (a tool
-    /// error that fails the task, `complete_task` or `ask_user`, a
-    /// cancellation or a suspension) answers the calls awaiting approval
-    /// and the held ones as not run. Otherwise `complete_task` awaiting
-    /// approval after a failed call is answered, and with no approval
-    /// left to wait for, the held calls run.
+    /// Runs the calls planned for a native turn. A fatal tool error,
+    /// `complete_task` or `ask_user`, cancellation, or suspension can stop
+    /// the turn. In that case, mark held calls and calls awaiting approval as
+    /// not run. Otherwise, reject any `complete_task` still awaiting approval
+    /// after a failed call. Run the held calls once no approvals remain
+    /// pending.
     async fn run_planned_calls(&mut self, plan: &mut NativePlan) -> Result<(), ArkoAgentsError> {
         let NativePlan {
             results,
@@ -904,10 +906,8 @@ impl AgentLoop {
             results,
         )
         .await?;
-        // A turn a call stopped (a tool error that fails the task,
-        // `complete_task` or `ask_user`, a cancellation or a
-        // suspension) still answers every call once, including the
-        // calls awaiting an approval that won't be asked.
+        // Even if the turn stops, answer every call once. This includes calls
+        // that would have needed approval.
         if !matches!(self.task.current_state, TaskState::InProgress) || self.stop_requested {
             let not_run = self.not_run_after_stop();
             for (index, pending) in calls_needing_approval.drain(..) {
@@ -1041,12 +1041,11 @@ impl AgentLoop {
             .unwrap_or(usize::MAX)
     }
 
-    /// Once a turn's approvals are decided, it runs the approved calls
-    /// together with the calls held for them (see
-    /// [`AgentToolConfig`](crate::agent_config::AgentToolConfig), where auto-approved
-    /// calls that aren't parallel-safe wait for an earlier call's approval),
-    /// in call order under the parallel-safety rule, and adds every result,
-    /// `decided` (rejections) included, in call order.
+    /// Runs approved calls and calls held for them in call order under the
+    /// parallel-safety rule. Auto-approved calls that aren't parallel-safe
+    /// wait for earlier approvals (see
+    /// [`AgentToolConfig`](crate::agent_config::AgentToolConfig)). Adds all
+    /// results in call order, including rejections in `decided`.
     pub(super) async fn run_decided_native_calls(
         &mut self,
         mut runs: Vec<NativeRun>,

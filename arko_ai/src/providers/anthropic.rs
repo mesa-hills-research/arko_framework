@@ -80,7 +80,7 @@ impl AnthropicClient {
             )
     }
 
-    /// Fast mode, data residency and cache lifetime options.
+    /// Fast mode, data residency, and cache lifetime options.
     fn validate_request_options(
         conversation: &Conversation,
         config: &GenerationConfig,
@@ -1120,8 +1120,8 @@ impl AnthropicClient {
         )?)
     }
 
-    /// `inline`: tool-result images go inside their `tool_result` blocks
-    /// (otherwise after the message's other content).
+    /// With `inline`, tool-result images go inside their `tool_result`
+    /// blocks. Otherwise they follow the message's other content.
     fn convert_message_to_anthropic(
         &self,
         message: &Message,
@@ -1363,7 +1363,7 @@ impl AnthropicClient {
 
     /// Anthropic's `input_tokens` counts only uncached input. Arko's
     /// `UsageInfo::input_tokens` is the total, so cache reads and writes are
-    /// added back. The 1-hour share of cache writes, fast mode (`speed`) and
+    /// added back. The 1-hour share of cache writes, fast mode (`speed`), and
     /// `inference_geo` select price variants. The counts come from the
     /// provider, so the sum saturates rather than overflowing.
     /// https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance
@@ -2062,9 +2062,9 @@ mod tests {
         assert_eq!(call.replay_arguments(), json!({}));
     }
 
-    /// Thinking (summarized, where the model omits it by default and the
-    /// request asks for it) streams as reasoning chunks as it comes, apart
-    /// from the reply's text, and its signed block is kept for the next turn.
+    /// Thinking streams as reasoning chunks separate from the reply. A model
+    /// that omits thinking by default can send a summary when requested. The
+    /// signed block is kept for the next turn.
     #[tokio::test]
     async fn thinking_deltas_stream_as_reasoning_chunks() {
         let mut events = vec![

@@ -21,15 +21,18 @@ impl AgentLoop {
     /// reads ends. A provider that refuses the cap gets the request once
     /// more with [`FALLBACK_OUTPUT_CAP`], which the result reports.
     ///
-    /// Unsupported (`arko_ai::Error::UnsupportedFeature`) for Gemini (its
-    /// implicit cache has no lifetime a request is known to extend),
-    /// OpenRouter models other than Anthropic's, and Anthropic's with
-    /// reasoning on (OpenRouter derives the thinking budget from the output
-    /// cap, so a capped request would change the thinking parameters and
-    /// miss the cached messages), a manual Anthropic thinking budget (the
-    /// ping could spend it), a task that has made no request yet, and a task
-    /// waiting with calls on the ChatGPT backend (its last request would go
-    /// again uncapped).
+    /// Returns `arko_ai::Error::UnsupportedFeature` in these cases:
+    ///
+    /// - Gemini has no known lifetime that a request extends for its implicit
+    ///   cache.
+    /// - OpenRouter only supports this for Anthropic models with reasoning
+    ///   off. With reasoning on, OpenRouter derives the thinking budget from
+    ///   the output cap. Capping the request would change thinking parameters
+    ///   and miss the cached messages.
+    /// - A ping could spend a manual Anthropic thinking budget.
+    /// - The task hasn't made a request yet.
+    /// - The task is waiting with calls on the ChatGPT backend. That would
+    ///   resend the last request without a cap.
     pub(crate) async fn refresh_prompt_cache(mut self) -> Result<CacheRefresh, ArkoAgentsError> {
         if self.task.conversation.system_message.is_none()
             || self.task.conversation.messages.is_empty()

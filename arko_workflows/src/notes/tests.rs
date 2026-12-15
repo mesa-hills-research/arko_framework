@@ -1,5 +1,5 @@
 //! Operator notes through real runs (against a local model server), covering live
-//! delivery, prompts, audiences, handovers, checkpoints and the control
+//! delivery, prompts, audiences, handovers, checkpoints, and the control
 //! folder.
 
 use std::sync::Arc;
@@ -724,10 +724,9 @@ async fn standing_notes_are_in_later_prompts_and_one_time_notes_reach_earlier_ru
     assert!(continued[0].contains("New notes on your task, oldest first."));
 }
 
-/// An agent whose reply in text ends its task completes with the reply as
-/// its result's summary, and a note posted while that reply is on its way
-/// (after the run's last turn boundary) reaches it once when it is
-/// continued, as with a final `complete_task`.
+/// A text reply ends this agent's task and becomes the result summary. A note
+/// posted during that reply arrives after the last turn boundary. As with a
+/// final `complete_task`, the next continuation delivers it exactly once.
 #[tokio::test]
 async fn a_note_posted_during_a_final_text_reply_reaches_the_continuation() {
     let workspace = Workspace::new();
@@ -1318,7 +1317,7 @@ fn files_containing(dir: &std::path::Path, text: &str) -> Vec<std::path::PathBuf
 }
 
 /// A note's images are saved once, as files in the run directory's
-/// `images` folder, when the note is posted. The notes, the checkpoints and
+/// `images` folder, when the note is posted. The notes, the checkpoints, and
 /// the event log name them. A resumed workflow reads them back when it
 /// gives the note, and the task files of the conversation that took them
 /// name them too.

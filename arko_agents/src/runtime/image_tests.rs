@@ -647,7 +647,7 @@ fn google_gif_results_are_described_without_blocking_other_images() {
     );
 }
 
-/// A sink's report, namely the task, the call, the tool and the images.
+/// A sink's report, namely the task, the call, the tool, and the images.
 type Reported = (Uuid, Uuid, String, Vec<ToolImage>);
 
 /// Records what a tool image sink is given.

@@ -1,13 +1,13 @@
 //! A monitor's warning before it ends, and keeping it longer with a rearm.
 //!
-//! The warning comes [`warning_before`](MonitorLimits::warning_before) its
-//! end, for monitors armed for at least
-//! [`warned_from`](MonitorLimits::warned_from). A host can say when an
-//! agent's prompt cache expires, and when its user last wrote. A warning
-//! that would come after the owner's cache expires then comes before it
-//! instead, so the turn it starts for an idle agent reads the conversation
-//! from the cache, and a warning stops waking an idle agent once its user
-//! hasn't written for a while.
+//! Monitors armed for at least [`warned_from`](MonitorLimits::warned_from)
+//! issue a warning [`warning_before`](MonitorLimits::warning_before) before
+//! they end. A host can report the agent's prompt cache expiry and the user's
+//! last message time.
+//!
+//! If the warning would arrive after expiry, it moves earlier so a turn it
+//! starts for an idle agent can read the cached conversation. Warnings stop
+//! waking idle agents after a period of user inactivity.
 
 use super::monitor::{Arming, MonitorLimits};
 use super::*;
@@ -114,17 +114,17 @@ impl Arming {
 }
 
 impl TerminalManager {
-    /// Tells the monitors when `owner`'s prompt cache expires, which is its
-    /// latest model request (or the latest refresh of its cache) plus the
-    /// cache's lifetime. `None` when the host doesn't know. A warning before a
-    /// monitor ends that would come after the cache expires then comes
-    /// [`cache_margin`](MonitorLimits::cache_margin) before it instead, and
-    /// says how long the monitor has left, so a turn it starts for an idle
-    /// agent reads the conversation from the cache. While a runtime bound
-    /// for the owner is open (its agent works), warnings keep their usual
-    /// time instead, since the agent reads them only after its call. A host
-    /// calls this as the agent's requests start and as its turns end.
-    /// Monitors already running plan their warnings again.
+    /// Sets the prompt cache expiry for `owner`. Add the cache lifetime to
+    /// the last model request or the latest cache refresh. Pass `None` if the
+    /// expiry is unknown. The host calls this when requests start and turns
+    /// end. Active monitors reschedule their warnings.
+    ///
+    /// A warning due after expiry moves to
+    /// [`cache_margin`](MonitorLimits::cache_margin) before expiry and states
+    /// how much time the monitor has left. A turn it starts for an idle agent
+    /// can then use the cached conversation. While the owner's runtime is
+    /// open, warnings keep their usual time because the agent won't read them
+    /// until after its call.
     pub fn set_prompt_cache_expiry(&self, owner: Uuid, expires_at: Option<SystemTime>) {
         {
             let mut rules = self.wake_rules.lock().unwrap();

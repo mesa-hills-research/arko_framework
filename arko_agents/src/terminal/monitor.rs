@@ -79,7 +79,7 @@ pub enum CheckChange {
 
 impl CheckChange {
     /// The change named as `monitor_start` takes it (`success`, `failure`,
-    /// `change` or `output`).
+    /// `change`, or `output`).
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "success" => Some(Self::Success),
@@ -1610,7 +1610,7 @@ mod tests {
         assert!(compile("a{1000}{1000}").is_err());
     }
 
-    /// The command, the expiry, the pattern and the check's interval are
+    /// The command, the expiry, the pattern, and the check's interval are
     /// checked against the limits.
     #[test]
     fn options_are_checked_against_the_limits() {

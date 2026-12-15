@@ -1,5 +1,5 @@
 //! The model, the client, and the agents' configurations. Every agent (the
-//! solvers of every arm, the grader, the writer and the verifier) runs on the
+//! solvers of every arm, the grader, the writer, and the verifier) runs on the
 //! same model with the same settings.
 
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::BenchResult;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelSettings {
     pub model_id: String,
-    /// `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+    /// `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`.
     pub effort: String,
     /// Fast mode (`service_tier: priority`).
     pub fast: bool,

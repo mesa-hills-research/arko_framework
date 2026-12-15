@@ -271,7 +271,7 @@ pub(crate) fn abort_run(ctx: &SharedContext, point: &HookPoint, reason: String) 
 
 /// Fires `OnWorkflowCancelled` for the run's stop, ignoring its result. For
 /// a [`CancelCause::Stopped`] stop the hook's metadata has `stop_kind`
-/// (`operator`, `drain`, `limit` or `failure`) and `reason`.
+/// (`operator`, `drain`, `limit`, or `failure`) and `reason`.
 pub(crate) fn fire_stop_hook(ctx: &SharedContext) {
     let cancellation = ctx.run_control.cancellation();
     let _ = fire_hooks(ctx, &HookPoint::OnWorkflowCancelled, |hook| {
@@ -392,10 +392,9 @@ pub(crate) fn reports_exceeded(
     }
 }
 
-/// The error for a request agent `agent_name` may not make because a budget
-/// is exceeded (the workflow's, the agent's, or a plan window's), whatever
-/// the policy, for a request no run waits on, such as a prompt cache
-/// refresh.
+/// Returns the error for a request by `agent_name` that exceeds a workflow,
+/// agent, or plan window budget. This applies regardless of policy when no
+/// run waits on the request (for example, a prompt cache refresh).
 fn budget_refusal(ctx: &SharedContext, agent_name: &str) -> Option<WorkflowError> {
     let budget = &ctx.budget;
     if budget.is_exceeded() {
@@ -904,10 +903,10 @@ impl ReportInFlight {
         }
     }
 
-    /// The report came, in run result `result`. The run is recorded with
-    /// it as any run is at its end, saved and checkpointed with persistence,
-    /// by a task of its own, which runs to its end whatever becomes of the
-    /// caller (see [`ReportCommit`]). Returns that task.
+    /// Records `result` with its report as at the end of any other run. With
+    /// persistence enabled, also saves and checkpoints it. Returns the
+    /// separate task that finishes this work even if the caller exits (see
+    /// [`ReportCommit`]).
     fn came(self, result: AgentResult) -> tokio::task::JoinHandle<()> {
         let Self {
             mut put_back,
@@ -949,11 +948,11 @@ struct PutBack {
 }
 
 impl Drop for PutBack {
-    /// Puts the run back in memory, keeping the model calls and the
-    /// context its report run took (see [`report_rollback`]), from the result
-    /// it ended in, else from the latest task its runtime reported (a run
-    /// that never ended, such as one aborted). With persistence, the next
-    /// checkpoint saves it.
+    /// Restores the run in memory with the model calls and context from its
+    /// report run (see [`report_rollback`]). Uses the final result or, if the
+    /// run didn't finish (for example, after an abort), the latest task
+    /// reported by the runtime. With persistence enabled, the next checkpoint
+    /// saves it.
     fn drop(&mut self) {
         if !self.armed {
             return;
@@ -1517,13 +1516,12 @@ async fn drive_events(
                 }
             }
 
-            // An error-recovery pause is reported as the state change that
-            // gives its cause and an error needing a decision, and it is answered
-            // once both have arrived, whichever comes first (arko's runtimes
-            // report the state first, and a pause they are still in, also one a
-            // run was resumed in, can be reported again with an error alone,
-            // such as a refusal change they can't apply). The error's text
-            // is what the host is told.
+            // Wait for both the state change giving the cause and the error
+            // that needs a decision, in either order. The host sees the error
+            // text. Arko runtimes report the state first. If the run is still
+            // paused (including on resume), an error alone can report that
+            // same pause again. For example, a refusal change may be
+            // impossible to apply.
             AgentEvent::TaskStateChanged(TaskState::AwaitingErrorRecoveryApproval {
                 ref cause,
                 error_kind,
@@ -2027,9 +2025,9 @@ impl<'a> From<&'a str> for UserInput<'a> {
     }
 }
 
-/// The list of the agents a new run of `agent_name` may message, for its
-/// initial prompt (empty without `shown`, or for a chat, which can't message
-/// anyone), recording the version of their statuses the run has seen.
+/// Lists the agents a new run of `agent_name` may message in its initial
+/// prompt. Records the status version shown to the run. Returns an empty list
+/// without `shown` or for a chat because chats can't send messages.
 fn roster_section(ctx: &SharedContext, agent_name: &str, task: &Task, shown: bool) -> String {
     let recipients = ctx.message_recipients(agent_name);
     if recipients.is_empty() {
@@ -2441,19 +2439,19 @@ pub(crate) fn task_part(prompt: &str) -> &str {
     }
 }
 
-/// What a workflow does when one of its agents hands its conversation over
-/// ([`arko_agents::handover`]). The messages the old conversation held are
-/// recorded as read by the run (and acknowledged when it completes, as if
-/// its conversation still held them), the freshness tracker forgets the
-/// run's reads (the fresh conversation holds none of their content), and
-/// the fresh conversation restates the task without the delivered messages
-/// (the report covers them), with the standing notes for the agent it had
-/// been given (newer ones come in its next context update), and with the
-/// current list of agents it may message, when its prompt had one, and the
-/// subagents it started that still run (`# Your workers`). After
-/// Claude Code compacted the conversation of an agent whose model runs in
-/// it, the agent gets those standing notes again, which a summary may leave
-/// out.
+/// Handles conversation handover ([`arko_agents::handover`]). The run marks
+/// messages from the old conversation as read and acknowledges them on
+/// completion. The freshness tracker drops the run's reads because the new
+/// conversation lacks their content.
+///
+/// The new conversation restates the task without delivered messages. The
+/// report covers those. It repeats standing notes already delivered and lists
+/// active subagents under `# Your workers`. If the original prompt listed
+/// recipients, the new prompt lists the agents the run can currently message.
+/// Newer notes arrive in the next context update.
+///
+/// Claude Code compaction can omit standing notes from its summary, so the
+/// workflow supplies them again after compaction.
 pub(crate) struct WorkflowHandover {
     pub context: Arc<SharedContext>,
     pub agent_name: String,
@@ -2668,12 +2666,11 @@ pub(crate) struct StartedRun {
     /// Stops the run when set, with the reason (fail-fast in
     /// `run_agents_parallel`).
     pub batch_stop: Option<tokio::sync::watch::Receiver<Option<String>>>,
-    /// Set while the workflow drives the run. It decides every wait the
-    /// agent reaches (under its policies and handlers, however long they
-    /// take, also while the workflow is paused) or suspends the agent for
-    /// its caller, so the agent's own command timeout doesn't apply. Not
-    /// saved with the task. Resumed outside a workflow, it is timed as
-    /// configured.
+    /// The workflow handles every wait while it drives the run. Its policies
+    /// and handlers can take as long as needed, even during a workflow pause.
+    /// The workflow either decides or suspends the agent for the caller. The
+    /// agent's own command timeout doesn't apply. The task doesn't save this
+    /// setting, so a resume outside a workflow uses the configured timeout.
     pub host_decisions: HostDecisions,
     /// The run was recovered after the workflow stopped while it ran. A
     /// wait its task was saved in is answered first (see
@@ -3078,9 +3075,9 @@ pub(crate) fn run_outcome(result: AgentResult) -> Result<AgentResult, WorkflowEr
     }
 }
 
-/// Whether task `parent` holds call `tool_call_id` open, recorded running,
-/// without a result. Recovering the task settles the call, and with it the
-/// agent run the call started, resumed with it or superseded.
+/// Returns whether `parent` still lists `tool_call_id` as running without a
+/// result. Recovery settles both the call and the agent run the call started,
+/// resumed, or superseded.
 pub(crate) fn holds_open_call(parent: &Task, tool_call_id: uuid::Uuid) -> bool {
     parent
         .running_tool_calls
@@ -3343,10 +3340,10 @@ pub(crate) fn record_result(ctx: &SharedContext, result: AgentResult) {
     crate::workflow::result::upsert_result(&mut ctx.agent_results.write(), result);
 }
 
-/// Records an agent run that stopped, with its result (replacing an earlier one
-/// of the same task), the messages it holds (acknowledged when it completed,
-/// `prompt_ids` are the messages its prompt presented), its lifecycle hook,
-/// and, with persistence, its task and a checkpoint.
+/// Records the stopped run's result in place of any earlier result for the
+/// task. Records its lifecycle hook and held messages (`prompt_ids`
+/// identifies messages shown in the prompt). A completed run acknowledges the
+/// messages. With persistence enabled, also saves the task and a checkpoint.
 pub(crate) async fn finalize_agent_task(
     agent_name: String,
     task: Task,
@@ -5337,17 +5334,20 @@ impl WorkflowEngine {
         drive_to_result(run, ctx, self.persistence.as_ref()).await
     }
 
-    /// Before interrupted run `task` is recovered, the interrupted runs
-    /// that ran inside its open tool calls (recorded running, without a
-    /// result), other than those inside the `run_workflow_agent` calls it
-    /// resumes (`resumed`, which recover theirs), are recorded cancelled,
-    /// superseded. They are the completion verifiers reviewing a
-    /// `complete_task` call, which runs again and starts a new review, and
-    /// runs inside calls settled in doubt or answered with the host's own
-    /// output. A run inside a call answered before the stop is orphaned
-    /// ([`is_orphaned`]). It stays, to be resumed. With `resumed` `None`
-    /// (`task` is superseded itself, so it resumes nothing), every interrupted
-    /// run inside its calls goes, whatever call it ran in.
+    /// Marks superseded children as cancelled before recovering interrupted
+    /// `task`. These are interrupted runs recorded as active without results
+    /// inside its open tool calls. A resumed `run_workflow_agent` call
+    /// (`resumed`) recovers its own children instead.
+    ///
+    /// A `complete_task` call runs again and starts a fresh review, so its
+    /// earlier verifier is superseded. This also applies to runs in calls
+    /// settled in doubt or answered with the host's own output. A call
+    /// answered before the stop leaves an orphan ([`is_orphaned`]) that can
+    /// still resume.
+    ///
+    /// If `resumed` is `None`, `task` itself is superseded. In that case
+    /// every interrupted run inside its calls is superseded regardless of the
+    /// call.
     fn supersede_children<'a>(
         &'a self,
         task: &'a Task,

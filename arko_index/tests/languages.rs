@@ -1,7 +1,8 @@
-//! Every language's chunks, covering the invariants (exact coverage, byte bound, UTF-8
-//! boundaries, lines, identities), determinism, stable IDs, bounded work on adversarial
-//! input, mutated inputs, the structure the rules give each sample, Markdown's
-//! metadata region, and the original languages' output against a golden file.
+//! Checks exact coverage, byte bounds, UTF-8 boundaries, lines, and chunk
+//! identities for every language. Also checks determinism, stable IDs,
+//! bounded work on adversarial input, mutated inputs, the sample structure
+//! from each rule set, and Markdown metadata. Compares the original
+//! languages' output with a golden file.
 use arko_index::bench_v1::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -222,7 +223,7 @@ fn ids_survive_unrelated_edits() {
     }
 }
 
-/// Giant lines, deep nesting and long runs of brackets or quotes stay bounded, with exact
+/// Giant lines, deep nesting, and long runs of brackets or quotes stay bounded, with exact
 /// coverage, within the bound, in bounded time (the parser's work budget and the
 /// fallback).
 #[test]
@@ -411,7 +412,7 @@ const SNIPPETS: &[&str] = &[
 ];
 
 /// Random edits (deletions, duplications, insertions of syntax-heavy snippets, swapped
-/// lines and truncations), on every grammar, at several bounds.
+/// lines, and truncations), on every grammar, at several bounds.
 #[test]
 fn mutated_inputs_hold_the_invariants() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -603,7 +604,7 @@ fn rules_give_each_sample_its_structure() {
     );
 }
 
-/// Small bounds split prose, markup and data along their structure, with scopes.
+/// Small bounds split prose, markup, and data along their structure, with scopes.
 #[test]
 fn small_bounds_follow_the_structure() {
     let cases: &[(&str, usize, &str, &str)] = &[
@@ -776,9 +777,9 @@ fn original_languages_match_the_golden_output() {
     }
 }
 
-/// Prints samples' chunks: `ARKO_SAMPLES=sample.ex:256,sample.md cargo test -p
-/// arko_index --test languages print_samples -- --ignored --nocapture` (each sample
-/// with an optional bound, 4096 by default).
+/// Prints sample chunks with
+/// `ARKO_SAMPLES=sample.ex:256,sample.md cargo test -p arko_index --test languages print_samples -- --ignored --nocapture`.
+/// The optional bound per sample defaults to 4096.
 #[test]
 #[ignore]
 fn print_samples() {

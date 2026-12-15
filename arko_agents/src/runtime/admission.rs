@@ -1,7 +1,6 @@
-//! The checks that decide whether a call may run as it is, waits for
-//! approval, or is refused, shared by the native loop's calls and the
-//! calls a tool makes from inside its own call ([`super::nested`]), so the
-//! two can't drift.
+//! Shared admission checks for native calls and calls a tool makes during its
+//! own execution ([`super::nested`]). Both paths use the same rules to allow
+//! a call, wait for approval, or refuse it.
 
 use crate::agent_config::{AgentToolConfig, PathSafetyPolicy};
 use crate::tool::ToolDefinition;
@@ -33,7 +32,7 @@ pub(super) enum PathVerdict {
 }
 
 /// Checks a call's `is_path` parameters against `workspace`, as
-/// [`crate::utils::is_path_in_workspace`] resolves them. A missing, null or
+/// [`crate::utils::is_path_in_workspace`] resolves them. A missing, null, or
 /// empty value is not checked. Any other non-string value is invalid, since
 /// a tool could read it as a path the check never saw.
 pub(super) fn check_path_parameters(

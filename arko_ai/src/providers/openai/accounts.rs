@@ -1,9 +1,8 @@
-//! Failover between ChatGPT accounts uses an ordered list of ChatGPT OAuth
-//! sign-ins (for example two Codex `auth.json` files) behind one OpenAI
-//! provider. Requests go to the first account that can serve them. One that
-//! reaches its usage limit is set aside until it resets, or until a status
-//! check finds it usable again, and the request goes to the next account at
-//! once.
+//! One OpenAI provider can use several ChatGPT OAuth accounts in order of
+//! preference (for example, two Codex `auth.json` files). Each request goes
+//! to the first available account. If it reaches a usage limit, the next
+//! account gets the request immediately. The first is set aside until the
+//! limit resets or a status check finds it usable again.
 //!
 //! The ChatGPT backend behaves as follows, as shown in openai/codex
 //! (`codex-rs`, ac9b5b8):
@@ -17,19 +16,19 @@
 //!   are used up (`tui/src/chatwidget/backend_banners.rs`,
 //!   `update_backend_banner`). So an account with credits keeps serving
 //!   until the backend refuses it.
-//! - The usage endpoint, `GET https://chatgpt.com/backend-api/wham/usage`
-//!   with the bearer token and `ChatGPT-Account-Id`
-//!   (`backend-client/src/client/rate_limit_resets.rs`,
-//!   `get_rate_limit_status`), reports `rate_limit.allowed`, the windows,
-//!   the credits, spend control and the reached-limit type. A manual usage
-//!   reset shows there at once.
-//! - The `x-codex-turn-state` routing token belongs to the account that
-//!   issued it. Codex drops it when the signed-in account changes
-//!   (`core/src/client.rs`, the `owner_changed` reset). Codex has no
-//!   evidence either way on whether one account accepts another's encrypted
-//!   reasoning (it never switches accounts within a conversation and handles
-//!   no encrypted-content error), so after a switch a request replays only
-//!   the reasoning the serving account produced.
+//! - The usage endpoint reports `rate_limit.allowed`, usage windows, credits,
+//!   spend control, and the type of limit reached. A manual reset appears
+//!   immediately. Codex calls
+//!   `GET https://chatgpt.com/backend-api/wham/usage` with the bearer token
+//!   and `ChatGPT-Account-Id` (`get_rate_limit_status` in
+//!   `backend-client/src/client/rate_limit_resets.rs`).
+//! - The `x-codex-turn-state` routing token belongs to the issuing account.
+//!   Codex drops it when accounts change (the `owner_changed` reset in
+//!   `core/src/client.rs`). Codex never changes accounts within a
+//!   conversation and doesn't handle encrypted-content errors. Its behavior
+//!   doesn't establish whether accounts accept each other's encrypted
+//!   reasoning. After a switch, requests replay only reasoning produced by
+//!   the account serving them.
 
 use super::{OpenAIAuth, OpenAIClient};
 use crate::{
@@ -77,10 +76,11 @@ const USAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// remembered (about 40 MB). Past it the record starts over.
 const MAX_ORIGINS: usize = 1 << 20;
 
-/// One ChatGPT OAuth account of a [`ChatGptAccounts`] list, with a label (used in
-/// events, logs and [`ModelCallUsage::account`](crate::usage::ModelCallUsage::account),
-/// never a secret) and the client holding its credentials, which refreshes
-/// them on its own (with a Codex `auth.json`, kept in step with the file).
+/// One ChatGPT OAuth account in a [`ChatGptAccounts`] list. Its label appears
+/// in events, logs, and
+/// [`ModelCallUsage::account`](crate::usage::ModelCallUsage::account), so it
+/// mustn't contain secrets. Its client holds and refreshes the credentials
+/// and keeps them in sync with Codex's `auth.json` when configured.
 #[derive(Clone)]
 pub struct ChatGptAccount {
     label: String,
@@ -170,16 +170,17 @@ pub enum ChatGptAccountEvent {
     /// until the earliest known reset (`resets_at`), unless an account is
     /// found usable sooner.
     AllExhausted { resets_at: Option<SystemTime> },
-    /// A report on `account` (a response's usage headers, or a usage check)
-    /// says a plan window is used up while credits are left, so the backend is
-    /// drawing on them. Sent once until a report says it no longer is (no
-    /// window used up, or no credits left) or the account is
-    /// [marked usable](ChatGptAccounts::mark_usable). Reports are taken in
-    /// the order they arrived. A response's usage headers arrive when its
-    /// request is accepted, so the headers of a request accepted before a
-    /// usage check (such as after a manual usage reset), or before another
-    /// request's headers, change nothing when the response ends later.
-    /// Headers without credits keep the last credits known, as in Codex.
+    /// A response's usage headers or a usage check show that `account` has
+    /// exhausted a plan window and is using remaining credits. This event
+    /// fires once until a report shows no exhausted window or no remaining
+    /// credits, or the account is
+    /// [marked usable](ChatGptAccounts::mark_usable).
+    ///
+    /// Reports apply in arrival order. Usage headers arrive when the backend
+    /// accepts a request. An older request that finishes later can't override
+    /// a newer check (for example, after a manual reset) or another request's
+    /// newer headers. Headers without credit information preserve the last
+    /// known credits, as in Codex.
     UsingCredits {
         account: String,
         balance: Option<String>,
@@ -424,10 +425,10 @@ pub struct ChatGptAccountStatus {
     pub resets_at: Option<SystemTime>,
     /// The code of the error that set it aside.
     pub error_code: Option<String>,
-    /// The plan usage of the newest response it served (the usage headers
-    /// of requests accepted earlier than the last report applied are left
-    /// out, see [`ChatGptAccountEvent::UsingCredits`]), with the last
-    /// credits known when a response reported none, as Codex keeps them.
+    /// Plan usage from the newest response this account served. Headers from
+    /// requests accepted before the last applied report are ignored (see
+    /// [`ChatGptAccountEvent::UsingCredits`]). If a response omits credits,
+    /// the last known credits still apply, as in Codex.
     pub plan_usage: Option<PlanUsage>,
     /// The last usage-endpoint report, and when it came.
     pub usage: Option<ChatGptUsageStatus>,
@@ -560,7 +561,7 @@ impl AccountState {
 struct PoolState {
     /// Every account the list has had, in the order they were added. An
     /// account's place here is its identity and never changes, so the
-    /// requests under way, the origins and the states below keep meaning
+    /// requests under way, the origins, and the states below keep meaning
     /// what they did when the list is edited. The accounts in the list now,
     /// preferred first, are `order`.
     list: Vec<ChatGptAccount>,
@@ -642,7 +643,7 @@ fn fingerprint(text: &str) -> u64 {
 
 /// Errors after which an account can't serve requests until its limit
 /// resets or its credits are refilled, namely a plan usage limit, and the credit,
-/// spend and quota walls Codex stops on (`QuotaExceeded`,
+/// spend, and quota walls Codex stops on (`QuotaExceeded`,
 /// `UsageNotIncluded`).
 fn exhausts_account(error: &Error) -> bool {
     error.is_usage_limit() || error.kind() == ErrorKind::Billing
@@ -663,26 +664,26 @@ type Observer = Arc<dyn Fn(&ChatGptAccountEvent) + Send + Sync>;
 ///
 /// - Each request goes to the first account not set aside. An account is
 ///   set aside only when the backend refuses it because of a usage limit
-///   (`usage_limit_reached`) or a credit, spend or quota wall. An account
+///   (`usage_limit_reached`) or a credit, spend, or quota wall. An account
 ///   with credits keeps serving on them, as in Codex.
 /// - A refused request goes to the next account at once (nothing was
 ///   generated), with a [`ChatGptAccountEvent`]. When every account is set
 ///   aside, the request fails with a usage-limit error whose
 ///   [`retry_after`](Error::retry_after) is the earliest known reset, as a
 ///   single account's would.
-/// - Requests move back to a higher account as soon as it is usable. The
-///   next request tries it once its reset time has passed, or once the
-///   usage endpoint (checked every
+/// - Requests return to a higher-priority account as soon as it's usable. The
+///   next request tries that account after its reset time or if the usage
+///   endpoint allows requests (for example, after a manual reset) or can't
+///   tell. The endpoint is checked every
 ///   [`status check interval`](Self::with_status_check_interval) while a
-///   lower account serves, or on [`check_now`](Self::check_now)) allows
-///   requests, as after a manual usage reset, or can't tell. It is taken
-///   back when the backend accepts that request, and a refusal sets it
-///   aside again without a new event (so a limit the check doesn't show
-///   notifies nobody). A temporary failure of that request leaves the
-///   account to be tried again, and when no other account can take the
-///   request, the failure is its error (not a usage limit until another
-///   account's reset). [`mark_usable`](Self::mark_usable) takes it back at
-///   once.
+///   lower-priority account serves and on [`check_now`](Self::check_now). The
+///   account becomes active when the backend accepts the request. Another
+///   refusal sets it aside without a new event, so a limit missing from the
+///   check won't trigger a notification. A temporary failure leaves the
+///   account eligible for another try. If no other account can serve the
+///   request, the caller gets that error instead of a usage limit based on
+///   another account's reset. [`mark_usable`](Self::mark_usable) reactivates
+///   the account immediately.
 /// - A request replays only the encrypted reasoning, and the
 ///   `x-codex-turn-state` token, of the account serving it. See the module
 ///   documentation. Reasoning from before this process (a resumed
@@ -916,23 +917,22 @@ impl ChatGptAccounts {
         self
     }
 
-    /// Edits the list in place, for the clones of this list and the
-    /// requests that start from now on. `accounts` is the new list, in order
-    /// of preference. An account of the list now stays, with its state (set
-    /// aside, usage, credits, and which reasoning items and turn-state
-    /// tokens are its) and its own client, when `accounts` has an account
-    /// with the same label that signs in as the same ChatGPT account (the
-    /// given one is dropped). The other accounts of `accounts` are added, with a
-    /// clean state, and an account of the list now that `accounts` lacks is
-    /// removed (its requests under way finish, and its reasoning items are
-    /// not replayed to another account, as after a switch). So adding,
-    /// removing, putting an account first and replacing an account's sign-in
-    /// are all edits of the list.
+    /// Updates the list in place for all clones and future requests. Pass
+    /// `accounts` in order of preference to add, remove, or reorder accounts
+    /// or replace a sign-in.
     ///
-    /// The new accounts' clients are used as given, without the settings
-    /// made on the `LLMClient` that holds the list. Fails as
-    /// [`new`](Self::new) does, for the list `accounts`, and then changes
-    /// nothing.
+    /// - If the label and ChatGPT account both match an existing entry, the
+    ///   list discards the supplied entry. It preserves the existing client,
+    ///   usage, and credits. It also remembers whether the account was set
+    ///   aside and which reasoning items and turn-state tokens belong to it.
+    /// - Other new entries start with a clean state.
+    /// - Entries missing from `accounts` are removed. Their pending requests
+    ///   finish, but their reasoning items aren't replayed to another
+    ///   account, just as after a switch.
+    ///
+    /// New clients keep their supplied settings rather than inheriting those
+    /// of the enclosing `LLMClient`. If `accounts` fails the checks in
+    /// [`new`](Self::new), the list stays unchanged.
     pub fn set_accounts(
         &self,
         accounts: impl IntoIterator<Item = ChatGptAccount>,
@@ -1527,11 +1527,11 @@ impl ChatGptAccounts {
             .is_some_and(|block| block.retry.is_some())
     }
 
-    /// Trying `index` again failed for another reason than its limit. A
-    /// temporary failure (a server error, a short rate limit, a connection
-    /// or refresh timeout) says nothing about the limit, so the next request
-    /// tries the account again. After any other failure it stays set aside
-    /// until a check allows it.
+    /// Handles a retry of `index` that failed for a reason other than its
+    /// limit. A server error, short rate limit, connection timeout, or
+    /// refresh timeout says nothing about that limit. The next request tries
+    /// the account again. Other failures keep it out of use until a check
+    /// allows it.
     fn retry_failed(&self, index: usize, error: &Error) {
         if error.is_retryable() {
             log::info!(
@@ -1572,11 +1572,11 @@ impl ChatGptAccounts {
             .collect()
     }
 
-    /// When the list [follows files](Self::with_file_following) and the Codex
-    /// file of the account at `index` holds another ChatGPT account than the
-    /// one it signs in as, replaces that entry (same label and place) with
-    /// the file's account, which starts clean. Returns the new account's
-    /// place. Also returns the replacement another request already made.
+    /// Replaces the entry at `index` if the list
+    /// [follows files](Self::with_file_following) and its Codex file now
+    /// signs in to a different ChatGPT account. The new account starts clean
+    /// in the same position and keeps the label. Returns its position even if
+    /// another request already replaced it.
     async fn follow_file(&self, index: usize) -> Option<usize> {
         if !self.follow_files {
             return None;

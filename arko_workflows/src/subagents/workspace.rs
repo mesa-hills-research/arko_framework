@@ -82,23 +82,26 @@ pub trait WorkspaceProvider: Send + Sync {
     async fn remove(&self, workspace: &IsolatedWorkspace) -> Result<(), String>;
 }
 
-/// Gives each subagent a git worktree of the repository its caller works
-/// in, with a checkout of the current commit (`HEAD`) at `<folder>/<id>`, on a
-/// new branch `<prefix><id>` (default prefix `arko/`), with the subagent
-/// working in the same subdirectory its caller works in. `<id>` is the
-/// subagent's short id (`r1`), with a suffix (`r1-2`) when an earlier
-/// workflow run left that folder or branch. Worktrees are made one at a
-/// time (git locks the repository's files). A caller that works in a
-/// worktree of its own (a subagent that starts subagents) gets a worktree
-/// made from its checkout, recorded against the main repository, so that
-/// either can be removed first. For a repository that keeps its git
-/// directory apart from its working tree, such as a submodule, a caller in
-/// the repository's own working tree gets that tree recorded, and one in a
-/// linked worktree of it gets the git directory. Removing one keeps its branch, and git
-/// refuses while it has changes that aren't committed. The git commands it
-/// runs ignore the git variables of the process (`GIT_DIR`, `GIT_INDEX_FILE`
-/// and the like, which a hook or `git rebase -x` sets), so a host started
-/// from one works on the directories it is given.
+/// A git worktree provider for subagents. Each worktree starts at the
+/// caller's `HEAD` in `<folder>/<id>` on a new branch named `<prefix><id>`
+/// (default prefix `arko/`). The subagent works in the same subdirectory as
+/// its caller. `<id>` is the short run ID (`r1`) with a suffix (`r1-2`) if an
+/// earlier workflow left that folder or branch behind.
+///
+/// Git locks repository files, so the provider creates one worktree at a
+/// time. A subagent can start another from its own checkout. The new worktree
+/// is registered against the main repository so either worktree can be
+/// removed first. Removal keeps the branch. Git refuses to remove a worktree
+/// with uncommitted changes.
+///
+/// If the git directory is separate from the working tree (as for a
+/// submodule), the provider records the working tree for a caller in the
+/// repository's own tree. For a caller in a linked worktree it records the
+/// git directory.
+///
+/// A git hook or `git rebase -x` can set `GIT_DIR`, `GIT_INDEX_FILE`, and
+/// related variables. The provider's git commands ignore these inherited
+/// settings so a host started this way works on the directories it's given.
 #[derive(Debug)]
 pub struct GitWorktreeProvider {
     folder: PathBuf,

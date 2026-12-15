@@ -30,7 +30,7 @@ pub enum RuleAction {
 /// matches any text in that word (`--output*`). Any other word matches
 /// itself exactly, after the shell's quoting is removed. An argument only
 /// known when the command runs (`$(…)` output) matches only `*`. For git,
-/// the global options `-C <dir>`, `--no-pager`, `-P` and
+/// the global options `-C <dir>`, `--no-pager`, `-P`, and
 /// `--no-optional-locks` are skipped first, so `git log *` matches
 /// `git -C repo log`. Other global options (`-c`, `--git-dir`, …) stay.
 ///
@@ -49,13 +49,14 @@ pub struct CommandRule {
     pub action: RuleAction,
     /// Whitespace-separated words naming the program, then its arguments.
     pub pattern: String,
-    /// Only for commands run in this directory or below it, after `cd`, and
-    /// for git `-C`. Relative paths are relative to the job's working
-    /// directory. A command whose directory isn't known (it changes to a
-    /// directory only known when it runs, or git is given `--git-dir` or
-    /// `--work-tree`, or one of its location variables such as `GIT_DIR`,
-    /// `GIT_WORK_TREE` or `GIT_INDEX_FILE` is set, whatever `-C` follows) is
-    /// never within it.
+    /// Directory where this rule applies, including subdirectories. The guard
+    /// accounts for `cd` and Git's `-C`. Relative paths start at the job's
+    /// working directory.
+    ///
+    /// An unknown directory never matches. This includes a directory change
+    /// resolved only at runtime. Git's `--git-dir`, `--work-tree`, or a
+    /// location variable like `GIT_DIR`, `GIT_WORK_TREE`, or `GIT_INDEX_FILE`
+    /// also makes the directory unknown even if `-C` follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<PathBuf>,
     /// The reason shown to the model. The refusal's message says it instead of a

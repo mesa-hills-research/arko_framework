@@ -130,7 +130,7 @@ fn write(root: &Path, path: &str, text: &str) {
     fs::write(p, text).unwrap();
 }
 
-/// A small tree of Rust, Python and Markdown.
+/// A small tree of Rust, Python, and Markdown.
 fn corpus(root: &Path) {
     write(
         root,

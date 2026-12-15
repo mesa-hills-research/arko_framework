@@ -17,25 +17,25 @@ pub enum Verbosity {
 /// to `temperature`. They still load. `temperature_specified: false` means no
 /// temperature, whatever `temperature` holds.
 ///
-/// One config can serve models of several providers. A setting the model's
-/// provider has no use for (an `openai_*` setting on Claude, an `anthropic_*`
-/// one on GPT or Gemini, another provider's [`ReasoningConfig`] variant) is
-/// dropped from the request, with a warning logged once per provider and
-/// setting. A value the provider can't accept for a setting it does use is
-/// an error.
+/// One configuration can serve models from several providers. If a setting
+/// doesn't apply to a provider, the client omits it and logs a warning once
+/// per provider and setting. Examples include `openai_*` settings on Claude,
+/// `anthropic_*` settings on GPT or Gemini, and another provider's
+/// [`ReasoningConfig`] variant. An invalid value for a setting the provider
+/// uses is an error.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(remote = "Self", default)]
 pub struct GenerationConfig {
-    /// Sampling temperature. `None` (the default) sends none, so the model's
-    /// default applies. OpenAI reasoning models and Google's Interactions API
-    /// take no temperature, so a set one is an error for requests to them.
-    /// Claude models that take no sampling parameters (Fable 5.x, Mythos 5.x,
-    /// Opus 4.7 and later, Sonnet 5 and later, Haiku 5.5) drop it, with a
-    /// warning logged once per model.
+    /// Sampling temperature. `None` (the default) omits the temperature so
+    /// the model's default applies. Setting a temperature is an error for
+    /// OpenAI reasoning models and Google's Interactions API. Claude models
+    /// without sampling parameters ignore it and log a warning once per
+    /// model. This applies to Fable 5.x, Mythos 5.x, Opus 4.7 and later,
+    /// Sonnet 5 and later, and Haiku 5.5.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
     /// Output token limit. `None` (the default) lets the model produce up to
-    /// its maximum. OpenAI (API key), Anthropic and Gemini requests send the
+    /// its maximum. OpenAI (API key), Anthropic, and Gemini requests send the
     /// model's registered maximum, since Anthropic requires a value. OpenRouter
     /// requests send none. ChatGPT OAuth requests never send one, because the
     /// backend rejects `max_output_tokens`. A set limit is ignored there, with
@@ -80,7 +80,7 @@ pub struct GenerationConfig {
     ///   models, a top-level `cache_control`. Disabled sends neither, and on
     ///   OpenAI models that bill cache writes (GPT-5.6 and later) also
     ///   `prompt_cache_options.mode: "explicit"`. Other upstreams that cache
-    ///   implicitly (Gemini, earlier OpenAI models and others) keep caching.
+    ///   implicitly (Gemini, earlier OpenAI models, and others) keep caching.
     ///
     /// Every OpenAI request, and every OpenRouter request as `session_id`,
     /// carries the conversation's `prompt_cache_key` either way. It routes
@@ -92,11 +92,11 @@ pub struct GenerationConfig {
     /// (adaptive or manual budgets).
     ///
     /// Claude Fable 5.x, Mythos 5.x, Opus 5.5, Opus 5, Opus 4.8, Opus 4.7,
-    /// Sonnet 5.5, Sonnet 5 and Haiku 5.5 default to omitted thinking text, so this
-    /// sends `thinking.display: "summarized"`. On Opus 4.6, Sonnet 4.6 and earlier
-    /// thinking models summarized text is already the default and nothing extra
-    /// is sent.
-    /// `None` and `Some(false)` keep the provider default.
+    /// Sonnet 5.5, Sonnet 5, and Haiku 5.5 omit thinking text by default. For
+    /// these models the client sends `thinking.display: "summarized"`. Opus
+    /// 4.6, Sonnet 4.6, and earlier thinking models already return summaries
+    /// by default, so the client sends nothing extra. `None` and
+    /// `Some(false)` keep the provider default.
     /// <https://platform.claude.com/docs/en/build-with-claude/thinking>
     pub anthropic_summarized_thinking: Option<bool>,
     /// Requests the 1M-token context window on Anthropic models.
@@ -129,15 +129,24 @@ pub struct GenerationConfig {
     /// the selected model automatically requires interleaved thinking with its
     /// active adaptive-thinking mode.
     pub interleaved_thinking: Option<bool>,
-    /// OpenAI processing tier (`service_tier`). With an API key, Flex and Fast
-    /// must be offered by the model (see [`ModelPricing::service_tiers`]).
-    /// Over ChatGPT OAuth, as in Codex, only Fast mode is available, on the
-    /// models Codex offers it for (GPT-6.3 Astra, GPT-6.2 Sol and Astra, GPT-6
-    /// Astra, Sol, Luna, 6.1 Sol and 6.1 Terra, GPT-5.6 Sol, Terra and Luna,
-    /// GPT-5.5).
-    /// `Default` sends no tier there, and Flex and Auto are
+    /// OpenAI processing tier (`service_tier`). With an API key, the model
+    /// must support the requested Flex or Fast tier (see
+    /// [`ModelPricing::service_tiers`]).
+    ///
+    /// ChatGPT OAuth supports Fast mode only on models that offer it in
+    /// Codex:
+    ///
+    /// - GPT-6.3 Astra
+    /// - GPT-6.2 Sol and Astra
+    /// - GPT-6 Astra, Sol, and Luna
+    /// - GPT-6.1 Sol and Terra
+    /// - GPT-5.6 Sol, Terra, and Luna
+    /// - GPT-5.5
+    ///
+    /// `Default` omits the tier over OAuth. Flex and Auto return
     /// [`Error::UnsupportedFeature`].
-    /// `None` sends nothing, so the project (or plan) default applies.
+    ///
+    /// `None` omits the tier so the project or plan default applies.
     ///
     /// [`Error::UnsupportedFeature`]: crate::error::Error::UnsupportedFeature
     ///
@@ -150,11 +159,14 @@ pub struct GenerationConfig {
     /// sets it on every request. It isn't saved with the config.
     #[serde(skip)]
     pub openai_daybreak: Option<crate::providers::openai::Daybreak>,
-    /// Anthropic prompt-cache lifetime for the automatic `cache_control` this
-    /// client sends when caching is enabled. `None` sends no `ttl`, which is the
-    /// provider's 5-minute default. 1-hour writes cost 2x base input (5-minute
-    /// writes 1.25x). <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>
-    /// Also the `ttl` of the `cache_control` sent for Claude models on OpenRouter.
+    /// Prompt-cache lifetime for Anthropic and for Claude on OpenRouter.
+    /// With caching enabled, this sets `ttl` in `cache_control`. `None`
+    /// falls back to `long_prompt_cache`. If both are unset, the client
+    /// omits `ttl` and the provider defaults to five minutes.
+    ///
+    /// Five-minute writes cost 1.25 times the base input rate. One-hour
+    /// writes cost twice the base rate.
+    /// <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anthropic_cache_ttl: Option<AnthropicCacheTtl>,
     /// Asks for the longer of the provider's two prompt-cache lifetimes where
@@ -162,7 +174,7 @@ pub struct GenerationConfig {
     /// `None` keeps each provider's default. Longer lifetimes cost more to
     /// write, and reads cost the same.
     ///
-    /// - Claude (Anthropic, Claude on OpenRouter and Claude Code) caches for
+    /// - Claude (Anthropic, Claude on OpenRouter, and Claude Code) caches for
     ///   1 hour, or 5 minutes with `Some(false)`. 1-hour writes cost 2x base
     ///   input, 5-minute writes 1.25x. Without it, Claude Code chooses (1 hour
     ///   on a Claude subscription within its usage limits) and the others
@@ -172,7 +184,7 @@ pub struct GenerationConfig {
     ///   `prompt_cache_options.ttl: "12h"`, a 12-hour minimum lifetime whose
     ///   writes cost 2.5x input, against 1.25x for the default 30 minutes.
     /// - Other routes have a single lifetime, or none a request can set, and
-    ///   ignore it (OpenAI models before GPT-5.6, ChatGPT OAuth, Gemini and
+    ///   ignore it (OpenAI models before GPT-5.6, ChatGPT OAuth, Gemini, and
     ///   other OpenRouter models).
     ///
     /// Requests with caching turned off ignore it.
@@ -192,11 +204,12 @@ pub struct GenerationConfig {
     /// uncached, and `Some(0)` reports it so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cache_lifetime_seconds: Option<u64>,
-    /// Anthropic fast mode (`speed: "fast"`, Claude API only). Supported on Claude
-    /// Fable 5.2, Mythos 5.2, Opus 5.5, Opus 5 and Opus 4.8 and rejected locally
-    /// for other models. Opus 5 and Opus 4.8 also get the `fast-mode-2026-02-01`
-    /// beta header (research preview). Priced at the model's fast-mode rates. The
-    /// response's `usage.speed` decides the price.
+    /// Anthropic fast mode (`speed: "fast"`, Claude API only). Claude Fable 5.2,
+    /// Mythos 5.2, Opus 5.5, Opus 5, and Opus 4.8 support it. The client rejects
+    /// it for other models. Opus 5 and Opus 4.8 also get the
+    /// `fast-mode-2026-02-01` beta header (research preview).
+    /// The response's `usage.speed` determines whether the model's fast-mode
+    /// rates apply.
     /// `None` and `Some(false)` send nothing.
     /// <https://platform.claude.com/docs/en/build-with-claude/fast-mode>
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -444,9 +457,11 @@ impl GenerationConfig {
         self
     }
 
-    /// The `ttl` Claude requests ask for, [`anthropic_cache_ttl`](Self::anthropic_cache_ttl)
-    /// when set, else 1 hour or 5 minutes as
-    /// [`long_prompt_cache`](Self::long_prompt_cache) says.
+    /// Returns the `ttl` for Claude requests. An explicit
+    /// [`anthropic_cache_ttl`](Self::anthropic_cache_ttl) takes precedence.
+    /// Otherwise [`long_prompt_cache`](Self::long_prompt_cache) selects
+    /// one hour for `true` or five minutes for `false`. Returns `None` if
+    /// both settings are unset.
     pub fn claude_cache_ttl(&self) -> Option<AnthropicCacheTtl> {
         self.anthropic_cache_ttl
             .or(self.long_prompt_cache.map(|long| {
@@ -491,7 +506,7 @@ impl GenerationConfig {
 
     /// The tool configuration a request sends, `tool_config` when it lists
     /// at least one tool. On every provider, a configuration with no tools
-    /// omits the tool list, tool choice and parallel-call setting because
+    /// omits the tool list, tool choice, and parallel-call setting because
     /// providers refuse them without tools.
     pub fn offered_tools(&self) -> Option<&ToolConfig> {
         self.tool_config

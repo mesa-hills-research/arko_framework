@@ -146,7 +146,7 @@ impl AgentLoop {
         }
     }
 
-    /// A command that arrived during the wait. Context, `HostDeciding` and
+    /// A command that arrived during the wait. Context, `HostDeciding`, and
     /// handover requests are taken without ending it. Any other command
     /// is applied to the state the task waits in.
     async fn apply_command(&mut self, cmd: UserCommand) -> Result<Flow, ArkoAgentsError> {

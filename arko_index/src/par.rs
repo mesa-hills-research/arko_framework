@@ -1,10 +1,10 @@
-//! Scaling prototype, an order-preserving, bounded-window parallel map.
+//! A scaling prototype for a parallel map with a bounded window.
 //!
-//! Workers claim item indices from a shared counter, but never more than `window`
-//! items ahead of the consumer, so at most `window` results wait in the reorder
-//! buffer (bounded memory even when one huge file holds up the head). The sink
-//! sees results strictly in input order, so output is identical to a sequential
-//! loop, including which error is reported first.
+//! Workers claim item indices from a shared counter. They can get at most
+//! `window` items ahead of the consumer. This bounds the reorder buffer at
+//! `window` results even if one huge file delays the first result. The sink
+//! receives results in input order, so even the first error matches a
+//! sequential loop.
 use crate::bench_v1::Error;
 use std::{
     collections::BTreeMap,

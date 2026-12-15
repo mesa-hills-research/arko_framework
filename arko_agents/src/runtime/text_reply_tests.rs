@@ -7,9 +7,9 @@ use super::*;
 use crate::handover::{DEFAULT_REPORT_REQUEST_NO_COMPLETION, HandoverConfig};
 use futures::StreamExt;
 
-/// A native agent offered `plain_text`, `view_image` and (listed, but not
-/// offered once the setting is on) `complete_task`, whose reply in text
-/// ends the task.
+/// Creates a native agent whose text reply ends the task. It can call
+/// `plain_text` and `view_image`. The tool list includes `complete_task`, but
+/// this setting keeps it out of the request.
 fn replying_harness() -> (
     AgentLoop,
     mpsc::Receiver<AgentEvent>,
@@ -198,11 +198,10 @@ fn empty_response(stop_reason: ai::StopReason) -> ai::GenerationResponse {
     }
 }
 
-/// In a run whose reply is optional, a response with neither text nor a
-/// tool call completes the task with an empty summary, without a note or a
-/// retry. (Without the setting it gets the note, as
-/// `an_empty_response_still_gets_a_note` shows.) A reply in text still
-/// completes it with the reply.
+/// When a reply is optional, a response without text or tool calls completes
+/// the task with an empty summary and no note or retry. Otherwise it gets a
+/// note (see `an_empty_response_still_gets_a_note`). A text reply still
+/// completes the task with the reply.
 #[tokio::test]
 async fn a_run_whose_reply_is_optional_ends_without_one() {
     let (mut agent, mut events, _commands) = replying_harness();

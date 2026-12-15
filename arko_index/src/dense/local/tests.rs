@@ -1,6 +1,6 @@
 //! Offline tests on tiny random models of both architectures, covering the packed, threaded
 //! forward pass against a direct transcription of the PyTorch models, batching and
-//! thread invariance, prefixes, truncation and file checks. The real models are
+//! thread invariance, prefixes, truncation, and file checks. The real models are
 //! checked against PyTorch by the ignored test in `tests/local_embed.rs`.
 use super::safetensors::tests::write as write_safetensors;
 use super::*;

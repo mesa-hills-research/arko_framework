@@ -85,7 +85,7 @@ pub struct VectorHit {
 ///
 /// `upsert` and `delete` change what the store's own searches see at once. `persist`
 /// makes every change since the last `persist` durable at once, and visible to stores
-/// opened afterwards. How a store is created and opened (its directory, model and
+/// opened afterwards. How a store is created and opened (its directory, model, and
 /// settings) is specific to each implementation.
 pub trait VectorStore: Send + Sync {
     /// The length of every vector.
@@ -209,9 +209,9 @@ impl StoreConfig {
         Ok(config)
     }
 
-    /// The name of this config's store directory in an index's state directory is
-    /// `vectors-` and 16 hex digits of a digest of the model and the settings, so
-    /// another model or setting gets its own store.
+    /// Returns the store directory name under the index's state directory.
+    /// The prefix `vectors-` precedes 16 hex digits of a digest of the model
+    /// and settings. Changing either selects a separate store.
     pub fn dir_name(&self) -> Result<String, Error> {
         let json = serde_json::to_vec(&(STORE_FORMAT, self.index_config()?))?;
         let digest = Sha256::digest(&json);
@@ -220,11 +220,14 @@ impl StoreConfig {
     }
 }
 
-/// A vector store in a directory, kept by Caprock, with segments of codes held in memory
-/// (1 byte per dimension with [`Quantization::Int8`]) beside full-precision vectors read
-/// from disk for rescoring, an in-memory delta of recent upserts, and deletions as
-/// tombstones. [`persist`](VectorStore::persist) merges segments by its policy and
-/// commits a new generation atomically, so a crash keeps the last persisted state.
+/// A directory-backed Caprock vector store. Segments of codes stay in memory
+/// (1 byte per dimension with [`Quantization::Int8`]). Rescoring reads
+/// full-precision vectors from disk. An in-memory delta holds recent upserts.
+/// Tombstones record deletions.
+///
+/// [`persist`](VectorStore::persist) merges segments according to its policy
+/// and commits a new generation atomically. A crash preserves the last
+/// persisted state.
 ///
 /// One handle writes a directory at a time (an exclusive lock). Any number of
 /// read-only handles ([`CaprockStore::open`]) search its last persisted state meanwhile.
@@ -365,7 +368,7 @@ fn check_config(stored: &IndexConfig, expected: &IndexConfig, dir: &Path) -> Res
 
 /// Opens the store in `dir` for writing with `config`, creating it when there is
 /// none. A store that cannot be used (another model or settings, a format this
-/// version cannot read, damage or a missing file) is replaced by an empty one. Returns
+/// version cannot read, damage, or a missing file) is replaced by an empty one. Returns
 /// whether the store is new.
 pub(crate) fn open_or_create(
     dir: &Path,

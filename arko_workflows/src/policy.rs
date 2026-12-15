@@ -87,7 +87,7 @@ pub struct ToolApprovalRequest {
     pub tool_description: String,
     /// Why the call awaits approval.
     pub reason: ApprovalReason,
-    /// Fires when a note, waking mail or other context arrives for the run
+    /// Fires when a note, waking mail, or other context arrives for the run
     /// while [`ToolApprovalHandler::decide`] waits, so the handler can
     /// return and let the agent read it. Context that arrived before the
     /// wait started fires it at once.
@@ -126,11 +126,11 @@ pub enum ErrorRecoveryPolicy {
     ///   new round of the agent's retries. The wait grows from 30 seconds to
     ///   15 minutes while pauses repeat without a model response in between,
     ///   and is at least the delay the provider asked for.
-    /// - For a plan usage limit, the driver waits until it resets (plus 5
-    ///   seconds, and when the limit is reported again right after, at least
-    ///   the growing wait above) and sends the request again unchanged. When
-    ///   the provider didn't say when it resets, the agent pauses for the
-    ///   caller, since a resend would only hit the limit again.
+    /// - For a plan usage limit, the driver waits until 5 seconds after the
+    ///   reset and retries the request unchanged. If the provider immediately
+    ///   reports the limit again, the growing delay above sets the minimum
+    ///   wait. Without a reset time, retrying would just hit the limit again,
+    ///   so the driver pauses for the caller.
     ///
     /// Each wait gets up to 30 seconds (at most a quarter of it) added at
     /// random, so agents sharing a plan don't all resend at once.
@@ -143,7 +143,7 @@ pub enum ErrorRecoveryPolicy {
     ///   same input would be refused again. A fallback request that fails
     ///   for another reason (a dropped connection, a server error) pauses
     ///   with that failure's cause and is recovered from as such.
-    /// - Errors retrying can't fix (a request, credential or configuration
+    /// - Errors retrying can't fix (a request, credential, or configuration
     ///   error) and responses the runtime can't use pause for the caller.
     ///   A message from a background worker's lead continues its run.
     /// - A pause by an opt-in monitor (the plan-usage threshold's `Pause`
@@ -160,7 +160,7 @@ pub enum ErrorRecoveryPolicy {
     #[default]
     Automatic,
     /// As `Automatic`, for at most `max` automatic recoveries in each call
-    /// that drives the agent (a run, continuation or resume). The next
+    /// that drives the agent (a run, continuation, or resume). The next
     /// pause fails the run with a clear reason. `max: 0` recovers nothing
     /// automatically.
     Limited { max: u32 },

@@ -2,7 +2,7 @@
 //!
 //! The sign-in check runs `agy acp` in a new profile and an empty folder,
 //! both temporary, and goes as far as `session/new`, which needs the sign-in
-//! but no model call. The new profile keeps the user's sign-in, plan and
+//! but no model call. The new profile keeps the user's sign-in, plan, and
 //! models, and nothing of the user's own profile or project loads.
 
 use std::ffi::OsStr;
@@ -70,7 +70,7 @@ pub async fn cli_version(cli: &Path) -> Result<String, SignInProblem> {
 }
 
 /// Whether version `found` is `minimum` or later. Each is compared by its
-/// major, minor and patch numbers.
+/// major, minor, and patch numbers.
 pub fn version_at_least(found: &str, minimum: &str) -> bool {
     match (version_numbers(found), version_numbers(minimum)) {
         (Some(found), Some(minimum)) => found >= minimum,
@@ -93,9 +93,9 @@ fn parse_version(output: &str) -> Option<&str> {
     version_numbers(version).map(|_| version)
 }
 
-/// Checks that the CLI (by default the one [`find_agy`] finds) is installed,
-/// new enough and signed in, and lists the models the sign-in offers with
-/// their thought levels.
+/// Checks that the CLI is installed, new enough, and signed in. Lists the
+/// available models and their thought levels. Defaults to the CLI found by
+/// [`find_agy`].
 pub async fn check_sign_in(cli: Option<&Path>) -> Result<SignIn, SignInProblem> {
     let program = match cli {
         Some(cli) => cli.to_path_buf(),

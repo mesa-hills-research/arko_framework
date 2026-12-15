@@ -77,13 +77,16 @@ fn crypto_provider() -> rustls::crypto::CryptoProvider {
     }
 }
 
-/// A [`reqwest::ClientBuilder`] with the setup this crate's providers use.
-/// It uses rustls with the aws-lc-rs crypto provider passed explicitly (nothing
-/// is installed process-wide), the hybrid post-quantum key exchange
-/// X25519MLKEM768 first with X25519 as the fallback, the operating system's
-/// trust store, HTTP/1.1, a 30-second connect timeout, no total request
-/// deadline, and no redirects (a 3xx response is returned as it is). Use it, or
-/// [`http_client`], to build a client passed to this crate, such as to
+/// Returns a [`reqwest::ClientBuilder`] configured like this crate's
+/// providers. It uses rustls and the operating system's trust store. The
+/// builder passes the aws-lc-rs crypto provider explicitly rather than
+/// installing it process-wide. It prefers the hybrid post-quantum key
+/// exchange X25519MLKEM768 and falls back to X25519.
+///
+/// Requests use HTTP/1.1 with a 30-second connection timeout and no overall
+/// deadline. The client returns 3xx responses without following redirects.
+/// Use this builder or [`http_client`] when passing a client to this crate,
+/// for example to
 /// [`refresh_chatgpt_oauth_token`](openai::refresh_chatgpt_oauth_token).
 ///
 /// This crate builds reqwest without a default crypto provider, so
@@ -97,10 +100,10 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
     // long. Keep connection establishment and idle connection-pool cleanup
     // bounded.
     //
-    // Redirects are never followed, because provider APIs don't redirect, and reqwest
-    // strips only standard credential headers on a redirect, so `x-api-key`,
-    // `x-goog-api-key` or `chatgpt-account-id`, and a re-sent refresh-token
-    // body, would reach the redirect target.
+    // Provider APIs don't redirect. Disable redirects because reqwest strips
+    // only standard credential headers. Otherwise the target could receive
+    // `x-api-key`, `x-goog-api-key`, or `chatgpt-account-id` and a replayed
+    // refresh-token body.
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls_config())
         .redirect(reqwest::redirect::Policy::none())
@@ -159,7 +162,7 @@ impl GenerationResponse {
         self.model_call_usage.served_model_changed()
     }
 
-    /// The concatenated text content of the assistant message.
+    /// Returns the concatenated text of the assistant message.
     pub fn text(&self) -> String {
         self.message
             .content
@@ -168,13 +171,13 @@ impl GenerationResponse {
             .collect()
     }
 
-    /// The single call to `name` in a response that was forced to call it.
+    /// Returns the single call to `name` in a response required to call it.
     ///
-    /// Fails with [`Error::Refusal`] for refusals, with
-    /// [`Error::UnexpectedToolCalls`] when the response has no call, several
-    /// calls, or a different tool (its `stop_reason` shows whether a token
-    /// limit cut the call off), and with [`Error::InvalidToolArguments`] when
-    /// the call's arguments are not valid JSON.
+    /// Returns [`Error::Refusal`] for a refusal and
+    /// [`Error::InvalidToolArguments`] for arguments that aren't valid JSON.
+    /// If the response has no calls, several calls or a call to another tool,
+    /// it returns [`Error::UnexpectedToolCalls`]. Check `stop_reason` to see
+    /// whether a token limit cut the call short.
     pub fn single_tool_call(&self, name: &str) -> Result<&ToolCall, Error> {
         if let Some(refusal) = &self.refusal {
             return Err(Error::Refusal(Box::new(refusal.clone())));
@@ -460,7 +463,8 @@ mod transport_tests {
             kx_groups: vec![kx_group::X25519MLKEM768],
             ..default_provider()
         };
-        // PKCS #8 for Ed25519: the algorithm's header, then the 32-byte seed.
+        // Ed25519 PKCS #8 stores the algorithm header before the 32-byte
+        // seed.
         let mut pkcs8 = vec![
             0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
             0x04, 0x20,

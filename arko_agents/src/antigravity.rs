@@ -6,19 +6,20 @@
 //! [`AntigravitySettings::helper_command`] to a program and arguments that
 //! call the [`arko_ai::antigravity`] relay and hook helpers.
 //!
-//! Antigravity 1.5.14 still exposes `list_resources`, `read_resource` and
+//! Antigravity 1.5.14 still exposes `list_resources`, `read_resource`, and
 //! `manage_task`. Arko’s MCP relay offers no resources, and this setup
 //! starts no Antigravity tasks for `manage_task` to manage.
 //!
 //! Usage is billed to the Google plan.
 //!
-//! With [`AntigravitySettings::profile_root`] set, a task keeps its profile,
-//! which holds the CLI's copy of the conversation, and its next run resumes
-//! the session ([`AntigravitySession`]), also in another process. A new
-//! session starts from a record of the conversation when there is no root,
-//! when the system prompt changed, after a handover, a cut back or an
-//! interrupted turn, and when the CLI can't read the saved session. The
-//! record leaves out earlier images and shortens long tool outputs.
+//! With [`AntigravitySettings::profile_root`] set, a task keeps the CLI's
+//! copy of the conversation in its profile. Its next run resumes the session
+//! ([`AntigravitySession`]) even in another process.
+//!
+//! A new session starts from a conversation record if there's no profile
+//! root, the system prompt changed or the CLI can't read the saved session.
+//! The same applies after a handover, a cut back, or an interrupted turn. The
+//! record omits earlier images and shortens long tool outputs.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

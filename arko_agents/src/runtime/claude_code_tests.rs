@@ -29,7 +29,7 @@ mod path_compat;
 #[path = "claude_code_wait_tests.rs"]
 mod waits;
 
-/// A fake CLI with its script, log and turn counter in a fresh directory.
+/// A fake CLI with its script, log, and turn counter in a fresh directory.
 struct Fake {
     dir: PathBuf,
 }
@@ -2110,7 +2110,7 @@ async fn a_branch_forks_again_after_a_failed_first_launch() {
 }
 
 /// What a tool image sink is given for a call, namely its runtime ID, Claude
-/// Code's ID, its name and its images' captions.
+/// Code's ID, its name, and its images' captions.
 type Reported = (uuid::Uuid, Option<String>, String, Vec<String>);
 
 /// Records what a tool image sink is given. It implements only
@@ -2149,10 +2149,10 @@ impl crate::tool::ToolImageSink for Images {
     }
 }
 
-/// The host's sink gets the images of an arko tool's call once (not again
-/// when Claude Code reports the result) and those of Claude Code's own
-/// `Read`, each by the call's ID in the events and Claude Code's own ID for
-/// it, and captioned alike, with the file's path and size.
+/// The host's sink gets images from an Arko tool once, even if Claude Code
+/// also reports the result. It also receives images from Claude Code's
+/// `Read`. Both use the call's event ID and Claude Code's own ID with
+/// captions showing file path and size.
 #[tokio::test]
 async fn the_host_s_sink_gets_arko_and_built_in_tool_images() {
     let fake = Fake::new(json!([[
@@ -3248,12 +3248,11 @@ async fn a_moved_task_runs_claude_codes_tools_in_its_directory() {
     assert_eq!(formatted, [json!("ls build")]);
 }
 
-/// Claude Code makes a file tool's relative path absolute from the directory
-/// it runs in, so after a move the path arrives under the session's
-/// directory. It becomes the task's, for the path policy, the host and the
-/// CLI, unless it is inside the task's directory already. A path outside the
-/// session's directory, also one that leaves it by `..`, stays as it is and
-/// is refused.
+/// Claude Code resolves relative paths against the session directory. After a
+/// move, the path policy, the host, and the CLI all need the corresponding
+/// path under the task's new directory. A path already in the new directory
+/// stays there. A path outside the session directory, even one that escapes
+/// via `..`, is left unchanged and refused.
 #[tokio::test]
 async fn a_moved_tasks_file_paths_in_the_session_directory_become_the_tasks() {
     let fake = Fake::new(json!([]));
@@ -4274,13 +4273,12 @@ async fn without_a_fallback_a_standing_refusal_pauses() {
     assert!(matches!(task.current_state, TaskState::Cancelled { .. }));
 }
 
-/// A request that fails because Claude Code can't authenticate (it isn't
-/// signed in, or its login expired or was revoked), can't bill its account
-/// or isn't allowed to make it pauses as one retrying can't fix, by the
-/// error's kind or status Claude Code reports, and another failed request pauses as retries exhausted, as
-/// before. Claude Code reports these on the first turn, not at its start
-/// (checked with Claude Code 2.1.286). The pause records the error's kind
-/// when Claude Code's report names one.
+/// Claude Code reports authentication, billing, and permission failures on
+/// the first turn rather than at startup (Claude Code 2.1.286).
+/// Authentication can fail because the user isn't signed in or the login
+/// expired or was revoked. The reported error kind or status makes these
+/// failures non-retryable. Other request failures pause after retries are
+/// exhausted. The pause records the error kind if Claude Code supplies one.
 #[tokio::test]
 async fn a_failed_login_pauses_as_non_retryable() {
     use crate::task::ErrorRecoveryCause;
@@ -8200,9 +8198,9 @@ impl crate::tool::Tool for CallsFromInside {
     }
 }
 
-/// A Claude Code agent's arko calls have the same gate as the native
-/// loop's: a tool that needs approval is refused without waiting, the
-/// turn's own tools are refused, and each nested call has its events.
+/// The same gate applies to Arko calls in Claude Code and the native loop. A
+/// nested call requiring approval is refused without waiting. The turn's own
+/// tools are refused too. Each nested call emits its own events.
 #[tokio::test]
 async fn a_claude_code_agents_calls_reach_tools_through_the_gate() {
     let fake = Fake::new(json!([[

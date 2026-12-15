@@ -86,7 +86,7 @@ pub enum ErrorRecoveryCause {
     /// Not recorded in a task saved by an older version.
     #[default]
     Unknown,
-    /// A request that may succeed later (a network, server, capacity or
+    /// A request that may succeed later (a network, server, capacity, or
     /// rate-limit error) kept failing until recovery ended. Its attempts or
     /// its elapsed budget ran out. Approving starts a new recovery.
     /// `retry_after_ms` is how long the provider asked to wait before the
@@ -95,9 +95,9 @@ pub enum ErrorRecoveryCause {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_after_ms: Option<u64>,
     },
-    /// A failure retrying unchanged can't fix. The request, a credential or
-    /// the configuration must change (for example an authentication or
-    /// invalid-request error).
+    /// Retrying the same request won't help. The request, a credential, or
+    /// the configuration must change. Examples include authentication errors
+    /// and invalid requests.
     NonRetryable,
     /// Responses the runtime couldn't use (a native-mode turn without a
     /// tool call, or output-based tool calls it couldn't read) up to the
@@ -320,7 +320,7 @@ impl From<TaskStateRepr> for TaskState {
 }
 
 impl TaskState {
-    /// Returns true if the task is in a terminal state (Completed, Failed or
+    /// Returns true if the task is in a terminal state (Completed, Failed, or
     /// Cancelled).
     pub fn is_terminal(&self) -> bool {
         matches!(
@@ -446,22 +446,26 @@ pub struct Task {
     /// rather than an error. Approving it adds no error note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub monitor_pause: bool,
-    /// Context the runtime has taken from its command channel
-    /// ([`UserCommand::InjectContext`](crate::runtime::command::UserCommand::InjectContext))
-    /// and not yet added to the conversation, in the order it was sent. It
-    /// is added, as one workflow context update, at the next safe turn
-    /// boundary, before any context sent later. A task that stops keeps here
-    /// what could not be added before it stopped, in an awaiting state (a
-    /// user message must not come between a call and its result), while a
-    /// refusal is unresolved (a pending fallback answers exactly the refused
-    /// input, and [`Task::resolve_refusal`] needs it to be the last input),
-    /// and once completed (the model has not read it). Saved so a task that
-    /// runs again still gets it. Everything that waits for the model is an
-    /// item here, in order, until the conversation records its last part
-    /// (see [`context_records`](Self::context_records)), namely a host's
-    /// injection, the turn context source's update, the user's typed notes,
-    /// an approval's message and the rest of a denial too long for its
-    /// answer. Items saved as bare text by older versions still load.
+    /// Pending context in delivery order. The runtime takes
+    /// [`UserCommand::InjectContext`](crate::runtime::command::UserCommand::InjectContext)
+    /// messages from its command channel and adds them to the conversation as
+    /// one workflow context update at the next safe turn boundary, ahead of
+    /// later context.
+    ///
+    /// A stopped task saves any pending context for its next run. Context
+    /// must wait in these cases:
+    ///
+    /// - While the task awaits a decision, a user message can't come between
+    ///   a call and its result.
+    /// - During an unresolved refusal, a fallback must answer exactly the
+    ///   refused input and [`Task::resolve_refusal`] needs it to remain last.
+    /// - After completion the model hasn't read the pending context.
+    ///
+    /// Each item stays here until the conversation records its last part (see
+    /// [`context_records`](Self::context_records)). Items include host
+    /// injections, updates from the turn context source, typed user notes,
+    /// approval messages, and the remainder of a denial too long for its
+    /// answer. Older items saved as plain text still load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_context_injections: Vec<PendingContext>,
     /// The number the latest item of the pending context took (see
@@ -520,7 +524,7 @@ pub struct Task {
     pub context_size_unknown: bool,
     /// What the task knows of its current conversation's latest completed
     /// model request, the one its prompt cache lasts from. The runtime sets
-    /// it with the request's usage, and a handover, a compaction, a cut back
+    /// it with the request's usage, and a handover, a compaction, a cut back,
     /// or a branch makes it [`RequestRecord::NoRequest`]. A task saved before
     /// it existed reads as [`RequestRecord::Unrecorded`].
     #[serde(default, skip_serializing_if = "RequestRecord::is_unrecorded")]
@@ -535,14 +539,15 @@ pub struct Task {
     /// handover starts a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_code_session: Option<String>,
-    /// The directory the Claude Code CLI runs in for the task's session,
-    /// when it differs from the task's working directory. This is the one the
-    /// session started in, which Claude Code finds it from. Set when the
-    /// task moves ([`Task::move_to`]). arko's tools and checks work in
-    /// [`current_working_directory`](Self::current_working_directory), the
-    /// CLI is given that directory too, and the runtime changes the calls of
-    /// its own tools to run there, and the paths of its file tools to be
-    /// the task's. A new session starts in the working directory.
+    /// Directory where the Claude Code CLI runs if it differs from the task's
+    /// working directory. [`Task::move_to`] preserves the original directory
+    /// so Claude Code can find the session.
+    ///
+    /// Arko's tools and checks use
+    /// [`current_working_directory`](Self::current_working_directory). The
+    /// CLI also receives that path. The runtime adjusts Claude Code's tool
+    /// calls and file paths to use the task's directory. New sessions start
+    /// there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_code_directory: Option<PathBuf>,
     /// How many messages of the conversation the Claude Code session has
@@ -556,10 +561,10 @@ pub struct Task {
     /// A handover's fresh session records the current one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_code_prompt_changed: bool,
-    /// For each message of the conversation whose entry in the Claude Code
-    /// session's transcript the runtime saw, by its index, the UUID of its
-    /// last entry there, for a model response, a turn's tool results, or the
-    /// input the task sent. [`Task::cut_back`] resumes the session at one.
+    /// UUID of the last Claude Code transcript entry observed for each
+    /// conversation message, keyed by message index. Entries cover model
+    /// responses, tool results for a turn and task input. [`Task::cut_back`]
+    /// uses an entry to resume the session.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claude_code_entries: BTreeMap<usize, String>,
     /// The entry of the Claude Code session that its next launch resumes
@@ -573,7 +578,7 @@ pub struct Task {
     pub claude_code_fork_of: Option<String>,
     /// The Antigravity session holding the conversation of a task whose
     /// model runs in Antigravity with a profile root, resumed when the task
-    /// runs again. A handover, a cut back, a branch and a failed turn drop
+    /// runs again. A handover, a cut back, a branch, and a failed turn drop
     /// it, and the next run starts a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_session: Option<crate::AntigravitySession>,
@@ -584,18 +589,21 @@ pub struct Task {
     /// agent's registered configuration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconfigured: bool,
-    /// The task's current run may end without a reply, such as a run its
-    /// host starts for news rather than for a person's message. An agent
-    /// whose reply in text ends the task
-    /// ([`ends_task_with_text`](crate::agent_config::AgentToolConfig::ends_task_with_text))
-    /// then completes it with an empty summary when the model finishes a
-    /// response with no text and no tool call, where it would otherwise get
-    /// a note asking for a reply. A response cut short at a limit, a paused
-    /// one and a stream that ended without a response still get the note. Other agents end without one by calling `complete_task`
-    /// with an empty summary. The host sets it for each run (an
-    /// arko_workflows `RunOptions::reply_optional`), and tells the agent in
-    /// its prompt, which the runtime leaves as it is. A run that resumes
-    /// from a pause or a crash keeps it.
+    /// Whether this run can end without a reply. For example, the host may
+    /// start a run to check for news rather than answer a user message.
+    ///
+    /// If
+    /// [`ends_task_with_text`](crate::agent_config::AgentToolConfig::ends_task_with_text)
+    /// applies and the model finishes a response without text or tool calls,
+    /// the task completes with an empty summary instead of getting a note
+    /// asking for a reply. Truncated or paused responses and streams ending
+    /// without a response still get the note. Other agents can call
+    /// `complete_task` with an empty summary.
+    ///
+    /// The host sets this per run (`RunOptions::reply_optional` in
+    /// arko_workflows) and tells the agent in the prompt. The runtime leaves
+    /// the prompt unchanged. A run resumed after a pause or crash keeps the
+    /// setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reply_optional: bool,
     /// The tool calls that started running and have no recorded result yet,
@@ -609,11 +617,10 @@ pub struct Task {
     /// else happens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running_tool_calls: Vec<RunningToolCall>,
-    /// The task and tool call this task runs inside, set by a host that
-    /// runs a task within another task's tool call (a workflow's delegated
-    /// agent or completion verifier), so that after a crash the host finds
-    /// the task again when it recovers that call. The runtime doesn't use
-    /// it.
+    /// Enclosing task and tool call. Hosts set this when a tool call runs
+    /// another task (for example, a delegated agent or completion verifier in
+    /// a workflow). The host can then find the task when recovering the call
+    /// after a crash. The runtime doesn't use this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<TaskParent>,
     /// The questions the agent asked with `ask_user`, namely how many, and those
@@ -653,10 +660,10 @@ fn is_zero_u64(value: &u64) -> bool {
 
 /// Access to the task's initial images.
 impl Task {
-    /// The images that go with the initial prompt, from `initial_task_images`
-    /// before the first message is written, then the images right after the
-    /// text of the conversation's first message (a fresh conversation's
-    /// first message after a handover restates the task with them).
+    /// Returns the images accompanying the initial prompt. Before the first
+    /// message is written, they come from `initial_task_images`. After that
+    /// they follow the text of the first message. A handover restates the
+    /// task with its images at the start of the new conversation.
     pub fn initial_images(&self) -> Vec<arko_ai::Image> {
         if !self.initial_task_images.is_empty() {
             return self.initial_task_images.clone();
@@ -755,7 +762,7 @@ pub(crate) fn context_image_content(
 pub struct RunningToolCall {
     /// The runtime's id of the call, as the tool
     /// ([`TaskContext::tool_call_id`](crate::tool::TaskContext::tool_call_id)),
-    /// the execution middleware and the call's events see it. A recovered
+    /// the execution middleware, and the call's events see it. A recovered
     /// call keeps it.
     pub tool_call_id: Uuid,
     /// The model's id of the call (the provider's tool-call id, or Claude
@@ -1002,25 +1009,28 @@ impl Task {
         Ok(())
     }
 
-    /// Asks the agent for a report of its work, without a handover (see
-    /// [`crate::handover`]). Its next run asks for the report with `request`,
-    /// or by default with
+    /// Requests a work report without a handover (see [`crate::handover`]).
+    /// The next run asks for the report using `request`. It defaults to
     /// [`DEFAULT_REPORT_ONLY_REQUEST`](crate::handover::DEFAULT_REPORT_ONLY_REQUEST)
-    /// (or [`DEFAULT_TEXT_REPORT_ONLY_REQUEST`](crate::handover::DEFAULT_TEXT_REPORT_ONLY_REQUEST)
-    /// where the agent gives the report as a reply), and rejects every other
-    /// tool call, `complete_task` included, until the report comes. The task
-    /// then completes with the report as its summary, and the conversation
-    /// keeps the request and the report. Context that arrives meanwhile waits
-    /// for the task's next run. An agent that compacts in Claude Code
-    /// ([`HandoverConfig::compact_in_claude_code`](crate::handover::HandoverConfig::compact_in_claude_code))
-    /// writes the report all the same, in a copy of the task's session (a
-    /// fork) that the task goes on in, and the run doesn't wait for a plan's
-    /// usage limit to reset
+    /// or
+    /// [`DEFAULT_TEXT_REPORT_ONLY_REQUEST`](crate::handover::DEFAULT_TEXT_REPORT_ONLY_REQUEST)
+    /// for a plain-text report.
+    ///
+    /// Until the report arrives the runtime rejects every other tool call,
+    /// including `complete_task`. The task then completes with the report as
+    /// its summary. Both the request and report stay in the conversation. New
+    /// context waits for the task's next run.
+    ///
+    /// An agent using
+    /// [`HandoverConfig::compact_in_claude_code`](crate::handover::HandoverConfig::compact_in_claude_code)
+    /// writes the report in a fork of its session and continues in that fork.
+    /// The run doesn't wait for a plan usage limit to reset
     /// ([`UsageLimitPolicy::WaitUntilReset`](crate::agent_config::UsageLimitPolicy::WaitUntilReset)).
-    /// It takes a task between turns, one completed, awaiting the user's
-    /// answer, or cancelled (a turn the cancellation left open is settled
-    /// first, as when the task runs again). Returns `InvalidTaskState`
-    /// otherwise, and for a `request` that is empty or over
+    ///
+    /// The task must be between turns (completed, awaiting an answer, or
+    /// cancelled). Any turn left open by cancellation is settled first as on
+    /// a restart. Returns `InvalidTaskState` for other states or if `request`
+    /// is empty or exceeds
     /// [`MAX_REPORT_REQUEST_BYTES`](crate::handover::MAX_REPORT_REQUEST_BYTES).
     pub fn request_report(&mut self, request: Option<String>) -> Result<(), ArkoAgentsError> {
         if !matches!(
@@ -1158,15 +1168,16 @@ impl Task {
         reasons
     }
 
-    /// Moves the task to working directory `directory`. Its tools work
-    /// there from its next run, and its system prompt (which may name the
-    /// directory) is written again. A Claude Code task with a session keeps
-    /// running the CLI in the session's directory, where Claude Code finds
-    /// the session ([`claude_code_directory`](Self::claude_code_directory)),
-    /// and the session gets the new prompt. The runtime changes the calls of
-    /// Claude Code's own tools (`Bash`, `Glob`, …) to run in the new
-    /// directory, and the paths of its file tools (`Read`, `Edit`, …) to be
-    /// the new directory's.
+    /// Moves the task to `directory`. Its tools use that working directory
+    /// from the next run. The runtime regenerates the system prompt because
+    /// it may name the directory.
+    ///
+    /// With an existing Claude Code session, the CLI stays in the directory
+    /// where it can find the session
+    /// ([`claude_code_directory`](Self::claude_code_directory)). The session
+    /// gets the new prompt. The runtime adjusts Claude Code's own tools
+    /// (`Bash`, `Glob`, …) to run in the new directory and updates file paths
+    /// for `Read`, `Edit`, and other file tools.
     pub fn move_to(&mut self, directory: PathBuf) {
         if directory == self.current_working_directory {
             return;
@@ -1400,7 +1411,7 @@ impl Task {
     }
 
     /// Replaces the conversation with an empty one that keeps the system
-    /// message, cache settings and model, and returns how many messages were
+    /// message, cache settings, and model, and returns how many messages were
     /// replaced. Clears what refers to the old messages (the runtime-message
     /// indices, a refused input, the ChatGPT turn state) and the user
     /// message count, and marks where the fresh conversation's usage starts.

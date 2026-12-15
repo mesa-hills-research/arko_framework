@@ -1,6 +1,6 @@
-//! Output-based tool calling, with a turn's parsed calls reported, checked and run
-//! in order or held for approval, each call's result recorded as text, and the
-//! turn's results sent as the next message.
+//! Output-based tool calling. The runtime reports and checks each parsed call
+//! in order, then runs it or holds it for approval. It records each result as
+//! text and sends the turn's results in the next message.
 
 use super::*;
 
@@ -149,14 +149,14 @@ impl AgentLoop {
         Ok(Flow::Proceed)
     }
 
-    /// The calls of an output-based turn's group. Each is checked and run
-    /// or held for approval, in order, until one ends the batch. Then, as
-    /// in native mode, a turn a call stopped answers the calls awaiting
-    /// approval and the calls it didn't reach as not run, and otherwise the
-    /// calls awaiting approval wait for it. The batch's tool errors pause
-    /// the task, and the results become the turn's message (for a batch of
-    /// a tool that can't be batched, which runs no call, the error saying
-    /// so, its announced calls rejected).
+    /// Checks an output-based group in order. Each call runs or waits for
+    /// approval until a call ends the batch. As in native mode, a stopped
+    /// turn marks pending and unreached calls as not run. Otherwise calls
+    /// that need approval wait for a decision.
+    ///
+    /// Tool errors pause the task. The results become the turn's message. If
+    /// the tool doesn't allow batching, no call runs. The error becomes the
+    /// message and the announced calls are rejected.
     async fn handle_text_group(
         &mut self,
         current_group: ToolCallGroup,
@@ -409,10 +409,9 @@ impl AgentLoop {
         calls_to_process_with_ids
     }
 
-    /// One call of an output-based turn. It is reported, then checked (a due
-    /// handover report, a tool the run doesn't offer, its paths), then run
-    /// or, if it needs approval, returned to wait for it. Its result is
-    /// recorded in the task.
+    /// Reports an output-based call, then checks for a pending handover
+    /// report, an unavailable tool, and path restrictions. Runs the call or
+    /// returns it for approval. Records the result in the task.
     async fn handle_text_call(
         &mut self,
         call: &ParsedToolCall,

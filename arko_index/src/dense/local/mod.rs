@@ -1,24 +1,27 @@
-//! Local embedding models (feature `local-embed`). [`LocalEmbedder`] runs a small
-//! code-embedding model on this machine, in pure Rust, behind the same [`Embedder`]
-//! interface as a provider, so dense and hybrid search work with no API and no
-//! per-token cost.
+//! Local embedding models (feature `local-embed`). [`LocalEmbedder`]
+//! implements the same [`Embedder`] interface as a provider. It runs a small
+//! code embedding model locally in pure Rust, so dense and hybrid search need
+//! no API and incur no per-token cost.
 //!
-//! [`MODELS`] lists the models it runs, each pinned to a Hugging Face commit with the
-//! size and SHA-256 of every file. The library reads the files from a directory
-//! ([`LocalEmbedder::load`]) and checks them. The caller fetches them. The
-//! examples download into the Hugging Face cache (`examples/support/local.rs`).
+//! [`MODELS`] pins each supported model to a Hugging Face commit and gives
+//! the size and SHA-256 of each file. Fetch the files before calling
+//! [`LocalEmbedder::load`] to read and check them. The examples download them
+//! into the Hugging Face cache (`examples/support/local.rs`).
 //!
-//! A batch of texts is tokenized with the model's own tokenizer, run through the
-//! encoder, pooled ([`Pooling`]) and normalized to unit length. A text longer than
-//! [`LocalModel::max_tokens`] is embedded in windows the model takes, each with its
-//! special tokens, and its vector is their mean weighted by the text tokens each holds,
-//! at unit length. On the CPU the texts run packed together without padding, the linear
-//! layers in int8 by default ([`Precision`]), spread over a dedicated thread pool
-//! ([`LocalEmbedder::with_threads`], by default [`threads`](crate::threads)). With the
-//! features `local-embed-gpu` (wgpu through Vulkan, Metal or DirectX 12) and `local-embed-cuda`
-//! the same models run on a GPU ([`Device`]), in `f32`, `f16` or `bf16`, in padded
-//! batches of texts of similar length. Both devices split and combine long texts the
-//! same way.
+//! The model tokenizes a batch of texts with its own tokenizer, encodes the
+//! tokens, pools the results ([`Pooling`]), and normalizes the vectors to
+//! unit length. Both the CPU and GPU split texts longer than
+//! [`LocalModel::max_tokens`] into windows that fit the model. Each window
+//! includes its own special tokens. The final vector is the mean of the
+//! window vectors weighted by text token count and normalized to unit length.
+//!
+//! - The CPU packs texts together without padding. Linear layers use int8 by
+//!   default ([`Precision`]). To size the dedicated thread pool, use
+//!   [`LocalEmbedder::with_threads`]. The default is
+//!   [`threads`](crate::threads).
+//! - On a GPU ([`Device`]), batches contain padded texts of similar length.
+//!   The same models run in `f32`, `f16`, or `bf16`. Use `local-embed-gpu`
+//!   for wgpu (Vulkan, Metal, or DirectX 12) or `local-embed-cuda` for CUDA.
 #[cfg(any(feature = "local-embed-gpu", feature = "local-embed-cuda"))]
 mod gpu;
 mod int8;
@@ -36,7 +39,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokenizers::Tokenizer;
 
-/// One file of a model, with its name in the repository, its size and SHA-256 (hex).
+/// A model file's name in the repository, size, and SHA-256 in hex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ModelFile {
@@ -46,7 +49,7 @@ pub struct ModelFile {
 }
 
 /// A model the local embedder runs. Every model has `config.json`,
-/// `tokenizer.json` and `model.safetensors`.
+/// `tokenizer.json`, and `model.safetensors`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LocalModel {
@@ -138,7 +141,7 @@ pub const JINA_CODE_V2: LocalModel = LocalModel {
 };
 
 /// The arithmetic a local model runs in. The CPU runs `int8` (the default) or `f32`.
-/// A GPU (features `local-embed-gpu` and `local-embed-cuda`) runs `f32`, `f16` or
+/// A GPU (features `local-embed-gpu` and `local-embed-cuda`) runs `f32`, `f16`, or
 /// `bf16` (CUDA only). The precision is part of the vectors' identity
 /// ([`LocalModel::descriptor`]), so an index never mixes vectors of two precisions. The
 /// device is not. `f32` vectors from the CPU and from a GPU differ only by rounding, and
@@ -146,23 +149,27 @@ pub const JINA_CODE_V2: LocalModel = LocalModel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Precision {
-    /// CPU only. The linear layers after attention (the output projection and
-    /// feed-forward layers, which hold most of the weights and work) run on integers, with
-    /// weights rotated by a block Hadamard matrix and quantized per output channel to
-    /// 7 bits at load, activations rotated the same way and quantized per token to 8
-    /// bits at run time, products summed exactly in 32-bit integers. The query, key and
-    /// value projection, attention, embeddings, layer norms, pooling and normalization
-    /// run in `f32`.
+    /// Integer arithmetic on the CPU only. The output projection and
+    /// feed-forward layers after attention do most of the work and hold most
+    /// of the weights. They use a block Hadamard matrix to rotate both
+    /// weights and activations. At load time the rotated weights are
+    /// quantized to 7 bits per output channel. At run time the rotated
+    /// activations are quantized to 8 bits per token. Products are summed
+    /// exactly in 32-bit integers.
+    ///
+    /// The query, key, and value projection, attention, embeddings, layer
+    /// norms, pooling, and normalization run in `f32`.
     #[default]
     Int8,
     /// 32-bit floats, as the model was trained.
     F32,
-    /// On a GPU only, every matrix product (the linear layers and attention's two) takes
-    /// 16-bit floats (IEEE half precision), with the weights stored in it. Layer norms,
-    /// softmax, residual sums, pooling and normalization run in `f32`.
+    /// IEEE half precision on a GPU only. Weights and all matrix products use
+    /// 16-bit floats, including the linear layers and both products in
+    /// attention. Layer norms, softmax, residual sums, pooling, and
+    /// normalization run in `f32`.
     F16,
-    /// On CUDA only, as [`F16`](Self::F16) with bfloat16, which has `f32`'s range and
-    /// fewer mantissa bits.
+    /// The same operations as [`F16`](Self::F16) in bfloat16 on CUDA only.
+    /// The range matches `f32` but the mantissa has fewer bits.
     Bf16,
 }
 
@@ -175,7 +182,7 @@ impl Precision {
         Precision::Bf16,
     ];
 
-    /// `int8`, `f32`, `f16` or `bf16`.
+    /// `int8`, `f32`, `f16`, or `bf16`.
     pub fn as_str(self) -> &'static str {
         match self {
             Precision::Int8 => "int8",
@@ -241,8 +248,9 @@ pub enum Device {
     /// The first NVIDIA GPU through CUDA (feature `local-embed-cuda`) that the
     /// driver lists (`CUDA_VISIBLE_DEVICES` picks another).
     Cuda,
-    /// A GPU through wgpu (feature `local-embed-gpu`), using Vulkan, Metal or DirectX 12,
-    /// discrete GPUs first, then integrated and virtual ones, then wgpu's CPU adapters.
+    /// A GPU through wgpu (feature `local-embed-gpu`) with Vulkan, Metal, or
+    /// DirectX 12. Tries discrete GPUs first, then integrated and virtual
+    /// GPUs, then wgpu's CPU adapters.
     Wgpu,
 }
 
@@ -256,7 +264,7 @@ impl Device {
         Device::Wgpu,
     ];
 
-    /// `auto`, `cpu`, `gpu`, `cuda` or `wgpu`.
+    /// `auto`, `cpu`, `gpu`, `cuda`, or `wgpu`.
     pub fn as_str(self) -> &'static str {
         match self {
             Device::Auto => "auto",
@@ -308,9 +316,10 @@ pub fn find(name: &str) -> Option<&'static LocalModel> {
 }
 
 impl LocalModel {
-    /// Provider `local`, the repository as the model, the pinned commit as the
-    /// revision (followed by `+int8`, `+f16` or `+bf16` for those precisions), and
-    /// input types when queries and documents get different prefixes.
+    /// Returns a descriptor with provider `local`, the repository as the
+    /// model, and the pinned commit as the revision. The revision includes a
+    /// `+int8`, `+f16`, or `+bf16` suffix for those precisions. Input types
+    /// distinguish queries from documents when their prefixes differ.
     pub fn descriptor(&self, precision: Precision) -> ModelDescriptor {
         ModelDescriptor::new("local", self.repo, self.dimensions)
             .with_input_types(self.query_prefix != self.document_prefix)
@@ -364,10 +373,11 @@ const GPU_MAX_ITEMS: usize = 1024;
 /// Forward passes' worth of tokens per [`embed`](Embedder::embed) call on a GPU.
 const GPU_REQUEST_PASSES: usize = 8;
 
-/// The request limits with `batch_tokens` per forward pass, on the CPU up to 256 texts
-/// and the larger of `batch_tokens` and the model's input per request, on a GPU up to
-/// 1,024 texts and the larger of eight passes and the model's input. No text is too
-/// long, because a longer one goes in a request of its own and is embedded in windows.
+/// Returns the request limits for `batch_tokens` tokens per forward pass. The
+/// CPU accepts up to 256 texts per request and a GPU up to 1,024. The token
+/// limit is `batch_tokens` on the CPU and eight times that on a GPU, or the
+/// model's input limit if larger. A longer text gets its own request and is
+/// embedded in windows, so there is no size limit on a single text.
 fn limits(model: &LocalModel, on_gpu: bool, batch_tokens: usize) -> EmbedLimits {
     let (items, tokens) = if on_gpu {
         (
@@ -602,7 +612,7 @@ impl LocalEmbedder {
         self.batch_tokens
     }
 
-    /// Where the model runs, for messages. Returns `CPU`, `CUDA: NAME` or
+    /// Where the model runs, for messages. Returns `CPU`, `CUDA: NAME`, or
     /// `wgpu: NAME (API, type)`.
     pub fn device(&self) -> &str {
         match &self.engine {
@@ -674,8 +684,9 @@ impl LocalEmbedder {
         }
     }
 
-    /// [`run_all`](Self::run_all) on the CPU: forward passes of at most `batch_tokens`
-    /// (one sequence may exceed it alone).
+    /// Handles the CPU case of [`run_all`](Self::run_all). Each forward pass
+    /// handles at most `batch_tokens` tokens unless a single sequence exceeds
+    /// that limit.
     fn run_cpu(&self, encoder: &Encoder, seqs: &[&[u32]]) -> Result<Vec<Vec<f32>>, Error> {
         let mut vectors = Vec::with_capacity(seqs.len());
         let mut i = 0;
@@ -739,14 +750,17 @@ impl Embedder for LocalEmbedder {
         self.model.descriptor(self.precision)
     }
 
-    /// On the CPU up to 256 texts and the larger of the batch size and the model's
-    /// input per call, on a GPU up to 1,024 texts and the larger of eight batches and
-    /// the model's input. No text is too long, because a longer one is embedded in windows.
+    /// Returns the limits per call. The CPU accepts up to 256 texts with a
+    /// token limit of one batch or the model's input limit, whichever is
+    /// larger. A GPU accepts up to 1,024 texts with the larger of eight
+    /// batches and the model's input limit. Longer texts are embedded in
+    /// windows, so any single text is accepted.
     fn limits(&self) -> EmbedLimits {
         limits(self.model, self.on_gpu(), self.batch_tokens)
     }
 
-    /// Tokens as documents, special tokens included, of the whole text.
+    /// Counts tokens in each full text as a document, including special
+    /// tokens.
     fn count_tokens(&self, texts: &[&str]) -> Result<Vec<u64>, Error> {
         Ok(self
             .encode(texts, InputKind::Document)?
@@ -755,8 +769,9 @@ impl Embedder for LocalEmbedder {
             .collect())
     }
 
-    /// One vector per text. Returns the tokens processed as `tokens`, the special
-    /// tokens and prefixes that windows repeat included (nothing is billed).
+    /// Returns one vector per text. `tokens` counts the tokens processed,
+    /// including special tokens and prefixes repeated across windows. No
+    /// tokens are billed.
     fn embed(&self, texts: &[&str], kind: InputKind) -> Result<Embedding, Error> {
         let prefix = match kind {
             InputKind::Query => &self.query_prefix,
@@ -788,7 +803,7 @@ impl Embedder for LocalEmbedder {
     }
 }
 
-/// A tokenized text, its ids and how many special tokens lead and trail them.
+/// Token IDs for one text and counts of leading and trailing special tokens.
 struct Encoded {
     ids: Vec<u32>,
     lead: usize,
@@ -863,7 +878,7 @@ impl Placement {
         self.gpu.is_some()
     }
 
-    /// The device, for messages. Returns `CPU`, `CUDA: NAME` or `wgpu: NAME (API, type)`.
+    /// The device, for messages. Returns `CPU`, `CUDA: NAME`, or `wgpu: NAME (API, type)`.
     pub fn name(&self) -> String {
         #[cfg(any(feature = "local-embed-gpu", feature = "local-embed-cuda"))]
         if let Some(choice) = &self.gpu {

@@ -81,7 +81,7 @@ pub struct WorkflowState {
     /// Absent in checkpoints from before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_budget: Option<crate::budget::PlanBudgetState>,
-    /// The background subagents, their mailboxes and the run ids handed out
+    /// The background subagents, their mailboxes, and the run ids handed out
     /// (see [`crate::subagents`]). Absent while there is nothing to record,
     /// and in checkpoints from before subagents existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,10 +109,10 @@ pub struct AgentRunRecord {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// The version of the task the checkpoint recorded, relative to the
-    /// run directory, `agents/<agent_run_id>/<content hash>.json`, or, for
-    /// a run that was running, its live file (`agents/<agent_run_id>/live.json`)
-    /// in the live checkpoint.
+    /// The saved task version relative to the run directory
+    /// (`agents/<agent_run_id>/<content hash>.json`). For a run active at the
+    /// time of a live checkpoint, this is `agents/<agent_run_id>/live.json`
+    /// instead.
     pub task_file: String,
     /// For a run that was running (status `Interrupted`), how many entries
     /// of its task's `usage_history` the checkpoint's cost ledger has

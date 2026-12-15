@@ -504,7 +504,7 @@ const QUOTA: &str =
     "Individual quota reached. Please upgrade your subscription to increase your limits.";
 
 /// Runs `fake` until the task pauses for error recovery, and returns the
-/// events, the pause's cause and the task.
+/// events, the pause's cause, and the task.
 async fn until_paused(fake: &Fake) -> (Vec<AgentEvent>, crate::ErrorRecoveryCause, Task) {
     let mut run = Run::start(fake.task(chat()));
     let events = run
@@ -619,8 +619,8 @@ async fn antigravity_holds_a_quota_until_its_prompt_ends() {
     assert_eq!(fake.logged("prompt").len(), 1, "{}", fake.log());
 }
 
-/// When agy's message gives no reset, the plan's usage does: the latest
-/// reset of the model group's windows that are used up.
+/// If agy omits the reset time, use the latest reset among the model group's
+/// exhausted plan windows.
 #[tokio::test]
 async fn antigravity_takes_a_quotas_reset_from_the_plan_usage() {
     let at = |hours: i64| {
@@ -1647,9 +1647,9 @@ impl crate::tool::Tool for NoShell {
     }
 }
 
-/// A conversation of about 250 KB like the one that went wrong: the task, a
-/// box status check that said no box is up, long checks, replies, and a
-/// request about the box that got no answer.
+/// A conversation of about 250 KB. Includes the task, a status check
+/// reporting no active box, long checks and replies, and an unanswered
+/// question about the box.
 fn long_record(task: &mut Task) {
     use arko_ai::{Content, Message, ToolCall, ToolResult};
     let messages = &mut task.conversation.messages;
@@ -1719,9 +1719,10 @@ fn long_record(task: &mut Task) {
     });
 }
 
-/// Live, on the installed `agy` signed in: Flash at low thought level gets
-/// the record above in a new session and the question that went unanswered.
-/// Run it with `cargo test -p arko_agents --lib live_antigravity -- --ignored`.
+/// Sends the conversation above and the unanswered question to Flash at low
+/// thought level in a new session. Requires an installed `agy` with an active
+/// login. Run with
+/// `cargo test -p arko_agents --lib live_antigravity -- --ignored`.
 #[tokio::test]
 #[ignore = "runs the installed Antigravity CLI on the user's plan"]
 async fn live_antigravity_answers_the_new_message_after_a_long_record() {

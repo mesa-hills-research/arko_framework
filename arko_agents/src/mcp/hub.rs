@@ -1,4 +1,4 @@
-//! [`McpHub`] holds a session's MCP servers, started, stopped, added and removed
+//! [`McpHub`] holds a session's MCP servers, started, stopped, added, and removed
 //! while it runs, and asked for their tools each time.
 
 use std::collections::{HashMap, HashSet};
@@ -96,11 +96,10 @@ impl McpToolInfo {
     }
 }
 
-/// The tool name of `server`'s tool `tool` as a tool of its own,
-/// `mcp__<server>__<tool>`, with the characters the providers don't take
-/// replaced by `_`, and cut to 64 characters ending in a hash of the full
-/// name, to stay unique. The same names every time, as conversations keep
-/// tool names.
+/// Returns the standalone name `mcp__<server>__<tool>` for `tool` on
+/// `server`. Characters providers reject become `_`. Long names are truncated
+/// to 64 characters and end in a hash of the full name for uniqueness. Names
+/// stay the same across calls because conversations retain them.
 pub fn direct_tool_name(server: &str, tool: &str) -> String {
     let clean = |text: &str| -> String {
         text.chars()
@@ -130,7 +129,7 @@ pub fn direct_tool_name(server: &str, tool: &str) -> String {
 
 /// A session's MCP servers, shared by its agents and locked inside.
 ///
-/// The hub starts, stops, adds and removes servers while the session runs,
+/// The hub starts, stops, adds, and removes servers while the session runs,
 /// and reports their state. [`tools`](Self::tools) asks the server each
 /// time, so a server that changes its tools needs no notification, and
 /// [`call`](Self::call) starts a server that isn't running first. Agents
@@ -142,7 +141,7 @@ pub fn direct_tool_name(server: &str, tool: &str) -> String {
 /// [`McpManager`](super::McpManager). Its process runs on the runtime that
 /// started it, and ends with it. A [shared](McpServerConfig::shared) server
 /// is one process for every hub of the process that names the same
-/// command, arguments and environment, on a runtime of its own. The host's
+/// command, arguments, and environment, on a runtime of its own. The host's
 /// environment and working directory count too. The process gets exactly
 /// those it was first started with, and a hub that starts the server in
 /// another environment gets a process of its own. It stops
@@ -539,11 +538,10 @@ impl McpHub {
         self.entry(name).ok()?.live.lock().unwrap().tools.clone()
     }
 
-    /// Calls `tool` on the server `server` with `arguments`, and returns its
-    /// result as [`McpTool`](super::McpTool) gives it, as text, images,
-    /// resources and structured content, a result marked `isError` as a
-    /// tool error, and cancellation sent to the server when the call is
-    /// dropped. A server that isn't running is started first.
+    /// Calls `tool` on `server` with `arguments`, starting the server first
+    /// if necessary. Returns text, images, resources, and structured content
+    /// as [`McpTool`](super::McpTool) does. A result marked `isError` becomes
+    /// a tool error. Dropping the call sends cancellation to the server.
     pub async fn call(
         &self,
         ctx: &TaskContext<'_>,

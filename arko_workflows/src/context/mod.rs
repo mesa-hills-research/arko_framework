@@ -90,7 +90,7 @@ pub struct SharedContext {
     pub(crate) registry: crate::messaging::registry::AgentRegistry,
     /// The notes posted to the agents (`Workflow::post_note`).
     pub(crate) notes: crate::notes::NoteBoard,
-    /// The background subagents, their mailboxes and their drivers.
+    /// The background subagents, their mailboxes, and their drivers.
     pub(crate) subagents: crate::subagents::Board,
     /// Whether and why the run was stopped (cancelled or aborted by a hook).
     pub(crate) run_control: Arc<crate::workflow::cancel::RunControl>,
@@ -140,12 +140,11 @@ impl SharedContext {
         Some(config)
     }
 
-    /// The model settings run `task_id` of `agent` works with, which may
-    /// not be the agent's registered ones
-    /// ([`RunOptions::config`](crate::RunOptions::config)), as it last
-    /// started, went on or was handed over, else as its recorded result
-    /// saved them (a run restored from a checkpoint), else the registered
-    /// ones.
+    /// Returns the model settings for run `task_id` of `agent`. These can
+    /// differ from the registered settings
+    /// ([`RunOptions::config`](crate::RunOptions::config)). Uses the latest
+    /// start, continuation, or handover. For a restored run, falls back to
+    /// the recorded result and then the registered settings.
     pub(crate) fn run_llm_config(
         &self,
         agent: &str,
@@ -163,9 +162,9 @@ impl SharedContext {
         recorded.or_else(|| Some(self.agent_configs.get(agent)?.llm_config.clone()))
     }
 
-    /// The models `agent`'s runs work with, as they last started, went on
-    /// or were handed over, else as their recorded results saved them (runs
-    /// restored from a checkpoint that haven't run again).
+    /// Returns the models used by runs of `agent` as of the last start,
+    /// continuation, or handover. For runs restored from a checkpoint that
+    /// haven't run again, uses the models saved in the results.
     pub(crate) fn run_models_of(&self, agent: &str) -> Vec<arko_ai::Model> {
         let (live, mut models): (std::collections::HashSet<uuid::Uuid>, Vec<arko_ai::Model>) = {
             let configs = self.run_llm_configs.read();
@@ -189,8 +188,8 @@ impl SharedContext {
         models
     }
 
-    /// Records the model settings run `task_id` of `agent` works with, as
-    /// it starts, goes on or is handed over, for
+    /// Records the model settings for run `task_id` of `agent` when it
+    /// starts, continues, or hands over. See
     /// [`run_llm_config`](Self::run_llm_config).
     pub(crate) fn note_run_llm_config(
         &self,

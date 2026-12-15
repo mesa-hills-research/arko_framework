@@ -7,7 +7,7 @@
 //!
 //! Models can be overridden with `OPENROUTER_LIVE_CLAUDE`,
 //! `OPENROUTER_LIVE_OLD_CLAUDE`, `OPENROUTER_LIVE_GEMINI`,
-//! `OPENROUTER_LIVE_GPT5` and `OPENROUTER_LIVE_GPT6`. Each test prints what
+//! `OPENROUTER_LIVE_GPT5`, and `OPENROUTER_LIVE_GPT6`. Each test prints what
 //! it observed (`--nocapture`) so undocumented behavior can be recorded.
 
 use super::*;
@@ -429,7 +429,7 @@ async fn older_claude_accepts_effort_without_max_tokens() {
     );
 }
 
-/// The catalog lists `parallel_tool_calls` for few models (not Claude, GPT
+/// The catalog lists `parallel_tool_calls` for few models (not Claude, GPT,
 /// or Gemini), so check that `false` still reaches them rather than being
 /// dropped, since agents rely on it.
 #[tokio::test]

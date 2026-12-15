@@ -418,12 +418,14 @@ impl RunShell {
     }
 }
 
-/// The environment of a spike's shell. Git looks for a repository no higher
-/// than the spikes' folder, so a git command outside a scratch crate's toy
-/// repository fails rather than acting on a repository around the state
-/// directory (`--state-dir` can put it inside the user's). git never looks
-/// in a ceiling directory or above it, except when it starts in the ceiling
-/// itself, so the ceiling is the folder above the spikes'.
+/// Sets a spike's shell environment. Git should search no higher than the
+/// spikes folder. Otherwise, if `--state-dir` is inside a user's repository,
+/// a command outside the scratch crate's toy repository could act on the
+/// user's repository.
+///
+/// Git doesn't search the ceiling directory or above it unless it starts in
+/// the ceiling directory itself. Set the ceiling to the parent of the spikes
+/// folder.
 pub fn spike_environment(spike_root: &Path) -> Vec<(String, String)> {
     let ceiling = spike_root.parent().unwrap_or(spike_root);
     vec![(
@@ -548,7 +550,7 @@ pub fn command_rules(spike_root: Option<&Path>) -> Vec<CommandRule> {
     .into_iter()
     .map(|pattern| CommandRule::allow(pattern).because(VERSION_CONTROL))
     .collect();
-    // `log`, `diff` and `show` write files with `--output`.
+    // `log`, `diff`, and `show` write files with `--output`.
     rules.push(CommandRule::deny("git * --output* *").because(
         "`--output` writes a file, which the forge's read-only git doesn't do: read the output from the command instead.",
     ));

@@ -49,7 +49,7 @@ pub struct Conversation {
     /// so restored conversations continue to reach the same cache lineage
     /// (conversations saved with an older key form keep theirs). OpenAI
     /// requests send it as `prompt_cache_key`. ChatGPT OAuth requests also
-    /// send it as the `session-id`, `thread-id` and `x-client-request-id`
+    /// send it as the `session-id`, `thread-id`, and `x-client-request-id`
     /// headers, since the ChatGPT backend derives cache affinity from
     /// `session-id`. OpenRouter always receives it as `session_id` (its
     /// sticky-routing key, at most 256 characters) and, with caching enabled,
@@ -66,21 +66,20 @@ pub struct Conversation {
     ///
     /// A turn starts at a user message that holds no tool results. Adding
     /// one with [`add_user_message`](Self::add_user_message),
-    /// [`add_user_message_with_image`](Self::add_user_message_with_image) or
+    /// [`add_user_message_with_image`](Self::add_user_message_with_image), or
     /// [`add_user_message_with_contents`](Self::add_user_message_with_contents)
     /// clears the token. [`add_tool_results`](Self::add_tool_results) and
     /// [`add_tool_results_with_text`](Self::add_tool_results_with_text) keep
     /// it.
     ///
-    /// When `messages` is edited directly, the token is echoed only while
-    /// the turn's starting message is still the last user message without
-    /// tool results, at the same index and with the same serialized form
+    /// After a direct edit to `messages`, the client echoes the token only if
+    /// the turn's first message is still the last user message without tool
+    /// results. The message must have the same index and serialized form
     /// ([`OpenAITurnState::turn_start`] and
-    /// [`OpenAITurnState::turn_start_fingerprint`]). Pushing a new user
-    /// message, or rewinding and pushing a different one at the same index,
-    /// drops it. Rewinding to the unchanged starting message (a retry of the
-    /// turn) keeps it. Serialized so a task resumed mid-turn keeps its
-    /// routing.
+    /// [`OpenAITurnState::turn_start_fingerprint`]). Adding a new user
+    /// message or replacing the original after a rewind drops the token.
+    /// Rewinding to the unchanged message to retry the turn keeps it. The
+    /// serialized token preserves routing when a task resumes mid-turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_turn_state: Option<OpenAITurnState>,
 }
@@ -404,7 +403,7 @@ impl Conversation {
     }
 
     /// Replaces the output of the tool result for `call_id` with
-    /// `replacement`, keeping its call id, name and error flag, so the call
+    /// `replacement`, keeping its call id, name, and error flag, so the call
     /// and its result stay paired. Returns the index of the message holding
     /// it. Messages after it are kept. Truncate `messages` to drop them.
     ///

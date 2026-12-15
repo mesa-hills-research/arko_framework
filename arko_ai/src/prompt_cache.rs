@@ -4,9 +4,7 @@
 //! request that hits it restarts the clock. Anthropic says "the cache is
 //! refreshed for no additional cost each time the cached content is used".
 //! OpenAI says "Reusing the prefix refreshes its lifetime without another
-//! cache-write charge." An agent that makes a request before the lifetime
-//! runs out therefore keeps its prompt cached however long it stays idle in
-//! between requests.
+//! cache-write charge."
 //!
 //! The reported lifetimes follow these sources and defaults:
 //! - Anthropic documents caching at <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>
@@ -135,13 +133,13 @@ impl AnthropicCacheTtl {
 ///   sent. Otherwise the lifetime of [`GenerationConfig::claude_cache_ttl`]
 ///   (from `anthropic_cache_ttl` or `long_prompt_cache`), 5 minutes by
 ///   default.
-/// - OpenAI with an API key returns [`OPENAI_STANDARD_PROMPT_CACHE_LIFETIME`],
-///   30 minutes, on GPT-5.6 and later, or
-///   [`OPENAI_EXTENDED_PROMPT_CACHE_LIFETIME`], 12 hours, with
-///   [`GenerationConfig::long_prompt_cache`] on. It returns `Disabled` there
-///   with caching off (explicit mode without breakpoints). Earlier models return
-///   [`OPENAI_PROMPT_CACHE_LIFETIME`], a conservative 5 minutes. They cache
-///   automatically, so turning caching off doesn't change them.
+/// - With an OpenAI API key, GPT-5.6 and later return
+///   [`OPENAI_STANDARD_PROMPT_CACHE_LIFETIME`] (30 minutes) or
+///   [`OPENAI_EXTENDED_PROMPT_CACHE_LIFETIME`] (12 hours) with
+///   [`GenerationConfig::long_prompt_cache`] enabled. Turning caching off
+///   returns `Disabled` for these models (explicit mode without breakpoints).
+///   Earlier models return [`OPENAI_PROMPT_CACHE_LIFETIME`] (a conservative 5
+///   minutes). They cache automatically even with caching turned off.
 /// - OpenAI over ChatGPT OAuth returns [`CHATGPT_OAUTH_PROMPT_CACHE_LIFETIME`], 30
 ///   minutes, on every model. The backend caches implicitly, so turning
 ///   caching off doesn't change it.

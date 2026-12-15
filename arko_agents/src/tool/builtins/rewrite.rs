@@ -1,41 +1,41 @@
 //! Replacing a file a person or a tool edits, in one step, without changing
 //! who can read or write it.
 //!
-//! The new content goes to a new file beside the old one, which then takes
-//! the old file's place, with a rename on Unix and `ReplaceFileW` on Windows.
-//! An error or a crash leaves the old file as it was. The new file is given
-//! the old one's properties before any content is written. A file is
-//! replaced only when every property observed of it is one this keeps or
-//! knowingly ignores, and anything else, a property that can't be read
-//! included, refuses the edit and leaves the file as it was
-//! ([`RewriteError::Kept`]).
+//! Writes a new file beside the original and replaces the original with a
+//! rename on Unix or `ReplaceFileW` on Windows. An error or crash leaves the
+//! old file intact. The new file receives the original's properties before
+//! any content is written.
 //!
-//! | System | Property | Kept, ignored or refused |
+//! Every observed property must be preserved or explicitly ignored. Any other
+//! property, including one that can't be read, prevents the edit and leaves
+//! the original untouched ([`RewriteError::Kept`]).
+//!
+//! | System | Property | Kept, ignored, or refused |
 //! |---|---|---|
 //! | All | Type | A regular file is kept. A symbolic link is followed, so the file it names is replaced and the link stays. |
-//! | All | Write access | Refused unless the file opens for writing, as a write in place needs (a read-only, immutable or append-only file). |
+//! | All | Write access | Refused unless the file opens for writing as for an in-place edit. This rules out read-only, immutable, and append-only files. |
 //! | All | Hard links | One is kept. More are refused, since a new file would leave the others with the old content. |
-//! | All | Times, file ID, other processes' open handles and locks | Ignored. An edit changes the times, and the handles keep the old file, which is the point of a swap. |
-//! | Unix | Owner | Kept when the new file, which the process owns, has it. Otherwise refused. |
+//! | All | Times, file ID, and other processes' open handles and locks | Ignored. The edit changes the times. Open handles still refer to the old file after the swap. |
+//! | Unix | Owner | Kept if the new file already has the original owner (the process owns the new file). Otherwise refused. |
 //! | Unix | Group | Kept with `fchown`. Refused when that fails. |
 //! | Unix | Permissions and the sticky bit | Kept with `fchmod`, before any content (until then the new file is readable by its owner alone). |
 //! | Unix | Setuid and setgid bits | Refused, since writing a file can clear them. |
-//! | Linux | Extended attributes `user.*`, the ACL (`system.posix_acl_access`) and the SELinux label (`security.selinux`) | Kept by copying them, or by taking them off the new file when it has them and the old one doesn't (a directory's default ACL). Refused when that fails. |
+//! | Linux | Extended attributes `user.*`, the ACL (`system.posix_acl_access`), and the SELinux label (`security.selinux`) | Kept by copying them. Any present only on the new file (like a directory's default ACL) are removed. Failure to copy or remove one prevents the edit. |
 //! | Linux | Any other extended attribute | Refused (`trusted.*`, `security.capability`, `security.ima`, NFS and rich ACLs, and any yet unknown). |
-//! | Linux | Inode flags noatime, nodump, sync, nocow, compress and nocompress | Kept with `FS_IOC_SETFLAGS` on the empty new file, and checked. |
-//! | Linux | Inode flags extents, inline data, huge file and EOF blocks | Ignored, since they are how the file system lays the file out. |
+//! | Linux | Inode flags noatime, nodump, sync, nocow, compress, and nocompress | Kept with `FS_IOC_SETFLAGS` on the empty new file and checked. |
+//! | Linux | Inode flags extents, inline data, huge file, and EOF blocks | Ignored because they describe the filesystem layout. |
 //! | Linux | The encrypt flag (fscrypt) | Kept when the new file has it from its directory. Otherwise refused. |
 //! | Linux | Any other inode flag | Refused. |
-//! | macOS | Extended attributes | Kept by copying each, and taking off those the old file lacks. `com.apple.provenance`, which the system manages and which grants no access, is ignored where it can't be set or taken off. Any other failure is refused. |
+//! | macOS | Extended attributes | Kept by copying each and removing any absent from the old file. The system manages `com.apple.provenance` and it grants no access. If it can't be set or removed, it's ignored. Any other failure prevents the edit. |
 //! | macOS | An ACL | Refused, on the old file or the new one. |
 //! | macOS | File flags hidden and nodump | Kept with `fchflags`. |
 //! | macOS | File flags compressed and tracked | Ignored. One is how the file is stored, and the other tracks a document's identity and grants no access. |
 //! | macOS | Any other file flag | Refused. |
-//! | Windows | Owner, group and DACL | Kept. The new file is created with them, its rules made its own and protected from the directory's, and `ReplaceFileW` gives it the old file's whole security descriptor. An owner the process can't give is refused. |
-//! | Windows | Mandatory labels, central access policies, resource attributes, access filters and process trust labels | Refused, as is a failure to read them or a system that can't. |
-//! | Windows | Audit rules | Ignored, and an edit may drop them. Reading them needs a privilege the process doesn't have, and they grant no access, so a save can't widen who reads the file. |
-//! | Windows | Attributes hidden, system, not content indexed, archive and normal | Kept by `ReplaceFileW`. |
-//! | Windows | Any other attribute | Refused, among them encrypted, compressed, sparse, a reparse point, offline, temporary, integrity stream, no scrub data, extended attributes, and a cloud file's pinned, unpinned and recall attributes. |
+//! | Windows | Owner, group, and DACL | Kept. The new file gets its own rules protected from inheritance at creation. `ReplaceFileW` gives it the original's full security descriptor. An owner the process can't set prevents the edit. |
+//! | Windows | Mandatory labels, central access policies, resource attributes, access filters, and process trust labels | Refused. Failure or lack of support for reading them also prevents the edit. |
+//! | Windows | Audit rules | Ignored. An edit may drop them. Reading them requires a privilege the process lacks. They grant no access, so dropping them can't expand read access. |
+//! | Windows | Attributes hidden, system, not content indexed, archive, and normal | Kept by `ReplaceFileW`. |
+//! | Windows | Any other attribute | Refused. Examples include encrypted, compressed, sparse, a reparse point, offline, temporary, integrity stream, no scrub data, extended attributes, and a cloud file's pinned, unpinned, and recall attributes. |
 //! | Windows | Named data streams | Refused. |
 //! | Other Unix systems | Everything | Refused, since their ACLs and attributes aren't read. |
 
@@ -141,8 +141,9 @@ mod system {
             .open(path)
     }
 
-    /// Gives `new`, still empty, the owner, group, extended attributes, flags
-    /// and permissions of `original`, or says why it can't have them.
+    /// Preserves the owner, group, extended attributes, flags, and
+    /// permissions of `original` on the empty file `new`. Returns an error if
+    /// any of these can't be preserved.
     pub(super) fn give_properties(original: &File, new: &File) -> Result<(), RewriteError> {
         use std::os::unix::fs::MetadataExt;
         let (was, made) = (original.metadata()?, new.metadata()?);
@@ -177,9 +178,9 @@ mod system {
         use std::fs::File;
         use std::os::fd::AsRawFd;
 
-        /// noatime, nodump, sync, nocow, compress and nocompress.
+        /// noatime, nodump, sync, nocow, compress, and nocompress.
         const KEPT: c_int = 0x80 | 0x40 | 0x8 | 0x0080_0000 | 0x4 | 0x400;
-        /// extents, inline data, huge file and EOF blocks.
+        /// extents, inline data, huge file, and EOF blocks.
         const LAYOUT: c_int = 0x0008_0000 | 0x1000_0000 | 0x0004_0000 | 0x0040_0000;
         /// fscrypt's, which only the directory gives.
         const ENCRYPTED: c_int = 0x800;
@@ -581,7 +582,7 @@ mod system {
             )));
         }
         // Labels, central access policies, resource attributes, access
-        // filters and trust labels, each read through its own flag. (Audit
+        // filters, and trust labels, each read through its own flag. (Audit
         // rules need a privilege.)
         let mut descriptor = security_of(
             target,
@@ -723,7 +724,7 @@ mod system {
         }
     }
 
-    /// A new, empty file at `path` with the owner, group and DACL of the file
+    /// A new, empty file at `path` with the owner, group, and DACL of the file
     /// at `like` from the start, so it is never open to more than `like` is.
     /// The DACL's rules are made the file's own and protected from the
     /// directory's, which would otherwise be added to them.
@@ -772,7 +773,7 @@ mod system {
         Ok(unsafe { File::from_raw_handle(handle) })
     }
 
-    /// The new file has the old one's owner, group and DACL from
+    /// The new file has the old one's owner, group, and DACL from
     /// [`create`], and `ReplaceFileW` gives it the old one's whole security
     /// descriptor and attributes as it takes its place.
     pub(super) fn give_properties(_original: &File, _new: &File) -> Result<(), RewriteError> {
@@ -894,7 +895,7 @@ mod tests {
         assert_eq!(folder.names(), ["file.txt", "link.txt"]);
     }
 
-    /// The group, permissions and extended attributes stay, and a
+    /// The group, permissions, and extended attributes stay, and a
     /// private file's new content is never readable by others, since the
     /// new file has them before any of it is written.
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -1210,7 +1211,7 @@ mod tests {
     }
 
     /// On Windows the hidden attribute stays, and a file with a named data
-    /// stream, a compressed one and an encrypted one are refused and left
+    /// stream, a compressed one, and an encrypted one are refused and left
     /// as they were.
     #[cfg(windows)]
     #[test]

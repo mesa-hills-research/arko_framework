@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 /// The environment variable [`StopAwareCommand`] sets for its child to name
 /// the stop file, which exists once the task is stopping. A script
-/// checks it between units of work, saves its state and exits, for example
+/// checks it between units of work, saves its state, and exits, for example
 /// `os.path.exists(os.environ["ARKO_STOP_FILE"])` in Python.
 pub const STOP_FILE_ENV: &str = "ARKO_STOP_FILE";
 
@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(output.stopped, None);
     }
 
-    /// The child sees the stop file, saves its state and exits within the
+    /// The child sees the stop file, saves its state, and exits within the
     /// grace.
     #[cfg(unix)]
     #[tokio::test]
@@ -811,7 +811,7 @@ mod tests {
 
     /// The child process of
     /// [`kill_stop_aware_commands_kills_the_children_before_an_exit`]. It runs
-    /// a command that starts a long process, kills the commands and exits
+    /// a command that starts a long process, kills the commands, and exits
     /// at once (with status 7). Does nothing in a normal test run.
     #[cfg(unix)]
     #[tokio::test]

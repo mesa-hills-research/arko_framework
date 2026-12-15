@@ -1,7 +1,6 @@
-//! Running tool calls, in either tool calling mode, with their runs and groups,
-//! stops while they run, the execution middleware's decisions, tool errors
-//! under the tool-error policy and the batch's pause, path checks, result
-//! events, and the wait for calls' approval.
+//! Tool execution in both calling modes. Handles calls and groups, stops
+//! during execution, middleware decisions, path checks, approval waits, and
+//! result events. Applies the tool-error policy and handles batch pauses.
 
 use super::*;
 
@@ -602,11 +601,11 @@ impl AgentLoop {
         .await
     }
 
-    /// Why a call of the turn was not run once the task stopped at an
-    /// earlier call, because it failed on a tool error, a middleware failed or
-    /// cancelled it (a workflow's cancellation gives "This call was not run:
-    /// Workflow cancelled."), it was cancelled or suspended while calls ran,
-    /// or the turn otherwise ended.
+    /// Explains why a call didn't run after the task stopped at an earlier
+    /// call. A tool error can fail the task or middleware can fail or cancel
+    /// it. The task may also be cancelled or suspended during calls or the
+    /// turn may otherwise end. Workflow cancellation gives "This call was not
+    /// run: Workflow cancelled."
     pub(super) fn not_run_after_stop(&self) -> String {
         if self.stop_requested && !self.task.current_state.is_terminal() {
             return TASK_SUSPENDED_CALL.to_string();

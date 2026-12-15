@@ -1,15 +1,18 @@
 //! Measures prompt-cache behavior on the ChatGPT OAuth (Codex backend) path.
 //!
-//! Runs several agent-like tool-loop conversations in parallel, traces every
-//! call with [`RequestTrace`], and summarizes cache hits per conversation.
-//! The key metric is `prev_found`, the share of calls whose cached prefix
-//! covers the previous request of the same conversation (within 1,024
-//! tokens), which reflects whether requests reach the server holding that
-//! conversation's cache. Raw hit rates depend on run length (every call adds
-//! uncacheable tokens), so the summary also reports the `ceiling` (the share
-//! of input the previous call of the conversation could have cached),
-//! `efficiency` (hit rate / ceiling) and `prev_input_cached` (how much of the
-//! previous call's input was cached).
+//! Runs several agent-like tool loops in parallel, traces each call with
+//! [`RequestTrace`], and summarizes prompt-cache hits per conversation.
+//!
+//! `prev_found` measures how often the cached prefix covers the preceding
+//! request in the same conversation to within 1,024 tokens. It indicates
+//! whether requests reach the server holding the conversation's cache.
+//!
+//! Each call adds uncacheable tokens, so raw hit rates depend on run length.
+//! The summary also reports:
+//!
+//! - `ceiling`, the share of input the preceding call could have cached.
+//! - `efficiency`, the hit rate divided by that ceiling.
+//! - `prev_input_cached`, how much of the preceding call's input was cached.
 //!
 //! Credentials come from `~/.codex/auth.json` (`$CODEX_HOME/auth.json`, or
 //! `--auth-file`), kept in step with the file by arko_ai's
@@ -50,7 +53,7 @@
 //!
 //! A short-term rate limit (HTTP 429 that isn't a plan or quota limit) is
 //! retried after its `Retry-After` delay, up to three times per call, and every
-//! attempt is traced. Plan limits, 401 and 403 stop every conversation.
+//! attempt is traced. Plan limits, 401, and 403 stop every conversation.
 
 use arko_ai::{
     ChatGptOAuthCredentials, ChatGptOAuthStore, CodexAuthFile, CodexAuthStore, Content, Error,
@@ -821,7 +824,7 @@ fn rate_limit_delay(hint: Option<Duration>, sample: u64) -> Duration {
 }
 
 // ---------------------------------------------------------------------------
-// Workload (deterministic instructions, tools, task and tool results).
+// Workload (deterministic instructions, tools, task, and tool results).
 
 fn instructions() -> String {
     let mut text = String::from(
@@ -1031,13 +1034,14 @@ fn parse_effort(value: &str) -> Result<OpenAIEffort, String> {
 // ---------------------------------------------------------------------------
 // Credentials come from ~/.codex/auth.json through arko_ai's `CodexAuthStore`.
 //
-// ChatGPT refresh tokens rotate. Once a refresh succeeds, the previous refresh
-// token no longer works, and Codex, which shares the file, is signed out
-// unless the new tokens reach it. The client's credential store re-reads the
-// file before every refresh (the probe's own, or the provider's after a 401),
-// adopting tokens Codex refreshed in the meantime, and saves rotated tokens
-// as soon as the refresh succeeds, before any wait. Rotated tokens it can't
-// save go to a private recovery file next to auth.json, and the run stops.
+// A ChatGPT refresh invalidates the previous refresh token. Codex shares the
+// file and loses its login unless it gets the new tokens. Before each refresh
+// (by the probe or by the provider after a 401), the client store rereads the
+// file and adopts any tokens Codex refreshed.
+//
+// Save rotated tokens immediately after a successful refresh, before waiting.
+// If a save fails, the tokens go to a private recovery file beside
+// `auth.json` and the run stops.
 
 /// Refresh when the access token expires within this margin.
 const REFRESH_MARGIN: Duration = Duration::from_secs(300);

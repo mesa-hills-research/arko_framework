@@ -615,10 +615,10 @@ fn results_message(conversation: &ai::Conversation, call_id: &str) -> usize {
         .unwrap()
 }
 
-/// L4. Context taken while a native turn awaits approval is saved with the
-/// suspended task, and after a save, a load and the approval it goes into
-/// the conversation right after the turn's results, before context sent
-/// later, once.
+/// L4. The suspended task retains context received while a native turn awaits
+/// approval. After a save, reload, and approval, the context appears once in
+/// the conversation. It follows the turn's results and precedes any later
+/// context.
 #[tokio::test]
 async fn context_taken_during_an_approval_wait_follows_the_results_after_a_resume() {
     let workspace = workspace();

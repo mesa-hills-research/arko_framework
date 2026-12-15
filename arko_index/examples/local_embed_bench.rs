@@ -6,7 +6,7 @@
 //! two precisions it also compares their vectors, using the cosine similarity of each
 //! text's two vectors. With `--index STATE` it then builds an index2 with the model
 //! (in the first precision, at the last thread count) and prints the size of the
-//! state, namely the lexical index, the vectors and the embedding cache.
+//! state, namely the lexical index, the vectors, and the embedding cache.
 //!
 //! ```sh
 //! cargo run --release -p arko_index --features local-embed --example local_embed_bench -- \

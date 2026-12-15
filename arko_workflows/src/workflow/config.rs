@@ -35,7 +35,7 @@ impl SupportedPlatform {
 }
 
 /// Something outside the workflow it needs or uses, such as a program it runs, a
-/// service or a login. [`WorkflowMetadata::missing_dependencies`] checks the
+/// service, or a login. [`WorkflowMetadata::missing_dependencies`] checks the
 /// ones that name an `executable`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkflowDependency {

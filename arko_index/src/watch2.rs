@@ -1,6 +1,7 @@
-//! A Linux watcher using inotify events and metadata
-//! reconciliation decide *which* files to look at. Per-file records and an
-//! append-only journal make each commit proportional to the change, not the repo.
+//! The Linux watcher uses inotify events and metadata reconciliation to
+//! decide which files to check. Per-file records and an append-only journal
+//! keep the cost of each commit proportional to the change rather than the
+//! repository.
 //!
 //! The durability model has the same guarantees as `watch.rs`, with different storage:
 //! * `watch2.snap` is a full checkpoint written atomically (tmp, fsync, rename, fsync dir).
@@ -18,17 +19,24 @@
 //!   Replay skips records already folded into the checkpoint and ignores a torn tail.
 //!   A delta is stored as the (old, new) record versions of the files it covers and
 //!   rendered from the store when delivered, with the same per-file diff as before.
-//! * Startup (and inotify queue overflow, and any directory-level event) runs a full
-//!   reconciliation walks and stats every file. A file is re-read and re-hashed only if
-//!   its (size, mtime, ctime, inode, device) differ from the record or the record is
-//!   "racy" (ctime within RACY_NS of when it was hashed, the racy-git rule), so
-//!   same-size, mtime-restoring edits are still found (they change ctime).
-//! * File events re-list only the affected directories (their direct files), walking
-//!   from the root so every file selection rule applies exactly as in a full walk.
-//! * Rule changes. A `CACHEDIR.TAG` event (also in an excluded, tagged directory, which
-//!   keeps a watch for its tag only) and, when ignore files are honoured, a
-//!   `.gitignore`/`.ignore` event or a change of `.git/info/exclude` (each `.git/info`
-//!   directory gets a watch for that file only) run a full reconciliation.
+//!
+//! A full reconciliation walks the tree and calls `stat` on every file. It
+//! runs at startup, after an inotify queue overflow, and on any
+//! directory-level event. The watcher reads and hashes a file again only if
+//! its size, mtime, ctime, inode, or device has changed or if the record is
+//! "racy". The racy-git rule treats a record as racy when ctime is within
+//! `RACY_NS` of the time the file was hashed. An edit that preserves size and
+//! restores mtime still changes ctime, so the watcher detects it.
+//!
+//! File events cause the watcher to list only the files directly in each
+//! affected directory. The walk starts at the root so the same file selection
+//! rules apply as in a full walk.
+//!
+//! A `CACHEDIR.TAG` event triggers a full reconciliation even in an excluded
+//! directory. The watcher monitors only the tag in these directories. If
+//! ignore files apply, events for `.gitignore` or `.ignore` and changes to
+//! `.git/info/exclude` also trigger a full reconciliation. In each
+//! `.git/info` directory the watcher monitors only `exclude`.
 use crate::{
     bench_v1::{Chunk, Delta, Error, Options},
     files,
@@ -181,9 +189,10 @@ struct Record {
 
 // ---- Record store entries ----
 //
-// One file version = its chunks, each as: u32 LE JSON length, u8 id length,
-// 32-byte SHA-256 of the chunk's raw source bytes, then the Chunk's JSON exactly as
-// serde_json writes it. The id is `json[7..7 + id length]` (`{"id":"<id>",...`).
+// Each file version stores its chunks. Each chunk starts with the JSON length
+// (u32 LE), ID length (u8), and SHA-256 of the raw source bytes (32 bytes).
+// The exact `serde_json` output for `Chunk` follows. The ID is
+// `json[7..7 + id length]` (`{"id":"<id>",...`).
 const HEAD: usize = 4 + 1 + 32;
 const ID_AT: usize = 7;
 
@@ -360,9 +369,9 @@ impl Store {
     }
 }
 
-/// Writes `d` exactly as `serde_json::to_writer(&Delta)` followed by a newline:
-/// `{"sequence":N,"added":[..],"removed":[..],"changed":[..]}`, each list in path
-/// order (files) then chunk order.
+/// Writes `d` exactly as `serde_json::to_writer(&Delta)` followed by a
+/// newline. Each list is in file path order, then chunk order. The JSON
+/// format is `{"sequence":N,"added":[..],"removed":[..],"changed":[..]}`.
 fn write_delta(store: &Store, d: &PendingDelta, out: &mut dyn Write) -> Result<(), Error> {
     write!(out, "{{\"sequence\":{},\"added\":[", d.sequence)?;
     for (pass, opening) in ["", "],\"removed\":[", "],\"changed\":["]
@@ -634,8 +643,8 @@ fn release_memory() {
 /// record, with the encoded chunks if its content hash changed.
 type Update = Option<(FileRec, Option<Vec<u8>>)>;
 
-/// A candidate's index, [`Update`] and report entry if it was skipped, and, when it was
-/// chunked, its parse warning (`Some(None)` means none).
+/// A candidate index and [`Update`]. Skipped files include a report entry.
+/// Chunked files include a parse warning (`Some(None)` means no warning).
 type CandidateRead = (usize, Update, Option<Skipped>, Option<Option<String>>);
 
 impl Watcher2 {
@@ -993,7 +1002,7 @@ impl Watcher2 {
                         }
                     }
                     self.ino.trigger_only = trigger_only;
-                    // Directories no longer walked (now ignored, excluded or gone).
+                    // Directories no longer walked (now ignored, excluded, or gone).
                     let stale: Vec<i32> = self
                         .ino
                         .wd_dir
@@ -1116,7 +1125,7 @@ impl Watcher2 {
             },
         )?;
         self.stats.insert("last_stat_s", t.elapsed().as_secs_f64());
-        // 3. Read, hash and (only if the hash changed) chunk the candidates in parallel.
+        // 3. Read, hash, and (only if the hash changed) chunk the candidates in parallel.
         //    New records go to the store in candidate order, and each file's diff against
         //    its previous version is computed as it arrives (only "is it empty" is kept).
         let t = Instant::now();
@@ -1245,12 +1254,15 @@ impl Watcher2 {
                 ack: None,
             })?;
         }
-        // 5. The report. A full pass replaces it, and a re-listing replaces the entries of
-        // the files directly inside the re-listed directories and of the files it read
-        // (directory entries change only through full passes, which every directory
-        // event, tag change and, when honoured, ignore-file change triggers).
-        // Updated in place (no copy of a large report per batch), and `report.json` is
-        // written by the next `next_change` call, after this batch's delta is delivered.
+        // 5. Update the report in place to avoid copying it for every batch.
+        //    A full pass replaces the entire report. A partial pass replaces
+        //    entries for files directly in the listed directories and for
+        //    files it read. Only full passes update directory entries.
+        //    Directory events, tag changes, and changes to active ignore
+        //    files trigger full passes.
+        //
+        // The next `next_change` call writes `report.json` after delivering
+        // this batch's delta.
         let files = self.snap.files.len() as u64;
         match dirs {
             None => {

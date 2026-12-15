@@ -524,11 +524,10 @@ impl BudgetManager {
         (limit != NO_LIMIT).then(|| limit as f64 / COST_SCALE)
     }
 
-    /// Each agent's running totals, including what its model calls were billed, what
-    /// they would have cost at list prices, their tokens and their count.
-    /// Kept as costs are added (and rebuilt from the ledger on resume), so a
-    /// host reading them often doesn't copy the whole ledger. Manual costs
-    /// belong to no agent and aren't in them.
+    /// Returns each agent's running totals for billed costs, list prices,
+    /// tokens, and model calls. Manual costs have no agent and are excluded.
+    /// The totals update as costs come in and are rebuilt from the ledger on
+    /// resume. Frequent reads don't copy the whole ledger.
     pub fn totals_by_agent(&self) -> BTreeMap<String, CostTotals> {
         self.agent_totals.lock().clone()
     }
@@ -602,7 +601,7 @@ mod tests {
     }
 
     /// Each agent's totals add its calls up as they come. They hold billed amounts, list
-    /// prices (a plan-covered call's estimate), tokens and calls. Manual
+    /// prices (a plan-covered call's estimate), tokens, and calls. Manual
     /// costs aren't an agent's. A resumed budget rebuilds them from its
     /// ledger.
     #[test]

@@ -16,7 +16,7 @@ enum Operation {
 }
 
 /// The tools `monitor_start` and `monitor_control`, which start an agent's
-/// monitors and list, rearm and stop them. See
+/// monitors and list, rearm, and stop them. See
 /// [`TerminalManager::start_monitor`].
 /// [`TerminalManager::register_tools`] registers them with the terminal
 /// tools. Add their names to an agent's allowlist to offer them.

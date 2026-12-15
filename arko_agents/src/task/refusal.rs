@@ -6,12 +6,14 @@ use arko_ai::{Content, Message, Role};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The input a refused turn answered, with every user message after the last
-/// assistant turn, in order. Besides the host's own input (the task prompt,
-/// a user response, a context update, tool results) the runtime adds some
-/// (a file-tree update, an error or recovery note, a request to continue).
-/// Those are marked [`runtime`](RefusedMessage::runtime) and can't be
-/// changed. Reported with `AgentEvent::RefusedInput` and kept in
+/// Input to a refused turn. It contains all user messages after the last
+/// assistant turn in order. The host supplies the task prompt, user
+/// responses, context updates, and tool results. The runtime may add a
+/// file-tree update, an error or recovery note, or a request to continue.
+/// These additions are marked [`runtime`](RefusedMessage::runtime) and can't
+/// be changed.
+///
+/// `AgentEvent::RefusedInput` reports the input. It stays in
 /// [`Task::refused_input`] until the refusal is resolved, recovery is
 /// approved, or a later turn completes.
 ///

@@ -29,7 +29,8 @@ fn bare(line: &str) -> &str {
     line.trim_end_matches(['\n', '\r'])
 }
 
-/// The metadata region of a Markdown (`mdx`: MDX) file, if it has one.
+/// Returns the metadata region of a Markdown file if present. `mdx` selects
+/// MDX.
 pub(crate) fn region(text: &str, mdx: bool) -> Option<Region> {
     let start = if text.starts_with('\u{feff}') { 3 } else { 0 };
     let mut end = start;
@@ -93,7 +94,7 @@ pub(crate) fn region(text: &str, mdx: bool) -> Option<Region> {
     })
 }
 
-/// A top-level string field of YAML (`key: value`, quoted, plain or a block scalar)
+/// A top-level string field of YAML (`key: value`, quoted, plain, or a block scalar)
 /// or TOML (`key = "value"` before the first table), whitespace collapsed.
 fn field(body: &str, key: &str, toml: bool) -> Option<String> {
     let lines: Vec<&str> = body.lines().collect();

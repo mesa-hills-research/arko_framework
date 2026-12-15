@@ -1,7 +1,7 @@
 //! Embedders for the examples are Voyage through arko_ai, local models (with
 //! `--features local-embed`), and arko_index's offline `HashEmbedder`, and the
 //! processes of the CLI's background embedding (`process`). Shared by
-//! `arko_index_cli`, `dense_live_check` and `local_embed_bench`.
+//! `arko_index_cli`, `dense_live_check`, and `local_embed_bench`.
 #![allow(dead_code)]
 #[cfg(feature = "local-embed")]
 pub mod local;
@@ -17,13 +17,15 @@ use arko_index::{
 /// The default dimensions of the offline hash embedder.
 pub const HASH_DIMENSIONS: usize = 256;
 
-/// The model an `--embed` value names, namely `voyage-code-4` (a bare Voyage model name),
-/// `voyage:MODEL`, `local[:MODEL][:PRECISION][:DEVICE]` (a model run on this machine,
-/// needs `--features local-embed`, in `int8` by default or `f32` on the CPU, and in
-/// `f32` by default, `f16` or `bf16` on a GPU with `local-embed-gpu` or
-/// `local-embed-cuda`, and the device `auto`, `cpu`, `gpu`, `cuda` or `wgpu` is
-/// [`set_device`] for this process), or `hash` / `hash:hash-v1` (offline, for
-/// trying things out without a key). `dimensions` overrides the model's default.
+/// Resolves `--embed` to a model. `dimensions` overrides the model's default.
+///
+/// - For Voyage, use a bare name like `voyage-code-4` or `voyage:MODEL`.
+/// - For offline use without a key, use `hash` or `hash:hash-v1`.
+/// - For `local[:MODEL][:PRECISION][:DEVICE]`, enable
+///   `--features local-embed`. The CPU supports `int8` (default) and `f32`. A
+///   GPU with `local-embed-gpu` or `local-embed-cuda` supports `f32`
+///   (default), `f16`, or `bf16`. [`set_device`] sets the device (`auto`,
+///   `cpu`, `gpu`, `cuda`, or `wgpu`) for the process.
 pub fn descriptor_for(spec: &str, dimensions: Option<usize>) -> Result<ModelDescriptor, Error> {
     let (provider, model) = match spec.split_once(':') {
         Some((p, m)) => (p, m),
@@ -60,7 +62,7 @@ pub fn descriptor_for(spec: &str, dimensions: Option<usize>) -> Result<ModelDesc
     }
 }
 
-/// A local model by name or repository (`""` is the default model), a precision and a
+/// A local model by name or repository (`""` is the default model), a precision, and a
 /// device, each optional, separated by `:`.
 #[cfg(feature = "local-embed")]
 fn local_descriptor(spec: &str, dimensions: Option<usize>) -> Result<ModelDescriptor, Error> {

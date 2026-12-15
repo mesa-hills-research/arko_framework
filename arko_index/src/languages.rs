@@ -45,7 +45,7 @@ fn by_extension(extension: &str) -> Option<Detected> {
         "mjs" | "cjs" => same("javascript"),
         "mts" | "cts" => same("typescript"),
         "cxx" | "hh" | "hxx" | "ipp" | "tpp" => same("cpp"),
-        // Prose, markup and styles.
+        // Prose, markup, and styles.
         "md" | "markdown" | "mdx" => same("markdown"),
         "html" | "htm" => same("html"),
         "xml" | "svg" | "xsd" | "xsl" | "xslt" | "rng" | "plist" | "xaml" | "csproj" | "fsproj"
@@ -62,7 +62,7 @@ fn by_extension(extension: &str) -> Option<Detected> {
         "hcl" | "tf" | "tfvars" => same("hcl"),
         "proto" => same("proto"),
         "graphql" | "graphqls" | "gql" => same("graphql"),
-        // Scripts, builds and patches.
+        // Scripts, builds, and patches.
         "sh" | "bash" | "zsh" => same("bash"),
         "ps1" | "psm1" | "psd1" => same("powershell"),
         "sql" => same("sql"),
@@ -162,9 +162,13 @@ pub(crate) fn detect(path: &Path, text: &str) -> Detected {
     found
 }
 
-/// A Perl shebang, or a line among the first 50 (in at most 4 KB) that starts with
-/// `use strict`, `use warnings`, `use v5`, `use 5.`, `use Test::`, `package X;`,
-/// `sub name` or `my $`/`my @`/`my %`/`my (`.
+/// Checks for a Perl shebang or a Perl line prefix in the first 50 lines (up
+/// to 4 KB). After leading whitespace, a line must start with one of:
+///
+/// - `use strict`, `use warnings`, `use v5`, `use 5.`, or `use Test::`
+/// - `my $`, `my @`, `my %`, or `my (`
+/// - `package ` with a line ending in `;` or `{` after trimming
+/// - `sub ` with a name starting with an ASCII letter or underscore
 fn looks_like_perl(text: &str) -> bool {
     let mut end = text.len().min(4096);
     while !text.is_char_boundary(end) {

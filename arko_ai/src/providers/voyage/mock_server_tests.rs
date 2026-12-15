@@ -178,8 +178,8 @@ async fn a_documented_response_comes_back_in_input_order_with_its_usage() {
     assert_eq!(response.usage.input_tokens, 8);
 }
 
-/// 400 Invalid Request, 401 Unauthorized and 403 Forbidden, where the request,
-/// key or IP address must change. The status and Voyage's `detail` are kept.
+/// 400 Invalid Request, 401 Unauthorized, and 403 Forbidden, where the request,
+/// key, or IP address must change. The status and Voyage's `detail` are kept.
 #[tokio::test]
 async fn documented_client_errors_keep_their_status_and_detail_and_are_permanent() {
     for (code, message, kind) in [
@@ -241,8 +241,8 @@ async fn a_request_over_the_total_token_limit_keeps_voyages_error_code() {
     assert_eq!(error.retry_class(), RetryClass::Permanent, "{error}");
 }
 
-/// 429 Rate Limit Exceeded: "Please pace your requests." A `Retry-After`
-/// (which Voyage doesn't document) is honoured when one is sent.
+/// Voyage returns "Please pace your requests." for a 429 rate limit. Honor
+/// `Retry-After` when present even though Voyage doesn't document it.
 #[tokio::test]
 async fn rate_limits_are_transient_and_keep_a_retry_after() {
     for (retry_after, expected) in [(None, None), (Some("7"), Some(Duration::from_secs(7)))] {
@@ -272,10 +272,9 @@ async fn a_server_error_is_transient() {
     assert_eq!(error.kind(), ErrorKind::Unknown, "{error}");
 }
 
-/// 502, 503 and 504 Service Unavailable: "Our servers are currently
-/// experiencing high traffic", an explicit capacity signal, whatever the
-/// body (Voyage documents none for 5XX). The status, the body and a delay
-/// hint are kept.
+/// A 502, 503, or 504 indicates a capacity problem regardless of the body
+/// ("Our servers are currently experiencing high traffic"). Voyage doesn't
+/// document bodies for 5XX responses. Keep the status, body, and delay hint.
 #[tokio::test]
 async fn service_unavailable_statuses_are_capacity_signals() {
     for (code, body) in [

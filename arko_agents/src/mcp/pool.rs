@@ -1,13 +1,10 @@
 //! The servers shared by the hubs of a process (`"shared": true`). One
 //! process per command line and environment, kept while a hub uses it.
 //!
-//! The pool is process-wide, behind a static, rather than an object a host
-//! passes to each hub. A process can have only one meaningful pool, and a
-//! host that opens several sessions (an app with a session per window)
-//! would otherwise need a static of its own to hand the same pool to each.
-//! Its servers run on a runtime of their own, since the runtime of the
-//! session that started a server may end while other sessions still use
-//! it.
+//! All hubs in a process use the same static pool. A per-process static
+//! avoids making hosts share a pool explicitly across sessions (for example,
+//! one per window). Servers use a dedicated runtime because other sessions
+//! may still need a server after the session that started it shuts down.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -20,10 +17,10 @@ use rmcp::service::{Peer, RoleClient};
 use super::config::McpServerConfig;
 use super::connection::{Connection, Launch, Redactions};
 
-/// What makes two servers the same, namely the command and arguments, as
-/// expanded, the whole environment and working directory they start with,
-/// and the program the command finds. A host whose own environment changed
-/// (another `PATH`, another `DATABASE_URL`) gets a process of its own.
+/// Two servers can share a process if the expanded command and arguments,
+/// resolved executable, full environment, and working directory match at
+/// startup. A change to `PATH` or `DATABASE_URL` gives the host a separate
+/// process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
     command: String,

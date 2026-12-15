@@ -337,16 +337,16 @@ pub(crate) fn is_context_notice(content: &str) -> bool {
         })
 }
 
-/// Takes back the marks of the runs holding a message (see
-/// [`AgentMessage::held_by`]) whose tasks in `results` don't hold it, so it
-/// is presented to them again. A checkpoint can record a run's end in its
-/// messages with an older task of the run (one whose save failed, or one
-/// put back as it was while the checkpoint was written), so on resume the
-/// run gets what its end held again. A read in a conversation the run
-/// handed over (`read_by`) counts only when the task has a handover since
-/// the message was sent, since a task saved before that handover holds
-/// neither, and a run the message goes to again loses that mark too. A run
-/// `results` lacks, or whose task can't be read, keeps its marks.
+/// Clears [`AgentMessage::held_by`] for runs whose tasks in `results` don't
+/// hold the message, allowing redelivery. A checkpoint can record that a run
+/// ended but contain an older task if a save failed or the task was restored
+/// during the checkpoint. On resume the run needs the messages it held at the
+/// end.
+///
+/// A `read_by` mark from before a handover counts only if the task records a
+/// handover after the message was sent. A task saved before that handover has
+/// neither the read nor the handover. Redelivery clears the read mark too.
+/// Runs missing from `results` or with unreadable tasks keep their marks.
 pub(crate) fn release_unheld(
     queues: &mut HashMap<String, Vec<AgentMessage>>,
     results: &[crate::workflow::result::AgentResult],
@@ -535,11 +535,10 @@ impl MessageBus {
             .or_insert_with(|| watch::Sender::new(0));
     }
 
-    /// Registers a run started with the messages `in_prompt` in its prompt,
-    /// and delivers live every other message queued for the agent that the
-    /// run doesn't hold (see [`AgentMessage::held_by`]), meaning those queued since
-    /// the prompt was built, and, for a run resumed without a prompt, those
-    /// it hasn't seen.
+    /// Registers the run and the `in_prompt` messages it started with.
+    /// Delivers any other queued messages the run doesn't hold (see
+    /// [`AgentMessage::held_by`]). This includes messages queued since prompt
+    /// assembly and, on resume without a prompt, all unseen messages.
     pub(crate) fn register_run(
         &self,
         agent_name: &str,
@@ -836,17 +835,18 @@ impl MessageBus {
         acknowledge(&mut self.state.lock(), agent_name, message_ids);
     }
 
-    /// Records what run `task_id` of `agent_name` holds as it stops (see
-    /// [`AgentMessage::held_by`]), namely the queued messages its conversation holds
-    /// (presented in `prompt_ids` or an earlier prompt, or added as a
-    /// runtime context update, an echo in an assistant turn, a tool result,
-    /// or a suffix doesn't count) and those it took from its command channel
-    /// but hadn't added yet (`taken`, its `pending_context_injections`).
-    /// None of them is presented to the run again when it is continued or
-    /// resumed. When the run `completed`, the messages in its conversation
-    /// are acknowledged and leave the queue. One it only took stays for the
-    /// runs that haven't read it. The run's context notices are dropped
-    /// whatever the outcome, because they describe the run's own context.
+    /// Records the queued messages held by `task_id` of `agent_name` at
+    /// shutdown (see [`AgentMessage::held_by`]). A run holds messages in
+    /// `prompt_ids`, earlier prompts, or runtime context updates. Echoes in
+    /// assistant turns, tool results, or suffixes don't count. The run also
+    /// holds messages taken from the command channel but not yet added to the
+    /// conversation (`taken` in `pending_context_injections`).
+    ///
+    /// Continuation and resume skip all held messages. If the run
+    /// `completed`, it acknowledges messages in the conversation and removes
+    /// them from the queue. Messages only taken from the channel stay queued
+    /// for runs that haven't read them. Context notices are specific to the
+    /// run and are dropped regardless of outcome.
     pub(crate) fn settle_run(
         &self,
         agent_name: &str,
@@ -899,14 +899,13 @@ impl MessageBus {
         }
     }
 
-    /// Records that run `task.id` of `agent_name` is handing over its
-    /// conversation (see [`arko_agents::handover`]). The queued messages
-    /// it holds (presented in `prompt_ids` or a prompt, or added as a
-    /// runtime context update) are marked as read by the run
-    /// ([`AgentMessage::read_by`]) and held by it, so they are neither
-    /// presented to it again nor left unacknowledged when it completes. Its
-    /// context notices in the conversation are dropped. Those it hasn't
-    /// received yet stay.
+    /// Records a conversation handover for run `task.id` of `agent_name` (see
+    /// [`arko_agents::handover`]). Marks queued messages the run already
+    /// holds as read ([`AgentMessage::read_by`]) and retained by the run.
+    /// This includes messages in `prompt_ids`, in a prompt, or in a runtime
+    /// context update. The run won't receive them again and acknowledges them
+    /// on completion. Context notices already in the conversation are
+    /// dropped. Undelivered notices stay queued.
     pub fn hand_over(&self, agent_name: &str, task: &arko_agents::Task, prompt_ids: &[Uuid]) {
         let task_id = task.id;
         let queued = self
@@ -1075,10 +1074,10 @@ mod tests {
         assert!(arrivals.changed().await.is_err());
     }
 
-    /// A Claude Code agent can get a long message in parts, each in a hook of
-    /// its own. The run has seen it once the runtime reports its first part,
-    /// and holds it once its rest is pending or recorded too, so it is
-    /// acknowledged when the run completes, by the ids the task recorded.
+    /// Claude Code can receive a long message in parts through separate
+    /// hooks. The runtime marks it seen on the first part. Once the rest is
+    /// pending or recorded, the run holds the message and acknowledges it on
+    /// completion using the IDs recorded in the task.
     #[tokio::test]
     async fn a_message_given_in_parts_is_seen_and_held() {
         let bus = MessageBus::new(["lead".to_string(), "worker".to_string()]);
@@ -1183,10 +1182,10 @@ mod tests {
         assert!(kept(&recorded_whole(&long), &long));
     }
 
-    /// A message sent while a run registers reaches it once, with the late
-    /// messages its registration queues, or through the send, never both.
-    /// (With registration and the search for late messages in two critical
-    /// sections, a send between them was delivered twice.)
+    /// A message sent during registration arrives exactly once. Either
+    /// registration queues it with late messages or the send delivers it
+    /// directly. Both checks need the same critical section to prevent
+    /// duplicate delivery.
     #[test]
     fn a_message_sent_while_a_run_registers_is_delivered_once() {
         for _ in 0..2_000 {

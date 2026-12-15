@@ -1,17 +1,19 @@
 //! Refresh tokens this process knows are spent.
 //!
-//! A ChatGPT OAuth refresh token stops working once a refresh with it
-//! returns a new one, and the OAuth server takes a second use for a reused
-//! token (Codex then asks the user to sign in again). So every refresh that
-//! returns a new refresh token records the one it replaced here, and so does
-//! every refresh the server refuses because the token was reused, expired or
-//! revoked (`refresh_token_reused`, `refresh_token_expired`,
-//! `refresh_token_invalidated`, which Codex treats as final too). This
-//! process then never sends such a token again, and never adopts or saves
-//! credentials holding one. The client checks this record immediately before
-//! sending any refresh request and before adopting stored credentials, and
+//! A ChatGPT OAuth refresh token stops working when a refresh returns a new
+//! one. The server treats a second use as token reuse and Codex asks the user
+//! to sign in again.
+//!
+//! The process records each replaced token and every token the server refused
+//! as reused, expired, or revoked. Codex also treats `refresh_token_reused`,
+//! `refresh_token_expired`, and `refresh_token_invalidated` as final. The
+//! process never sends a recorded token again or adopts or saves credentials
+//! containing one.
+//!
+//! The client checks the record immediately before sending a refresh request
+//! and before adopting stored credentials.
 //! [`CodexAuthStore`](crate::codex_auth::CodexAuthStore) checks it before
-//! offering or saving over the file's credentials.
+//! offering or overwriting the file's credentials.
 //!
 //! Refresh tokens are unique, so the record is one set for the whole
 //! process. Only SHA-256 digests are kept, never the tokens, and nothing is
@@ -19,10 +21,10 @@
 //!
 //! The record cannot cover these cases:
 //!
-//! - A refresh request whose answer is lost (the connection drops or the
-//!   request times out after it was sent) may still have rotated the token,
-//!   but no new token arrived, so the old one is not recorded and the next
-//!   refresh sends it again. The server then refuses it (and it is recorded).
+//! - A refresh can rotate a token even if the connection drops or the request
+//!   times out after it was sent. Without a response the process doesn't
+//!   record the old token. The next refresh sends it again and records it
+//!   when the server refuses it.
 //! - Clients that share neither their credentials nor a store's refresh lock
 //!   can send the same token at the same time. A token is known spent only
 //!   once a refresh with it has been answered.
@@ -84,7 +86,7 @@ pub(crate) fn credentials_spent(credentials: &ChatGptOAuthCredentials) -> bool {
 }
 
 /// Error codes of a refused refresh after which the refresh token can never
-/// be used again (exhausted, expired or revoked, as Codex classifies them).
+/// be used again (exhausted, expired, or revoked, as Codex classifies them).
 const FINAL_REFRESH_ERRORS: [&str; 3] = [
     "refresh_token_reused",
     "refresh_token_expired",

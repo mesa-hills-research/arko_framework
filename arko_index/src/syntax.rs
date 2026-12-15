@@ -182,8 +182,9 @@ fn name(n: Node, text: &str, rules: &Rules) -> Option<String> {
     }
     None
 }
-/// The label of a node that opens a scope in `Chunk::scope` (`fn f`,
-/// `impl Display for Point`, `class C`, `def m`, `namespace N`), or `None`.
+/// Returns the label of a node that opens a scope in `Chunk::scope` or
+/// `None`. Examples include `fn f`, `impl Display for Point`, `class C`,
+/// `def m`, and `namespace N`.
 fn scope_label(n: Node, text: &str, lang: &str, rules: &Rules) -> Option<String> {
     if rules.table.classic {
         classic_label(n, text, lang, rules)
@@ -255,9 +256,9 @@ fn unquote(name: String) -> String {
     }
     name
 }
-/// A label from a node's leading text, its first 400 bytes (to a character
-/// boundary), whitespace collapsed, without a trailing `{`, `:`, `=`, `(`, `do` or
-/// `where`.
+/// Builds a label from the first 400 bytes of a node's text, stopping at a
+/// character boundary. Collapses whitespace and strips trailing `{`, `:`,
+/// `=`, `(`, `do`, or `where`.
 fn header(text: &str) -> String {
     let mut end = text.len().min(400);
     while !text.is_char_boundary(end) {
@@ -278,7 +279,7 @@ fn header(text: &str) -> String {
     }
     clip(label)
 }
-/// The labels of the classic languages. `lang` is the parser language. Python, C and
+/// The labels of the classic languages. `lang` is the parser language. Python, C, and
 /// C++ share `function_definition`, Go and TypeScript `function_declaration`, Go and
 /// Java `method_declaration`.
 fn classic_label(n: Node, text: &str, lang: &str, rules: &Rules) -> Option<String> {
@@ -323,7 +324,7 @@ fn classic_label(n: Node, text: &str, lang: &str, rules: &Rules) -> Option<Strin
             let name = spec.child_by_field_name("name")?;
             return Some(format!("type {}", clip(collapse(&text[name.byte_range()]))));
         }
-        // Rust, and the C, C++, Java and TypeScript kinds that take the same keyword
+        // Rust, and the C, C++, Java, and TypeScript kinds that take the same keyword
         "mod_item" => "mod",
         "trait_item" => "trait",
         "struct_item" | "struct_specifier" => "struct",
@@ -331,7 +332,7 @@ fn classic_label(n: Node, text: &str, lang: &str, rules: &Rules) -> Option<Strin
         "union_item" => "union",
         "function_item" | "function_signature_item" => "fn",
         "macro_definition" => "macro_rules!",
-        // Python, C and C++
+        // Python, C, and C++
         "function_definition" if lang == "python" => {
             if text[n.byte_range()].starts_with("async") {
                 "async def"
@@ -374,7 +375,7 @@ fn classic_label(n: Node, text: &str, lang: &str, rules: &Rules) -> Option<Strin
     };
     Some(format!("{keyword} {}", clip(name(n, text, rules)?)))
 }
-/// `impl Type`, `impl Trait for Type` or `impl !Trait for Type`.
+/// `impl Type`, `impl Trait for Type`, or `impl !Trait for Type`.
 fn impl_label(n: Node, text: &str) -> Option<String> {
     let ty = clip(collapse(&text[n.child_by_field_name("type")?.byte_range()]));
     Some(match n.child_by_field_name("trait") {

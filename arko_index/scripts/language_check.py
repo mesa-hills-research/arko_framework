@@ -259,7 +259,8 @@ def run_corpus(args, spec, stats, report):
                 report["problems"].append(f"{root}: {path}: {language} output differs from the baseline")
         base.wait()
         drain3.join()
-        # Files the baseline did not parse (`.mjs`, `.pyi`, ...): new, not a change.
+        # Treat files the baseline didn't parse (`.mjs`, `.pyi`, ...) as new
+        # rather than changed.
         extra = len(new_out)
         report["new_classic_files"].extend(f"{root}: {path}" for path in list(new_out)[:20])
         corpus["baseline"] = {

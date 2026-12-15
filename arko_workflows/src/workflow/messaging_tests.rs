@@ -804,7 +804,7 @@ async fn a_resumed_run_learns_of_new_starts_once() {
 }
 
 /// Message queues checkpointed by an early version (messages without ids,
-/// sender task ids or attachments, a queue for an agent no longer
+/// sender task ids, or attachments, a queue for an agent no longer
 /// registered, and no agent registry) load on resume.
 #[test]
 fn message_queues_from_an_early_checkpoint_load_on_resume() {
@@ -1182,10 +1182,10 @@ fn a_distiller_cant_target_a_claude_code_built_in() {
     );
 }
 
-/// A message a run read in a conversation it handed over, and so holds, is
-/// given again once on resume when the run's task in the checkpoint is
-/// older than that handover (the newer task wasn't saved), and isn't when
-/// the task has the handover.
+/// A checkpoint can contain a task saved before a handover if saving the
+/// newer task failed. Resume must redeliver a message read before that
+/// handover exactly once. A task that records the handover already holds the
+/// message and doesn't receive it again.
 #[tokio::test]
 async fn a_message_read_before_a_handover_the_checkpoint_lacks_is_given_again() {
     for saved_handover in [false, true] {

@@ -1,6 +1,6 @@
-//! What a task knows of its current conversation's latest completed model
-//! request, which a host times and prices the conversation's prompt cache
-//! by. See [`Task::latest_request`](super::Task::latest_request).
+//! The latest completed model request in the task's current conversation.
+//! Hosts use it to estimate the lifetime and cost of the prompt cache. See
+//! [`Task::latest_request`](super::Task::latest_request).
 
 use std::time::Duration;
 
@@ -12,18 +12,22 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatestRequest {
-    /// When it was sent, or a moment before. The provider uses the prompt
-    /// cache as it reads a request, so the cache lasts from about then, and
-    /// never from earlier. In arko's own runtime this is just before the
-    /// provider call. Claude Code sends a Claude Code model's requests
-    /// itself, so there it is the latest time Arko handed the CLI what the
-    /// request needed (the turn's input, or the result or gate of the main
-    /// conversation's last call), before the response was first seen. It is
-    /// early by the CLI's own time, and not by the response's. It is the
-    /// moment [`sent_instant`](Self::sent_instant) gives on the other clock.
-    /// A request with no such moment, such as a Claude Code session that
-    /// handed over nothing yet, has the time its response was first seen,
-    /// and no `sent_instant`.
+    /// When the request was sent or a moment earlier. The provider uses the
+    /// prompt cache when it reads the request. The cache lifetime starts
+    /// around this time and never earlier.
+    /// [`sent_instant`](Self::sent_instant) gives the same moment on the
+    /// other clock.
+    ///
+    /// Arko's own runtime records the time just before the provider call.
+    /// Claude Code sends its own requests, so Arko uses the latest time it
+    /// gave the CLI what the request needed before seeing the response. That
+    /// can be the turn's input or the result or gate of the main
+    /// conversation's last call. The estimate is early by the CLI's
+    /// processing time but not the response time.
+    ///
+    /// If no such time is available (for example, nothing has been handed to
+    /// the CLI yet), this is the time Arko first saw the response and
+    /// `sent_instant` is absent.
     #[serde(with = "chrono::serde::ts_milliseconds")]
     pub sent_at: DateTime<Utc>,
     /// Its whole input in tokens, cache reads and writes included. Continuing
@@ -104,7 +108,7 @@ pub enum RequestRecord {
     #[default]
     Unrecorded,
     /// No request of the current conversation has completed, as in a new
-    /// task, or one handed over, compacted, cut back or branched since its
+    /// task, or one handed over, compacted, cut back, or branched since its
     /// last request. Nothing of it is cached.
     NoRequest,
     /// The current conversation's latest completed request.
@@ -168,7 +172,7 @@ mod tests {
         .with_cache_lifetime(Some(Duration::from_secs(3_600)))
     }
 
-    /// An absent key, `null` and a request each read back as they were
+    /// An absent key, `null`, and a request each read back as they were
     /// saved, the absent key included.
     #[test]
     fn the_three_states_survive_a_save() {

@@ -251,9 +251,10 @@ async fn kill_group(pid: Option<u32>) {
     let _ = pid;
 }
 
-/// The simple commands of a command line, as words, split at `;`, `|`,
-/// `&`, parentheses, braces, backticks and newlines, and into words at
-/// whitespace, all outside quotes, and quotes and backslashes removed.
+/// Splits a command line into simple commands, then words. Outside quotes,
+/// `;`, `|`, `&`, parentheses, braces, backticks, and newlines separate
+/// commands. Unquoted whitespace separates words. Removes the quoting and
+/// escape characters.
 pub fn simple_commands(command: &str) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
@@ -310,7 +311,7 @@ pub fn simple_commands(command: &str) -> Vec<Vec<String>> {
 }
 
 /// The programs a command line runs, the first word of each simple command
-/// (see [`simple_commands`]), after variable assignments, shell keywords
+/// (see [`simple_commands`]), after variable assignments, shell keywords,
 /// and wrappers such as `xargs` or `timeout` with their options, and the
 /// program of a `find ... -exec`. Approximate (`bash -c '...'` counts as
 /// `bash`), but a path or a word in an argument, quoted or not, is never

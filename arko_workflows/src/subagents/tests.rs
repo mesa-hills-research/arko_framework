@@ -1,7 +1,7 @@
-//! Background subagents end to end, against the local model server, covering starts,
-//! reports at turn boundaries and through waits, messages both ways, the
-//! queue, stops, isolation, per-run workspaces, questions, receipts, and
-//! checkpoints.
+//! End-to-end tests for background subagents against the local model server.
+//! Covers startup, reports at turn boundaries and during waits, two-way
+//! messaging, queues, and stops. Also checks isolation, per-run workspaces,
+//! questions, receipts, and checkpoints.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -315,10 +315,10 @@ async fn a_start_returns_at_once_and_a_wait_returns_the_report() {
     ));
 }
 
-/// A subagent's end is told once its result is recorded, so the result
-/// read at the news has the run's latest request, which a host times the
-/// run's prompt cache by, namely the request its run announced last, at its first
-/// end and again at the end of its continuation.
+/// The result is recorded before the lead receives news of completion. It
+/// must contain the latest request the run announced because hosts use that
+/// timestamp to track prompt-cache lifetime. Check both the first completion
+/// and the end of the continuation.
 #[tokio::test]
 async fn a_subagent_s_end_is_told_with_its_latest_request_recorded() {
     let server = serve(vec![
@@ -1439,7 +1439,7 @@ async fn a_subagents_question_goes_to_its_lead() {
     assert!(worker.last().unwrap().contains("Yes, go ahead."));
 }
 
-/// A subagent's question goes to its lead as text with its id, choices and
+/// A subagent's question goes to its lead as text with its id, choices, and
 /// default, and the subagent waits for the answer, even when its
 /// configuration lets questions be answered later and it passes
 /// `wait: false`.
@@ -3423,7 +3423,7 @@ async fn workspace_and_isolated_creates_worktree_from_resolved_workspace() {
     );
     assert!(runs[0].workspace.join("hello.txt").is_file());
 
-    // Outside workspace is still rejected even with isolated: true.
+    // An isolated workspace still has to be inside the working directory.
     let lead = bodies_of(&server, "lead");
     assert!(
         result_of(&lead[3], "lead", 2).contains("must be inside your working directory"),
@@ -3461,10 +3461,10 @@ async fn message_parameters_appear_on_message_agent_definition() {
     );
 }
 
-/// The wait tools say that a wait with nothing to report ends before the
-/// prompt cache lapses, and that a time limit is only for acting sooner, so
-/// an agent waits with them instead of ending its turn or choosing a short
-/// limit that ends its wait with "Nothing new".
+/// The wait tools tell agents that an idle wait ends before the prompt cache
+/// expires. A shorter timeout is for acting sooner. That guidance should keep
+/// the agent waiting with the tools instead of ending its turn or getting
+/// "Nothing new" after a short timeout.
 #[tokio::test]
 async fn the_wait_tools_say_a_wait_ends_before_the_cache_lapses() {
     let workspace = Workspace::new();

@@ -1,5 +1,5 @@
 //! Runs an arko agent in the installed Claude Code CLI, under its login, and
-//! prints tool calls through the gate, usage, handovers and
+//! prints tool calls through the gate, usage, handovers, and
 //! compactions.
 //!
 //! ```text

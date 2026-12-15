@@ -27,16 +27,18 @@ use crate::agent_config::{AgentConfig, PerToolConfigOverride};
 use crate::error::ArkoAgentsError;
 use crate::tool::ToolRegistry;
 
-/// Lists the skill files and folders in the sources of `config`, resolving
-/// workspace paths relative to `workspace_root`, and its embedded skills,
-/// with what [`SkillManager::load`] makes of each, the name it loads it
-/// under or why it skips it. It reads them by the same code as loading,
-/// under [`InvalidSkillPolicy::Warn`], and never fails. A source directory
-/// that doesn't exist has nothing to list, and one that can't be read is
-/// listed as skipped. Within a source, entries are taken in the order of
-/// their names, and earlier sources come first. The embedded skills come
-/// last (`embedded` is set, `path` is empty), and one that a folder skill
-/// with its name replaces is listed as skipped, with that skill's path.
+/// Lists the skill files and folders from `config` and the embedded skills.
+/// Workspace paths are relative to `workspace_root`. Each entry shows the
+/// name [`SkillManager::load`] uses or the reason it skips the skill.
+///
+/// Uses the same loader with [`InvalidSkillPolicy::Warn`] and never fails.
+/// Missing source directories contribute no entries. Unreadable directories
+/// appear as skipped. Sources appear in configuration order and entries in
+/// each source are sorted by name.
+///
+/// Embedded skills come last with `embedded` set and `path` empty. If a
+/// folder skill replaces an embedded skill of the same name, the skipped
+/// entry gives the folder skill's path.
 pub fn scan(config: &SkillsConfig, workspace_root: &Path) -> Vec<SkillScan> {
     loader::scan(config, workspace_root)
 }

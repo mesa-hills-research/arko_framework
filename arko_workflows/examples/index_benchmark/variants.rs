@@ -1,15 +1,16 @@
-//! Variant arms, arms with arm B's tools whose index was built, whose search
-//! results render, or whose tool section reads, another way, for A/B tests of
-//! arko_index options and prompts on the same tasks and solvers.
+//! Variant arms use arm B's tools to compare arko_index options and prompts
+//! on the same tasks and solvers. A variant can change how the index is
+//! built, how search results appear, or how the prompt describes the tools.
 //!
-//! A variants file defines them. `prepare-variants` builds one index per variant
-//! and repository (`indexes/<repo>@<variant>/`), or reuses another arm's index
-//! (`base`), and records them in `variants.json`. `run --arms B,NAME,...` runs
-//! them. In a variant arm,
-//! `arko_index` is the CLI itself, or a script that adds the variant's
-//! `search2` flags. When the index embeds, `search2` goes through a service in
-//! the benchmark process that runs the CLI with the embedding key, so the key
-//! never reaches an agent's shell (like arm C's `arko_index_dense`).
+//! Define the arms in a variants file. `prepare-variants` builds an index for
+//! each variant and repository (`indexes/<repo>@<variant>/`) or reuses
+//! another arm's index (`base`). It records the variants in `variants.json`.
+//! Use `run --arms B,NAME,...` to run them.
+//!
+//! In a variant shell, `arko_index` is the CLI or a script that adds the
+//! variant's `search2` flags. For indexes with embeddings, `search2` calls a
+//! service in the benchmark process. The service runs the CLI with the
+//! embedding key. As in arm C, the key stays out of the agent's shell.
 
 // The search service is Unix-only, and elsewhere its parts are unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
@@ -30,36 +31,38 @@ pub const SOCKET_VARIABLE: &str = "ARKO_INDEX_SEARCH_SOCKET";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VariantSpec {
-    /// The arm's name, 1 to 32 letters, digits, `-` or `_`, other than A, B, C.
+    /// The arm's name. Use 1 to 32 ASCII letters, digits, `-`, or `_`. The
+    /// names A, B, and C are reserved in either case.
     pub name: String,
     /// What the variant tests, for the report.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Another arm whose index this one uses instead of building its own, `B`,
-    /// `C` (B's index and arm C's `arko_index_dense`), or a variant with an
-    /// index of its own, as that arm's index is when a run starts. `index`
-    /// stays empty then, and `search`, `prompt` and `tools_text` stay this
-    /// variant's. For example `{"name": "B-guided", "base": "B", "prompt":
-    /// "guided"}`.
+    /// The arm whose index to use at the start of the run. Choose `B`, `C`
+    /// (B's index plus arm C's `arko_index_dense`), or another variant that
+    /// builds its own index. Leave `index` empty. This variant still sets
+    /// `search`, `prompt`, and `tools_text`.
+    ///
+    /// Example: `{"name": "B-guided", "base": "B", "prompt": "guided"}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// `arko_index index2` flags for the variant's index, such as
-    /// `["--lexical-scope"]` or `["--embed", "voyage-code-4", "--embed-text",
-    /// "source"]`. Empty: the default index (arm B's, built by this CLI).
+    /// Flags for `arko_index index2`. An empty list builds the default index
+    /// for arm B with this CLI. Examples include `["--lexical-scope"]` and
+    /// `["--embed", "voyage-code-4", "--embed-text", "source"]`.
     #[serde(default)]
     pub index: Vec<String>,
     /// `search2` flags put before the solver's own on every search, such as
     /// `["--text"]` or `["--mode", "lexical"]`.
     #[serde(default)]
     pub search: Vec<String>,
-    /// The solver's tool section, `standard` (the default, which is arm B's, its hybrid
-    /// version when the index embeds, arm C's with `base` C) or `guided` (which
-    /// tool to use when, with worked examples in `prompts::TOOLS_GUIDED`).
+    /// The solver's tool instructions. The default (`standard`) uses arm B's
+    /// instructions or their hybrid version for an index with embeddings.
+    /// With `base` set to `C` it uses arm C's instructions. Choose `guided`
+    /// for worked examples of when to use each tool (see
+    /// `prompts::TOOLS_GUIDED`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// A tool paragraph of your own instead (`{rg}` becomes the note on
-    /// ripgrep), for render variants whose output the standard paragraphs don't
-    /// describe.
+    /// Custom tool instructions for variants whose output differs from the
+    /// standard format. `{rg}` expands to the note on ripgrep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools_text: Option<String>,
 }
@@ -272,7 +275,7 @@ pub struct PrepareVariants<'a> {
 }
 
 /// Builds every variant's index of every repository that isn't built with the
-/// same flags, CLI and commit yet. An index directory is kept across rebuilds,
+/// same flags, CLI, and commit yet. An index directory is kept across rebuilds,
 /// so its embedding cache saves the tokens of chunks embedded before.
 pub fn prepare(options: PrepareVariants<'_>) -> BenchResult<BTreeMap<String, PreparedVariant>> {
     let layout = options.layout;
@@ -285,7 +288,7 @@ pub fn prepare(options: PrepareVariants<'_>) -> BenchResult<BTreeMap<String, Pre
     // Variants with an index of their own first, then those that reuse one.
     let (own, based): (Vec<&VariantSpec>, Vec<&VariantSpec>) =
         options.specs.iter().partition(|spec| spec.base.is_none());
-    // The indexes to build, those not built with the same flags, CLI and commit
+    // The indexes to build, those not built with the same flags, CLI, and commit
     // yet. A definition's other fields (description, search flags, prompt) leave
     // its indexes as they are.
     let mut stale = std::collections::BTreeSet::new();
@@ -437,7 +440,7 @@ fn build(
     std::fs::create_dir_all(dir)?;
     set_writable(dir, true);
     // The index's saved embedding settings go, because the CLI would otherwise keep the
-    // ones flags leave out (an earlier definition's cap, quantization or text),
+    // ones flags leave out (an earlier definition's cap, quantization, or text),
     // so each build is what its flags say. The embedding cache stays.
     match std::fs::remove_file(dir.join("dense.json")) {
         Ok(()) => {}
@@ -472,7 +475,7 @@ fn build(
     if !output.status.success() {
         return Err(format!("{id}@{name}: arko_index index2 failed: {summary}").into());
     }
-    // The counts, the embedding summary and the report summary.
+    // The counts, the embedding summary, and the report summary.
     let lines: Vec<&str> = summary
         .lines()
         .filter(|line| {

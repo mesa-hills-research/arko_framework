@@ -1,8 +1,8 @@
-//! Task generation, a writer agent writes questions with answer keys it has
-//! checked in the code (`submit_question` checks every location against the
-//! checkout), a separate verifier agent answers each question blind and
-//! then judges the key, and the task set keeps the questions both agree on,
-//! beside the seed tasks converted from the earlier question sets.
+//! A writer agent checks the code and submits questions with answer keys.
+//! `submit_question` checks each location against the checkout. A separate
+//! verifier answers each question before seeing and judging the key. The task
+//! set keeps questions both agents agree on alongside seed tasks from earlier
+//! question sets.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,9 +37,8 @@ use crate::tasks::{
 };
 use crate::{Arm, BenchResult};
 
-/// The seed tasks, the earlier arko question sets (behaviour, depth and
-/// breadth), converted to tasks with their keys checked at the pinned
-/// commit.
+/// Seed tasks from the earlier arko question sets on behaviour, depth, and
+/// breadth. The answer keys were checked against the pinned commit.
 pub const SEED_TASKS: &str = include_str!("seed-tasks.json");
 
 /// Questions a writer run is asked for at most.
@@ -1184,10 +1183,10 @@ async fn verify(context: &GenerateContext, candidate: &Candidate) -> (Verificati
     (record, recorded)
 }
 
-/// Builds the task set, the seed tasks, then for each repository and kind
-/// the verified questions (the verifier agreed with the key, and questions with
-/// locations no longer in the checkout are dropped) in the order they were
-/// written, up to `per_kind` tasks per repository and kind with the seeds.
+/// Builds the task set starting with seed tasks. For each repository and
+/// kind, adds questions in writing order if the verifier agreed with the key
+/// and every location still exists in the checkout. The `per_kind` limit per
+/// repository and kind includes seeds.
 pub fn assemble(layout: &Layout, per_kind: usize, path: &Path) -> BenchResult<Vec<BenchTask>> {
     let paths = paths(layout);
     let seeds = crate::tasks::parse_tasks(SEED_TASKS)?;

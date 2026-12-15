@@ -21,18 +21,18 @@
 //!    ([`unidentified`](crate::PendingContext::unidentified)) is never
 //!    split, and waits whole for the next input.
 //!
-//! A typed item goes as the user's message at the first hook after it joins
-//! the list, even while context ahead of it waits for later hooks, so the
-//! model reads it with that call's result. Nothing behind it goes until it
-//! is done.
+//! The first hook after a typed item arrives sends it as a user message. The
+//! model reads it with that call's result even if earlier context still
+//! awaits later hooks. Items behind it wait until it's done.
 //!
-//! A hook leaves the list as it was. Once Claude Code reports its call's
-//! results, in the order the hooks were given, the hook's text joins the
-//! conversation with a record of the items it held, and in the same step a
-//! whole item (or its last part) leaves the list and a part moves the
-//! item's [`given`](crate::PendingContext::given). A stop or a crash in
-//! between leaves the list as it was, so the next input carries what wasn't
-//! acknowledged. The worst outcome is a repeat.
+//! A hook doesn't change the list. Claude Code reports call results in hook
+//! order. On each acknowledgment, the conversation gains the hook text and a
+//! record of its items. The same step removes complete items and advances
+//! [`given`](crate::PendingContext::given) for partial ones.
+//!
+//! A stop or crash before acknowledgment leaves the list intact. The next
+//! input includes the unacknowledged items, so at worst an item arrives
+//! twice.
 //!
 //! [`Delivery`] keeps only what means nothing after the run, by item
 //! number, namely the hooks in flight, the typed items sent as the user's message,

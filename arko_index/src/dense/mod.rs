@@ -1,18 +1,20 @@
-//! Dense (embedding) search includes the [`Embedder`] interface that providers implement,
-//! the [`ModelDescriptor`] that names the vectors an embedder produces, the per-index
-//! [`DenseConfig`], the text that is embedded for a chunk ([`render`]), and the
-//! statistics of an embedding run ([`EmbedStats`]).
+//! Dense (embedding) search. Providers implement [`Embedder`] and identify
+//! the vectors they produce with [`ModelDescriptor`]. Each index has its own
+//! [`DenseConfig`]. [`render`] prepares the text to embed for each chunk.
+//! [`EmbedStats`] reports statistics for a run.
 //!
-//! arko_index uses an [`Embedder`] supplied by the
-//! caller. The crate ships [`HashEmbedder`] (offline and deterministic, for
-//! tests and examples) and, with the `local-embed` feature, `local::LocalEmbedder`,
-//! which runs a code-embedding model on the CPU. The `arko_index_cli` example adapts
-//! arko_ai's Voyage client too.
-//! An index is built with embeddings by [`index2::build`](crate::index2::build) with
-//! [`BuildOptions::dense`](crate::index2::BuildOptions::dense) set, and searched by
-//! [`hybrid::search`](crate::hybrid::search). A build publishes its generation for
-//! lexical search before it embeds, and [`index2::embed`](crate::index2::embed) adds the
-//! vectors a generation lacks, so dense coverage fills in while the index is in use.
+//! Supply an [`Embedder`] when you build the index. [`HashEmbedder`] is
+//! deterministic and runs offline for tests and examples. With the
+//! `local-embed` feature, `local::LocalEmbedder` can run a code embedding
+//! model on the CPU. The `arko_index_cli` example also shows how to use
+//! arko_ai's Voyage client.
+//!
+//! Set [`BuildOptions::dense`](crate::index2::BuildOptions::dense) for
+//! [`index2::build`](crate::index2::build) and search with
+//! [`hybrid::search`](crate::hybrid::search). A build publishes the
+//! generation for lexical search before embedding starts.
+//! [`index2::embed`](crate::index2::embed) fills in missing vectors while the
+//! index is in use.
 pub(crate) mod cache;
 #[cfg(feature = "local-embed")]
 pub mod local;
@@ -38,9 +40,10 @@ use std::{
 /// rendered text, so a new version re-embeds every chunk.
 pub const RENDER_VERSION: u32 = 1;
 
-/// The text embedded for a chunk (render version 1) with the default
-/// [`EmbedText::PathScopeSource`] holds the path, the scope on its own line when there is
-/// one, then the chunk's source with leading and trailing whitespace removed:
+/// Returns the text to embed for a chunk (render version 1). The default
+/// [`EmbedText::PathScopeSource`] puts the path first and the optional scope
+/// on its own line. The chunk's source follows without leading or trailing
+/// whitespace:
 ///
 /// ```text
 /// src/net/retry.rs
@@ -48,15 +51,16 @@ pub const RENDER_VERSION: u32 = 1;
 /// pub fn backoff(&self, attempt: u32) -> Duration { ... }
 /// ```
 ///
-/// Line numbers are left out because an edit above a chunk moves its lines but
-/// leaves this text, and so its cached embedding, unchanged. `chunk_text` is the
-/// chunk's source (`file[start_byte..end_byte]`).
+/// `chunk_text` is the chunk's source (`file[start_byte..end_byte]`).
+/// Omitting line numbers keeps the text and its cached embedding unchanged
+/// when an edit above the chunk shifts its lines.
 pub fn render(chunk: &Chunk, chunk_text: &str) -> String {
     render_with(chunk, chunk_text, EmbedText::default())
 }
 
-/// [`render`] with the parts `embed_text` chooses. [`EmbedText::Source`] is the
-/// trimmed source alone, [`EmbedText::PathSource`] the path line and the source.
+/// Renders the parts selected by `embed_text` as in [`render`].
+/// [`EmbedText::Source`] returns just the trimmed source.
+/// [`EmbedText::PathSource`] puts the path on a line before the source.
 pub fn render_with(chunk: &Chunk, chunk_text: &str, embed_text: EmbedText) -> String {
     let body = chunk_text.trim();
     let mut out = String::with_capacity(chunk.path.len() + chunk.scope.len() + body.len() + 2);
@@ -87,7 +91,7 @@ pub enum EmbedText {
     PathScopeSource,
 }
 impl EmbedText {
-    /// The name the CLI and `dense.json` use, `source`, `path-source` or
+    /// The name the CLI and `dense.json` use, `source`, `path-source`, or
     /// `path-scope-source`.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -139,7 +143,7 @@ pub enum InputKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ModelDescriptor {
-    /// `voyage`, `hash` or `local`.
+    /// `voyage`, `hash`, or `local`.
     pub provider: String,
     /// The provider's model name, such as `voyage-code-4`.
     pub model: String,
@@ -186,11 +190,11 @@ impl ModelDescriptor {
     }
 }
 
-/// An embedder's request limits, which batching respects.
+/// Request limits for batching texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EmbedLimits {
-    /// Texts per request, where 0 counts as 1.
+    /// Texts per request. Zero counts as one.
     pub max_items: usize,
     /// Total tokens per request (by [`Embedder::count_tokens`]). A text over it but
     /// within `max_input_tokens` goes in a request of its own.
@@ -221,7 +225,7 @@ pub struct Embedding {
 
 /// A text embedding model. Implementations make the requests. arko_index batches
 /// texts within [`limits`](Self::limits), stops at the caller's token cap, caches
-/// the vectors and stores them. Calls come from one thread at a time.
+/// the vectors, and stores them. Calls come from one thread at a time.
 ///
 /// `embed` should report every billed retry because
 /// the tokens it returns are what the run accounts.
@@ -319,7 +323,7 @@ pub struct DenseConfig {
     /// The file format version (1).
     #[serde(default = "one")]
     pub version: u32,
-    /// The model's provider, model name, dimensions and input-type use.
+    /// The model's provider, model name, dimensions, and input-type use.
     pub embedder: ModelDescriptor,
     /// The [`render`] version the last build embedded with.
     #[serde(default = "render_version")]
@@ -419,7 +423,7 @@ impl DenseConfig {
 
 /// Embedding settings of one build ([`BuildOptions::dense`](crate::index2::BuildOptions::dense))
 /// or one embedding run ([`index2::embed`](crate::index2::embed), which takes the
-/// quantization, vector index and embedded text from the generation it embeds).
+/// quantization, vector index, and embedded text from the generation it embeds).
 #[non_exhaustive]
 pub struct DenseBuild<'a> {
     pub embedder: &'a dyn Embedder,
@@ -458,7 +462,7 @@ impl<'a> DenseBuild<'a> {
             borrow_caches: Vec::new(),
         }
     }
-    /// The settings of a saved config (quantization, vector index, cap and embedded
+    /// The settings of a saved config (quantization, vector index, cap, and embedded
     /// text) for this embedder.
     pub fn from_config(embedder: &'a dyn Embedder, config: &DenseConfig) -> Self {
         Self {
@@ -503,11 +507,11 @@ impl<'a> DenseBuild<'a> {
     }
 }
 
-/// Asks an embedding run to stop before its next request ([`DenseBuild::stop`]), with
-/// a reason the run records for [`index2::status`](crate::index2::status). Shared
-/// between threads, such as a signal handler or a thread watching the program that started
-/// the run. A signal [`linked`](Self::linked) to another stop also counts as stopped
-/// once that one says so, at the moment it is asked.
+/// A shared signal to stop an embedding run before its next request
+/// ([`DenseBuild::stop`]). The run records the reason for
+/// [`index2::status`](crate::index2::status). A signal handler or a thread
+/// watching the program that started the run can request a stop. A
+/// [`linked`](Self::linked) signal also checks the other stop at each check.
 #[derive(Default)]
 pub struct StopSignal {
     stopped: AtomicBool,
@@ -528,17 +532,18 @@ impl StopSignal {
     pub fn new() -> Self {
         Self::default()
     }
-    /// A signal that also counts as stopped once `stopped` gives a reason,
-    /// which it asks at each check, so another program's stop reaches a run
-    /// at once rather than once something passes it on.
+    /// Creates a signal that calls `stopped` on each check. As soon as
+    /// `stopped` returns a reason, the signal counts as stopped. Another
+    /// program can stop a run this way without waiting for an intermediary to
+    /// forward the request.
     pub fn linked(stopped: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
         Self {
             linked: Some(Box::new(stopped)),
             ..Self::default()
         }
     }
-    /// Asks for the stop. Returns `false` when it was already asked for, whose reason is
-    /// kept.
+    /// Requests a stop. If a stop was already requested, keeps the first
+    /// reason and returns `false`.
     pub fn stop(&self, reason: impl Into<String>) -> bool {
         let mut kept = self.reason.lock().unwrap_or_else(|e| e.into_inner());
         if self.stopped.swap(true, Ordering::SeqCst) {
@@ -682,7 +687,7 @@ pub enum EmbedState {
     CapReached,
 }
 impl EmbedState {
-    /// `embedding`, `complete` or `cap-reached`.
+    /// `embedding`, `complete`, or `cap-reached`.
     pub fn as_str(self) -> &'static str {
         match self {
             EmbedState::Embedding => "embedding",

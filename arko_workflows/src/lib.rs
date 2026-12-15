@@ -1,9 +1,9 @@
 //! Multi-agent workflows built on `arko_agents` and `arko_ai`.
 //!
-//! A workflow is ordinary Rust code. [`Workflow`] runs the agents and gives them shared
-//! memory, messaging, budgets, lifecycle hooks, context-freshness tracking, completion
-//! verification, durable steps and persistence, and your code decides which agents run
-//! and in what order.
+//! Your Rust code decides which agents run and in what order. [`Workflow`]
+//! runs them and provides shared memory, messaging, budgets, and lifecycle
+//! hooks. It also tracks context freshness, verifies completions, and
+//! supports durable steps and persistence.
 //!
 //! ```rust,no_run
 //! use arko_workflows::prelude::*;

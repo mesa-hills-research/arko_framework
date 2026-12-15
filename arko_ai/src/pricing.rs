@@ -2,7 +2,7 @@
 //!
 //! [`ModelPricing`] holds a model's standard list prices. The types here
 //! describe documented modifiers for processing tiers ([`TierPricing`]), data
-//! residency ([`ResidencyPricing`]) and dated price changes
+//! residency ([`ResidencyPricing`]), and dated price changes
 //! ([`ScheduledPricing`]). [`UsageInfo::calculate_cost`] applies them using
 //! the values a provider reports for the call (falling back to what was
 //! requested), so the estimate reflects what was actually applied.
@@ -69,7 +69,7 @@ impl ServiceTier {
 pub struct TierPricing {
     pub tier: ServiceTier,
     /// Multiplier applied to every standard per-token rate (input, cached
-    /// input, cache writes and output).
+    /// input, cache writes, and output).
     pub multiplier: f64,
     /// Whether the tier also applies above the long-context threshold. When
     /// false, long-context requests are priced at standard long-context
@@ -161,7 +161,7 @@ impl ModelPricing {
             .map_or(self, |(_, period)| &period.pricing)
     }
 
-    /// Multiplier for `tier`. Standard, unknown and unpriced tiers (for
+    /// Multiplier for `tier`. Standard, unknown, and unpriced tiers (for
     /// example Anthropic priority, OpenAI scale) use standard rates.
     pub fn tier_multiplier(&self, tier: Option<&ServiceTier>, long_context: bool) -> f64 {
         let Some(tier) = tier else {

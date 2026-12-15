@@ -1,6 +1,6 @@
-//! Refusal recovery. The refused input is reported, the host changes it and
-//! the task continues, the opt-in fallback model, announced calls and
-//! output-based markup of refused turns.
+//! Tests refusal recovery. The host can change the reported input and the
+//! task can continue. Also covers the optional fallback model, announced
+//! calls, and output-based markup on refused turns.
 
 use super::retry_tests::{
     complete_response, harness, model_refusal, provider_failure, refused_response, run_refused_turn,

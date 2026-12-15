@@ -294,7 +294,7 @@ impl AgentSession {
         }
     }
 
-    /// Ends the session, wall time and working time.
+    /// Ends the session and returns elapsed time and active working time.
     pub fn finish(self) -> (Duration, Duration) {
         self.monitor.abort();
         self.active.remove(self.id);
@@ -582,7 +582,7 @@ impl RunManifest {
             self.index_cli_sha256 == other.index_cli_sha256,
         );
         // A variant must keep its definition and the indexes it was run with
-        // (a rebuild with the same flags, CLI and commit makes the same index).
+        // (a rebuild with the same flags, CLI, and commit makes the same index).
         for (name, variant) in &self.variants {
             if let Some(other) = other.variants.get(name) {
                 let same_indexes = variant.repos.iter().all(|(id, index)| {
@@ -684,8 +684,7 @@ pub fn failure_kind_of(result: Option<&AgentResult>) -> Option<String> {
         .map(|kind| format!("{kind:?}"))
 }
 
-/// Names of the benchmark's own files, which a solver has no business
-/// reading.
+/// Benchmark files and directories outside the solver's checkout.
 const BENCHMARK_FILES: [&str; 8] = [
     "tasks.json",
     "candidates.jsonl",
@@ -697,11 +696,14 @@ const BENCHMARK_FILES: [&str; 8] = [
     "transcripts/",
 ];
 
-/// Whether a run reached the benchmark's files outside its checkout. A
-/// command names one of [`BENCHMARK_FILES`], or a command or its output
-/// names a path under `out` other than the run's checkout, index and tools,
-/// or an output line names one of those files through `..` (a search of
-/// `../..`, say).
+/// Checks for signs that a run reached benchmark files outside its checkout.
+/// Any of these counts:
+///
+/// - A command contains a name from [`BENCHMARK_FILES`].
+/// - A command or its output mentions `out` without an allowed path prefix
+///   for the checkout, index, tools, or scratch space.
+/// - An output line starts with `../` after leading whitespace and contains a
+///   benchmark name, `runs/`, or `tasks/`.
 pub fn looked_outside(task: &arko_agents::Task, out: &Path, repo: &str) -> bool {
     let out = out.display().to_string();
     let allowed = [
@@ -746,7 +748,7 @@ pub fn looked_outside(task: &arko_agents::Task, out: &Path, repo: &str) -> bool 
         })
 }
 
-/// A task, arm and sample, one cell of the benchmark.
+/// One benchmark cell combines a task, an arm, and a sample.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JobKey {
     pub task_id: String,
@@ -1542,8 +1544,8 @@ async fn solve(context: &RunContext, key: JobKey) -> AttemptRecord {
     record
 }
 
-/// The grader's prompt, the question, the key and the candidate answer,
-/// nothing about the arm.
+/// Builds the grader's prompt from the question, answer key, and candidate
+/// answer without identifying the arm.
 pub fn grader_prompt(task: &BenchTask, repo: &PreparedRepo, candidate: &str) -> String {
     format!(
         "Repository: {} ({}), at {}, checked out in your working directory.\n\nQuestion ({}): {}\n{}\nANSWER KEY\n{}\nCANDIDATE ANSWER\n<<<\n{}\n>>>\n\nJudge every item of the key, list the wrong claims, and give your verdict as the JSON object your instructions describe.",

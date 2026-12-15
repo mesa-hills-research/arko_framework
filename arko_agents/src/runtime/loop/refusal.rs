@@ -3,14 +3,13 @@
 
 use super::*;
 
-/// Whether OpenAI encrypted reasoning produced by `from` is replayed to `to`.
-/// Codex replays history unchanged when it switches between models of one
-/// compaction family and compacts it otherwise (codex-rs
-/// `maybe_run_previous_model_inline_compact`, its bundled catalog,
-/// models-manager/models.json, gives every GPT-5.6, GPT-6, GPT-6.2 and GPT-6.3
-/// model the same `comp_hash`). arko can't compact, so for other pairs the
-/// reasoning items are dropped and the reply's messages and calls replayed
-/// without them.
+/// Checks whether to replay OpenAI encrypted reasoning from `from` to `to`.
+/// Codex replays history unchanged within a compaction family and otherwise
+/// compacts it (codex-rs `maybe_run_previous_model_inline_compact`). Its
+/// bundled catalog (`models-manager/models.json`) assigns the same
+/// `comp_hash` to every GPT-5.6, GPT-6, GPT-6.2, and GPT-6.3 model. Arko
+/// can't compact, so for other pairs it replays the reply's messages and
+/// calls without reasoning items.
 pub(super) fn openai_reasoning_replays(from: &ai::Model, to: &ai::Model) -> bool {
     let family = |model: &ai::Model| {
         model.provider == ai::Provider::OpenAI
@@ -73,16 +72,16 @@ impl AgentLoop {
     /// refusal stand (see [`recover`](Self::recover)).
     ///
     /// A model's own refusal ([`ai::RefusalSource::keeps_turn`]) stays in
-    /// history so the model can see what it declined, with the refusal
-    /// explanation as its text when the turn has none (not when the fallback
-    /// answers instead). Its tool calls are not run, so they are not kept
-    /// either (a call without a result would invalidate the history, OpenAI
-    /// output items stored with the turn replay only the calls it still
-    /// holds), and a turn with no text at all is not kept. In output-based
-    /// tool mode the turn's text holds tool-call markup that was never run.
-    /// `plain_text` is the text without it, and only the refusal explanation
-    /// (or else that plain text) is kept. Classifier and content-filter
-    /// refusals are removed from history.
+    /// history unless the fallback answers instead. The model can then see
+    /// what it declined. Use the refusal explanation if the turn has no text.
+    /// Discard turns with no text at all.
+    ///
+    /// Drop unexecuted calls because a call without a result invalidates the
+    /// history. Stored OpenAI output items replay only calls the turn still
+    /// holds. In output-based mode, `plain_text` excludes unexecuted
+    /// tool-call markup. Keep only the refusal explanation or, if absent, the
+    /// plain text. Remove classifier and content-filter refusals from
+    /// history.
     ///
     /// The refused input is recorded in [`Task::refused_input`] and reported
     /// with `AgentEvent::RefusedInput`, for `UserCommand::ResolveRefusal`.

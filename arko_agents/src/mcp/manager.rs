@@ -11,7 +11,7 @@ use crate::tool::{Tool, ToolRegistry};
 /// Created from an [`McpConfig`], the manager spawns each configured server
 /// as a child process, performs the MCP handshake, discovers tools, and wraps
 /// them as [`McpTool`] instances that implement `arko_agents::Tool`.
-/// [`McpHub`](super::McpHub) starts, stops and adds servers while it runs,
+/// [`McpHub`](super::McpHub) starts, stops, and adds servers while it runs,
 /// and asks them for their tools each time.
 ///
 /// Each server's stderr goes to the log at info level, a line at a time,
@@ -21,7 +21,7 @@ use crate::tool::{Tool, ToolRegistry};
 ///
 /// A server runs with the programs it starts in a process group of its own
 /// (a job object on Windows), so stopping it ends the whole tree. A launcher
-/// such as `npx`, `uvx` or `sh -c` doesn't leave the real server running.
+/// such as `npx`, `uvx`, or `sh -c` doesn't leave the real server running.
 ///
 /// [`shutdown`](Self::shutdown) closes each connection and gives the server
 /// three seconds to exit before killing it and what it started. Dropping the
@@ -303,10 +303,9 @@ pub(crate) mod tests {
     /// [`kill_mcp_servers_ends_the_servers_before_an_exit`], the files its
     /// server writes its own and its program's process IDs to.
     const EXIT_PIDS_ENV: &str = "ARKO_TEST_MCP_EXIT_PIDS";
-    /// Set there to `after` for the child to call `kill_mcp_servers` after
-    /// it starts its server and before it exits, to `before` to call it
-    /// before it starts one, and to `during` to call it while the start is
-    /// paused between the spawn and the listing.
+    /// Controls when the child calls `kill_mcp_servers`. Use `before` for
+    /// before startup, `during` for the pause between spawn and registration,
+    /// and `after` for after startup but before exit.
     const EXIT_KILLS_ENV: &str = "ARKO_TEST_MCP_EXIT_KILLS";
 
     /// Runs the child process of
@@ -393,12 +392,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// The child process of
-    /// [`kill_mcp_servers_ends_the_servers_before_an_exit`]. It starts a server
-    /// behind a `sh -c` launcher, which ignores the end of its input and
-    /// leaves a program running, writes their process IDs, kills the servers
-    /// when asked, and exits at once, with status 7 when the server started
-    /// and 8 when it didn't. Does nothing in a normal test run.
+    /// Runs the child process for
+    /// [`kill_mcp_servers_ends_the_servers_before_an_exit`]. Starts a server
+    /// behind an `sh -c` launcher that ignores end of input and leaves a
+    /// program running. Writes their process IDs and kills the servers on
+    /// request. Exits immediately with status 7 if the server started or 8
+    /// otherwise. Does nothing during a normal test run.
     #[tokio::test]
     async fn exits_with_mcp_servers_running() {
         let Some(paths) = std::env::var_os(EXIT_PIDS_ENV) else {
@@ -473,9 +472,9 @@ pub(crate) mod tests {
         std::process::exit(7);
     }
 
-    /// `kill_mcp_servers`, called while a server's start is between its spawn
-    /// and its listing, returns only once the server is listed, and kills
-    /// it, so a host that exits as soon as it returns leaves nothing running.
+    /// If `kill_mcp_servers` runs between spawn and registration, it waits
+    /// for registration and kills the server before returning. A host that
+    /// exits immediately afterward leaves nothing running.
     #[test]
     fn kill_mcp_servers_kills_a_server_whose_start_is_under_way() {
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -1,18 +1,22 @@
-//! Local models on a GPU (features `local-embed-gpu` and `local-embed-cuda`), on burn's
-//! tensors, with CUDA through cubecl, which compiles its kernels with NVRTC at run time and
-//! loads the driver and NVRTC when it starts, or wgpu (Vulkan, Metal, DirectX 12). The
-//! same encoder runs on burn's ndarray backend in the offline tests.
+//! Local models on a GPU use burn tensors with either wgpu
+//! (`local-embed-gpu`) or CUDA through cubecl (`local-embed-cuda`). wgpu
+//! supports Vulkan, Metal, and DirectX 12. At startup cubecl loads the CUDA
+//! driver and NVRTC. It uses NVRTC to compile kernels at run time. Offline
+//! tests run the same encoder on burn's ndarray backend.
 //!
-//! A request's texts are sorted by token count, longest first, and split into padded
-//! batches of at most the embedder's batch tokens (`rows × padded length`, one text
-//! alone may exceed it), so padding stays small. Every batch is queued before the
-//! first is read back, and the vectors return in input order.
+//! To minimize padding, the encoder sorts texts by token count from longest
+//! to shortest and groups them into padded batches. Only a single text on its
+//! own can exceed the embedder's token limit per batch (`rows × padded
+//! length`). The encoder queues all batches before reading back the first one
+//! and returns vectors in input order.
 //!
-//! Every tensor stays within the device's largest buffer ([`Choice::max_buffer`]), so a
-//! batch holds at most as many tokens as one hidden state of that size, and the encoder
-//! splits its widest work (the feed-forward layer, the query, key and value projection
-//! and attention's scores) into pieces that fit. cubecl panics on its device thread
-//! when an allocation is larger than that, and the device is unusable from then on.
+//! An allocation larger than the device's largest buffer
+//! ([`Choice::max_buffer`]) makes cubecl panic on the device thread and
+//! leaves the device unusable. To keep every tensor within the limit, a batch
+//! holds only as many tokens as fit in a hidden state of that size. The
+//! encoder splits larger operations into pieces that fit. This applies to the
+//! feed-forward layer, the query, key, and value projection, and the attention
+//! scores.
 mod encoder;
 
 use super::{
@@ -172,8 +176,9 @@ fn cuda() -> Result<Choice, String> {
     Err("CUDA needs arko_index built with the local-embed-cuda feature".into())
 }
 
-/// Where cubecl looks for the CUDA toolkit's headers, which NVRTC includes, namely `CUDA_PATH`,
-/// else `/usr/local/cuda`, `/opt/cuda` or `/usr` (with `nvcc`) on Linux.
+/// Finds the CUDA toolkit headers that cubecl needs for NVRTC. Checks
+/// `CUDA_PATH` first. On Linux the fallback paths are `/usr/local/cuda`,
+/// `/opt/cuda`, and `/usr` (with `nvcc`).
 #[cfg(feature = "local-embed-cuda")]
 fn cuda_path() -> Option<std::path::PathBuf> {
     use std::path::{Path, PathBuf};

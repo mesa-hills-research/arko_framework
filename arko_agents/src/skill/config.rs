@@ -97,19 +97,19 @@ pub struct SkillsConfig {
     /// the lowest priority. A folder skill with the same name replaces the
     /// embedded one, which is how a user overrides a built-in skill.
     ///
-    /// They are program code, so a saved configuration (and so a saved task)
-    /// doesn't hold them, though one that has them still loads. A host that
-    /// loads a saved task gives them again. arko_workflows does for a run that
-    /// goes on, from the configuration its agent is registered with (a run the
-    /// host reconfigured gets them when its own skills configuration is set).
-    /// A subagent has the skills of its own agent, not its lead's.
+    /// Embedded skills are program code. Saved configurations and tasks omit
+    /// them but older ones containing them still load. The host supplies them
+    /// again after loading a task. For a continuing run, arko_workflows takes
+    /// them from the registered agent configuration. A reconfigured run gets
+    /// them when the host sets its skills configuration. A subagent uses its
+    /// own agent's skills rather than the lead's.
     #[serde(default, skip_serializing)]
     pub embedded: Vec<EmbeddedSkill>,
 
-    /// Embedded skills, by name, that load automatically: their whole text
-    /// is in the system prompt, as if their front matter said `auto_load:
-    /// true` (which still counts too). It applies to the embedded skill only,
-    /// so a folder skill that replaces one keeps its own front matter.
+    /// Names of embedded skills to load automatically. Their full text goes
+    /// into the system prompt just as with `auto_load: true` in the front
+    /// matter. That flag still applies independently. A folder skill that
+    /// replaces an embedded one uses its own front matter.
     ///
     /// Unlike `embedded`, a saved configuration holds it, so a run that goes
     /// on keeps the choice it started with, whatever the host's choice is
@@ -122,15 +122,15 @@ pub struct SkillsConfig {
     #[serde(default)]
     pub on_invalid_skill: InvalidSkillPolicy,
 
-    /// Lets the tool-result interceptor given to the runtime (such as
-    /// a workflow's distiller) replace `load_skill` results. This policy
-    /// handles the failures the interceptor reports by retrying, falling
-    /// back to the full result, or giving the full result with a note that it
-    /// could not be shortened. `None`, the default, sends skills as written
-    /// because a skill carries exact instructions, which a summary would lose.
-    /// (When arko_workflows chains several interceptors, the chain applies
-    /// this policy to each interceptor in it and reports no failures
-    /// itself.)
+    /// Policy for letting the runtime's tool-result interceptor (for example,
+    /// a workflow distiller) replace `load_skill` results. On failure the
+    /// policy can retry, return the full result or return it with a note that
+    /// it couldn't be shortened.
+    ///
+    /// The default (`None`) sends skills verbatim because summarising them
+    /// can lose exact instructions. If arko_workflows chains interceptors,
+    /// the policy applies separately to each. The chain itself reports no
+    /// failures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_skill_interception: Option<crate::tool::InterceptionFailurePolicy>,
 

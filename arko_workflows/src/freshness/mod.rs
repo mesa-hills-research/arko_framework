@@ -323,16 +323,17 @@ impl ResourceTracker {
         self.resource_for_tool_in(tool_name, parameters, &self.workspace)
     }
 
-    /// [`resource_for_tool`](Self::resource_for_tool) for a call made by a
-    /// run working in `working_directory` (the task's working directory, which the
-    /// workflow's workspace, or the run's own, see
-    /// [`RunOptions::workspace`](crate::workflow::RunOptions::workspace)). A
-    /// path parameter's key is the path the built-in file tools
-    /// (`read_file`, `write_file`, `edit_file`, `apply_diff`, `list_files`)
-    /// open, resolved against `working_directory` with arko_agents'
-    /// [`resolve_path`](arko_agents::utils::resolve_path), which the
-    /// runtime's workspace check also uses. `None` for a path that can't be
-    /// resolved, which no tool opens.
+    /// Resolves a resource as [`resource_for_tool`](Self::resource_for_tool)
+    /// does, relative to the task's `working_directory`. This can be the
+    /// workflow workspace or the run's own (see
+    /// [`RunOptions::workspace`](crate::workflow::RunOptions::workspace)).
+    ///
+    /// A path parameter's key is the path the built-in tool opens
+    /// (`read_file`, `write_file`, `edit_file`, `apply_diff`, or
+    /// `list_files`). Both this lookup and the runtime's workspace check use
+    /// [`resolve_path`](arko_agents::utils::resolve_path) relative to
+    /// `working_directory`. Returns `None` for an unresolvable path because
+    /// no tool opens it.
     pub fn resource_for_tool_in(
         &self,
         tool_name: &str,
@@ -430,10 +431,10 @@ impl ResourceTracker {
             .collect()
     }
 
-    /// Record a successful mutation and return the readers whose observed
-    /// context has just become stale and who are to be told, excluding actors
-    /// whose task has finished (their reads are kept for a continuation,
-    /// which is told what changed, see [`resume_actor`](Self::resume_actor)).
+    /// Records a successful change and returns the readers to notify because
+    /// their context just became stale. Finished tasks are excluded. Their
+    /// reads are kept so a continuation can learn what changed (see
+    /// [`resume_actor`](Self::resume_actor)).
     pub fn record_write(&self, actor: &ActorId, resource: ResourceId) -> Vec<ActorId> {
         let finished = self.finished.read();
         let mut state = self.state.write();
@@ -623,7 +624,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn tool_paths_resolve_as_the_built_in_tools_open_them() {
-        // The default effects are read_file, write_file, edit_file and
+        // The default effects are read_file, write_file, edit_file, and
         // apply_diff on `path`, list_files on `directory`.
         let tracker = ResourceTracker::new(
             PathBuf::from("/workspace"),

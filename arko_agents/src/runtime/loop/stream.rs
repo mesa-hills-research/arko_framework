@@ -1,6 +1,6 @@
-//! The model's response as it streams, with its text and reasoning sent as they
-//! come, the calls it announces, the commands that arrive meanwhile, and its
-//! end, whose usage is recorded and reported.
+//! Forwards streamed text and reasoning as they arrive. Handles announced
+//! tool calls and incoming commands during the response. Records and reports
+//! usage when the stream ends.
 
 use super::*;
 
@@ -317,7 +317,7 @@ impl AgentLoop {
     }
 
     /// A command that arrived while a response streamed. `CancelTask`,
-    /// `SuspendTask` or a closed channel stops the stream. The partial
+    /// `SuspendTask`, or a closed channel stops the stream. The partial
     /// text is kept, the calls it announced are rejected, and `true` says
     /// the pass ends. Context and handover requests are taken. Other
     /// commands are ignored.
@@ -378,10 +378,9 @@ impl AgentLoop {
             .await
     }
 
-    /// A response's `End`. Its usage and the request it answered are
-    /// recorded and reported, then a refused turn is handled as a refusal
-    /// (`true` means the pass ends), and any other turn joins the conversation
-    /// as the final response.
+    /// Records and reports usage and the corresponding request at `End`.
+    /// Handles refusals separately (`true` ends the pass). Other turns join
+    /// the conversation as the final response.
     async fn on_response_end(
         &mut self,
         mut generation_response: ai::GenerationResponse,

@@ -97,7 +97,7 @@ async fn a_capacity_retry_after_partial_output_resends_the_request_unchanged() {
         .unwrap();
     assert!(matches!(task.current_state, TaskState::Completed { .. }));
     assert_eq!(assistant_texts(&task), ["Finished after recovery."]);
-    // The task prompt, the completed turn and its tool result.
+    // The task prompt, the completed turn, and its tool result.
     let roles: Vec<_> = task
         .conversation
         .messages
@@ -136,7 +136,7 @@ async fn a_failed_request_is_sent_again_unchanged_without_a_note() {
             .unwrap()
             .unwrap();
         assert!(matches!(task.current_state, TaskState::Completed { .. }));
-        // The task prompt, the completed turn and its tool result.
+        // The task prompt, the completed turn, and its tool result.
         let roles: Vec<_> = task
             .conversation
             .messages

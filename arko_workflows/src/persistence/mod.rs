@@ -21,13 +21,13 @@ pub enum EventLog {
     /// writes thousands of lines.
     #[default]
     Full,
-    /// Every event except the streamed fragments
-    /// (`AssistantResponseChunk`, `ReasoningChunk`, and output-based tool
-    /// calling's `ToolParamName`, `ToolParamValueChunk`, `ToolParamEnd`), including
-    /// state changes, tool calls and results, usage, errors, retries and
-    /// the rest. The finished responses are in the task files
-    /// (`agents/<task id>/<version>.json`). Streamed reasoning a provider
-    /// doesn't return with the response is only in a `Full` log.
+    /// All events except streamed fragments (`AssistantResponseChunk`,
+    /// `ReasoningChunk`, and the output-based tool events `ToolParamName`,
+    /// `ToolParamValueChunk`, and `ToolParamEnd`). This includes state
+    /// changes, tool calls and results, usage, errors, and retries. Task
+    /// files (`agents/<task id>/<version>.json`) contain finished responses.
+    /// Only a `Full` log retains streamed reasoning omitted from the
+    /// provider's response.
     LifecycleOnly,
 }
 
@@ -101,21 +101,21 @@ pub struct PersistenceConfig {
     /// What the event log records. Default [`EventLog::Full`].
     pub event_log: EventLog,
     /// Events are buffered and written at least this often. State changes,
-    /// run ends and error reports are written at once, and so is the
+    /// run ends, and error reports are written at once, and so is the
     /// buffer before each checkpoint. Default
     /// [`DEFAULT_EVENT_FLUSH_INTERVAL`].
     pub event_flush_interval: Duration,
-    /// Whether running agents are saved as they run (`true` by default). Each
-    /// running task in `agents/<task id>/live.json`, rewritten at its safe
-    /// points (before its tool calls run, after their results, after each
-    /// model turn), with the workflow's state in `live-checkpoint.json`
-    /// (rewritten when a resume would read something new from it).
-    /// `latest-checkpoint` names the newest checkpoint, live or versioned.
-    /// A workflow that stops (a crash, a reboot) then resumes its running
-    /// agents where they were. See
-    /// [`Workflow::interrupted_runs`](crate::Workflow::interrupted_runs)
-    /// and [`Workflow::recover_agent`](crate::Workflow::recover_agent).
-    /// Set with [`task_journal`](Self::task_journal).
+    /// Whether to save active agents as they run (default `true`). Set with
+    /// [`task_journal`](Self::task_journal). After a crash or reboot, the
+    /// workflow can resume active agents where they left off. See
+    /// [`Workflow::interrupted_runs`](crate::Workflow::interrupted_runs) and
+    /// [`Workflow::recover_agent`](crate::Workflow::recover_agent).
+    ///
+    /// Each task updates `agents/<task id>/live.json` at safe points before
+    /// tool calls, after their results, and after each model turn. The
+    /// workflow rewrites `live-checkpoint.json` when a resume would read new
+    /// state. `latest-checkpoint` names the newest checkpoint, live or
+    /// versioned.
     pub task_journal: bool,
     /// Whether the files the task journal rewrites as agents run (their
     /// live task files and the live checkpoint) are pretty-printed JSON.
@@ -623,12 +623,11 @@ impl PersistenceManager {
         }
     }
 
-    /// Records that the recorded result of task `id` changed since it was
-    /// saved, such as a run put back as it was before a report on request
-    /// (with the model calls and the context the report run took), so the
-    /// next checkpoint saves it as a new version. Until one does,
-    /// checkpoints refer to the version last saved, and say why its latest
-    /// state is missing with `why`.
+    /// Marks task `id` as changed since its last save. For example, rolling
+    /// back a report request restores the run but retains the report's model
+    /// calls and context. The next checkpoint saves a new version. Until
+    /// then, checkpoints refer to the last saved version and use `why` to
+    /// explain the missing state.
     pub(crate) fn mark_task_changed(&self, id: uuid::Uuid, why: &str) {
         let mut saved = self.saved_tasks.lock();
         let entry = saved.entry(id).or_default();
@@ -743,14 +742,15 @@ impl PersistenceManager {
         Ok(path)
     }
 
-    /// The workflow's state for a checkpoint. The caller holds the write
-    /// lock. Task versions not saved yet are written first. The agent runs
-    /// the task journal saves are recorded `Interrupted`, in the live
-    /// checkpoint (`live`) with their live files, in a versioned one with a
-    /// version of their latest snapshot (so that it stays valid once the
-    /// live file changes). For the live checkpoint, `None` when the live
-    /// checkpoint `latest-checkpoint` names holds this state already (see
-    /// [`Built::fingerprint`]). The cost ledger isn't even copied then.
+    /// Builds checkpoint state under the caller's write lock. Writes unsaved
+    /// task versions first. Runs in the task journal are recorded as
+    /// `Interrupted`. Live checkpoints (`live`) reference live files.
+    /// Versioned checkpoints reference versions of the latest snapshots so
+    /// they stay valid when live files change.
+    ///
+    /// If `latest-checkpoint` already points to a live checkpoint with this
+    /// state (see [`Built::fingerprint`]), a live checkpoint request returns
+    /// `None` without even copying the cost ledger.
     async fn build_state(&self, ctx: &SharedContext, live: bool) -> Option<Built> {
         // Results change only with the write lock held. Only the results
         // whose tasks must be written are taken (a clone shares the task).
@@ -1174,7 +1174,7 @@ impl PersistenceManager {
 
     /// Records `event` in the event log, as [`PersistenceConfig::event_log`]
     /// selects. Events are buffered and written at least every
-    /// [`PersistenceConfig::event_flush_interval`]. State changes, run ends
+    /// [`PersistenceConfig::event_flush_interval`]. State changes, run ends,
     /// and error reports are written at once. A failed write is logged as a
     /// warning and retried with the next write. It never stops an agent.
     pub async fn append_event(
@@ -1566,12 +1566,12 @@ impl PersistenceManager {
             return Ok(());
         }
         let covered = writer.requested.load(SeqCst);
-        // Every snapshot not written yet is written first (a failed write
-        // is tried again), so the checkpoint then lists each run at its latest
-        // snapshot. Otherwise a run whose snapshot was still on its way
-        // (a non-durable save) would be left out while a run it started
-        // (a completion verifier's review) is listed, and after a crash
-        // the parent would be lost and its child listed as an orphan.
+        // Write pending snapshots first and retry failed writes so the
+        // checkpoint has the latest snapshot of every run. Otherwise a
+        // non-durable save still in progress can leave out a parent but
+        // include its child (for example, a completion verifier's review).
+        // After a crash the parent would be lost and the child listed as an
+        // orphan.
         let unwritten = self
             .live
             .lock()
@@ -1664,11 +1664,11 @@ impl PersistenceManager {
         Ok(())
     }
 
-    /// Deletes the live files of the runs no longer running that the live
-    /// checkpoint no longer refers to (a versioned checkpoint refers to one
-    /// only while it is the task's last saved state), unless the run's
-    /// recorded state could not be saved as a version. A file that can't
-    /// be deleted is tried again after the next checkpoint.
+    /// Deletes inactive runs' live files once the live checkpoint no longer
+    /// refers to them. Keeps a file if saving the recorded state as a version
+    /// failed. A versioned checkpoint refers to a live file only while it's
+    /// the last saved task state. Failed deletions are retried after the next
+    /// checkpoint.
     async fn delete_finished_live_files(&self) {
         let finished = {
             let tasks = self.saved_tasks.lock();
@@ -1878,12 +1878,14 @@ async fn create_directory(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes what an earlier process left in run directory `directory`, namely the
-/// temporary files of writes it didn't finish, and the live task files no
-/// checkpoint refers to (written just before it stopped, or of runs it
-/// finished). Returns the tasks whose live files the live checkpoint refers
-/// to. Nothing is removed when a checkpoint that could refer to live files
-/// can't be read. A file that can't be removed is left.
+/// Cleans up `directory` after an earlier process exited. Removes temporary
+/// files from unfinished writes and live task files that no checkpoint
+/// references. Those can belong to finished runs or have been written just
+/// before shutdown. Returns the tasks whose live files the live checkpoint
+/// references.
+///
+/// If a checkpoint that might reference live files is unreadable, nothing is
+/// removed. A file that can't be removed stays in place.
 fn sweep_run_directory(directory: &Path) -> HashSet<uuid::Uuid> {
     let mut referenced = HashSet::new();
     let mut kept = HashSet::new();
@@ -1987,10 +1989,9 @@ async fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     retry_while_shared(|| tokio::fs::rename(from, to)).await
 }
 
-/// Runs `operation`, and on Windows runs it again a few times while it
-/// fails because another program holds the file open without sharing it
-/// (an antivirus scanner or an indexer), as "access denied" (5) or a sharing
-/// violation (32), which pass in a moment.
+/// Runs `operation`. On Windows, retries a few times on access denied (5) or
+/// a sharing violation (32). An antivirus scanner or indexer may briefly hold
+/// the file open without sharing it.
 async fn retry_while_shared<T, F, Fut>(mut operation: F) -> std::io::Result<T>
 where
     F: FnMut() -> Fut,

@@ -1,9 +1,8 @@
-//! The dry run's model, a local server speaking the OpenAI Responses
-//! streaming protocol that plays each role with a fixed script. Its tool
-//! calls run for real (the shell, `submit_question`), so a dry run checks
-//! the whole pipeline (checkouts, indexes, the arms' tools, grading,
-//! resume, the report) and measures prompt and tool-output sizes, without a
-//! model call.
+//! A local server plays each role from a fixed script using the OpenAI
+//! Responses streaming protocol. The shell and `submit_question` run for
+//! real. Without calling a model, a dry run checks checkouts, indexes, tools
+//! in each arm, grading, resume, and reporting. It also measures prompt and
+//! tool-output sizes.
 //!
 //! Token counts are estimates. Input is the request's text at 4 bytes per
 //! token, with the previous request of the same conversation counted as

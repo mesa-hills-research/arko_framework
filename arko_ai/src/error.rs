@@ -21,15 +21,15 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
-    /// The credential is missing, invalid, expired or revoked. Covers an HTTP
+    /// The credential is missing, invalid, expired, or revoked. Covers an HTTP
     /// 401, an API key the provider rejects, a ChatGPT sign-in whose refresh
     /// failed, a Claude Code CLI that isn't signed in. A new credential (or
     /// sign-in) is needed. Every request that uses it fails until then.
     Authentication,
-    /// The credential works but may not use this model, feature or region
+    /// The credential works but may not use this model, feature, or region
     /// (an HTTP 403).
     Permission,
-    /// A credit, spend or quota wall (an HTTP 402, OpenAI
+    /// A credit, spend, or quota wall (an HTTP 402, OpenAI
     /// `insufficient_quota`, Anthropic `billing_error`, a Gemini daily
     /// quota). Every request on the account fails until it is lifted.
     Billing,
@@ -39,7 +39,7 @@ pub enum ErrorKind {
     /// 413, OpenAI `string_above_max_length`).
     RequestTooLarge,
     /// Any other request the provider rejects, such as a bad parameter, schema,
-    /// image or history.
+    /// image, or history.
     InvalidRequest,
     /// The model or resource doesn't exist or isn't available (an HTTP 404,
     /// `model_not_found`).
@@ -91,7 +91,7 @@ const KIND_CODES: &[(&str, ErrorKind)] = &[
         ErrorKind::Permission,
     ),
     ("data_residency_mismatch", ErrorKind::Permission),
-    // Credit, spend and quota walls.
+    // Credit, spend, and quota walls.
     ("insufficient_quota", ErrorKind::Billing),
     ("billing_hard_limit_reached", ErrorKind::Billing),
     ("billing_error", ErrorKind::Billing),
@@ -189,7 +189,7 @@ fn status_kind(status: u16) -> Option<ErrorKind> {
     }
 }
 
-/// The kind of a provider error with `status`, `code` and `message` (the
+/// The kind of a provider error with `status`, `code`, and `message` (the
 /// label and the error body). See [`ErrorKind`].
 fn provider_error_kind(status: Option<u16>, code: Option<&str>, message: &str) -> ErrorKind {
     if let Some(kind) = code.and_then(|code| {
@@ -213,7 +213,7 @@ fn provider_error_kind(status: Option<u16>, code: Option<&str>, message: &str) -
     match status {
         _ if generic => ErrorKind::InvalidRequest,
         // Other rejected requests, except timeouts, conflicts a retry may
-        // clear, rate limits and cancelled requests.
+        // clear, rate limits, and cancelled requests.
         Some(status)
             if (400..500).contains(&status) && !matches!(status, 408 | 409 | 429 | 499) =>
         {
@@ -252,15 +252,18 @@ impl ErrorKind {
         }
     }
 
-    /// The kind of a failed Claude Code CLI turn, from what the CLI reports.
-    /// Uses the assistant message's `error` field (`authentication_failed`,
-    /// `billing_error`, `invalid_request`, ..., the Claude Agent SDK's
-    /// `SDKAssistantMessageError`), the result's `api_error_status` (the
-    /// HTTP status of the failed API request) and `terminal_reason`
-    /// (`prompt_too_long`, ...), and the result text, whose Anthropic error
-    /// phrases are read as for an API error. Temporary failures
-    /// (`rate_limit`, `overloaded`, `server_error`) and unrecognised values
-    /// are [`Unknown`](Self::Unknown).
+    /// Classifies a failed Claude Code CLI turn. The CLI reports the
+    /// following information:
+    ///
+    /// - The assistant message's `error` field (`SDKAssistantMessageError` in
+    ///   the Claude Agent SDK), for example `authentication_failed`,
+    ///   `billing_error`, or `invalid_request`.
+    /// - The result's `api_error_status` (the HTTP status of the failed API
+    ///   request) and `terminal_reason` (for example, `prompt_too_long`).
+    /// - The result text. The same Anthropic phrases apply as for API errors.
+    ///
+    /// Temporary failures (`rate_limit`, `overloaded`, and `server_error`) and
+    /// unrecognised values map to [`Unknown`](Self::Unknown).
     pub fn from_claude_code(
         error: Option<&str>,
         api_error_status: Option<u16>,
@@ -297,7 +300,7 @@ impl ErrorKind {
 /// How a failed request may be recovered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetryClass {
-    /// Retrying the same request cannot succeed. A request, credential or
+    /// Retrying the same request cannot succeed. A request, credential, or
     /// configuration change is required.
     Permanent,
     /// A temporary failure (rate limit, timeout, transient server error) that
@@ -411,9 +414,10 @@ const PERMANENT_CODES: &[&str] = &[
     "UNIMPLEMENTED",
 ];
 
-/// Explicit temporary capacity signals (Gemini reports an overloaded model as
-/// 503 `UNAVAILABLE` on generateContent and `service_unavailable` on the
-/// Interactions API: "The service is temporarily overloaded or down").
+/// Checks for explicit temporary capacity errors. Gemini reports an
+/// overloaded model as 503 `UNAVAILABLE` on generateContent and
+/// `service_unavailable` on the Interactions API ("The service is temporarily
+/// overloaded or down").
 const CAPACITY_CODES: &[&str] = &[
     "server_is_overloaded",
     "overloaded_error",
@@ -428,7 +432,7 @@ const CAPACITY_CODES: &[&str] = &[
 /// after the HTTP 200. The sources are the Gemini Interactions API
 /// (https://ai.google.dev/gemini-api/docs/api-errors, unlisted codes fall back
 /// to the snake_case HTTP status name, e.g. `gateway_timeout`), Anthropic
-/// (https://platform.claude.com/docs/en/api/errors) and Google RPC names.
+/// (https://platform.claude.com/docs/en/api/errors), and Google RPC names.
 const CODE_STATUSES: &[(&str, u16)] = &[
     // Gemini Interactions API.
     ("invalid_request", 400),
@@ -538,9 +542,9 @@ fn code_status(code: &str) -> Option<u16> {
 #[derive(Error, Debug)]
 pub enum Error {
     /// A provider failure with machine-readable recovery information.
-    /// `message` holds what failed and the provider's error body as it came
-    /// ("OpenAI request failed: {...}"). The error reads as what failed, its
-    /// code and HTTP status, and the provider's own message once ("OpenAI
+    /// `message` contains the failed operation and the original provider
+    /// error body ("OpenAI request failed: {...}"). The formatted error shows
+    /// the failure, code, HTTP status, and provider message once ("OpenAI
     /// refused the request (cyber_policy): This content was flagged...").
     #[error("{}", provider_error_text(message, *status, code.as_deref()))]
     ProviderError {
@@ -754,14 +758,18 @@ impl Error {
         }
     }
 
-    /// What kind of failure this is. See [`ErrorKind`]. A provider error is
-    /// classified from its code, then its HTTP status, then documented
-    /// phrases of its message. For arko's own errors, a rejected or missing
-    /// credential is [`ErrorKind::Authentication`], a local request check
-    /// [`ErrorKind::InvalidRequest`], an unsupported provider, model or
-    /// feature [`ErrorKind::Unsupported`], a refusal
-    /// [`ErrorKind::Refusal`], and a response cut off at the model's
-    /// context window [`ErrorKind::ContextOverflow`].
+    /// Returns the [`ErrorKind`] for this failure. Classification of provider
+    /// errors checks the code first, then the HTTP status and finally
+    /// documented phrases in the message. For arko's own errors:
+    ///
+    /// - A rejected or missing credential gives
+    ///   [`ErrorKind::Authentication`].
+    /// - A failed local request check gives [`ErrorKind::InvalidRequest`].
+    /// - An unsupported provider, model, or feature gives
+    ///   [`ErrorKind::Unsupported`].
+    /// - A refusal gives [`ErrorKind::Refusal`].
+    /// - A response cut off at the model's context window gives
+    ///   [`ErrorKind::ContextOverflow`].
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::ProviderError {
@@ -794,14 +802,15 @@ impl Error {
         }
     }
 
-    /// Builds a provider error from an error body. Understands string codes
-    /// (`error.code`, `error.type`, `error.status`), OpenRouter's typed
-    /// `error.metadata.error_type`, and numeric HTTP-style codes
-    /// (`error.code: 429`, used by OpenRouter and Google), which stand in for
-    /// the status when the HTTP status is absent or 2xx, as on stream errors.
-    /// A delay hint in the body is used when no header delay is supplied, and
-    /// a rate limit without either takes the wait its message names ("Please
-    /// try again in 2.5s"), as Codex does.
+    /// Builds a provider error from a response body. Recognizes string codes
+    /// (`error.code`, `error.type`, and `error.status`), OpenRouter's typed
+    /// `error.metadata.error_type`, and numeric HTTP-style codes like
+    /// `error.code: 429` on OpenRouter and Google. A numeric code replaces an
+    /// absent or 2xx HTTP status, as on stream errors.
+    ///
+    /// Uses a delay hint from the body if the headers provide none. For a
+    /// rate limit without either hint, uses the delay in the message ("Please
+    /// try again in 2.5s") as Codex does.
     pub(crate) fn provider_error(
         label: &str,
         status: Option<u16>,
@@ -867,14 +876,15 @@ impl Error {
     }
 }
 
-/// What a provider error with `message`, `status` and `code` reads as
-/// ([`Error::ProviderError`]). A message of what failed and the provider's
-/// body ("OpenAI request failed: {...}") reads as what failed, with the code
-/// and status in brackets, then the provider's own message from the body. A
-/// body that isn't JSON is shown as it came, and a JSON body without a
-/// message adds nothing to the code and status. A request a policy refused
-/// says so ("OpenAI refused the request"). A message of another shape is
-/// shown as it is.
+/// Formats a provider error from `message`, `status`, and `code`
+/// ([`Error::ProviderError`]). For messages like "OpenAI request failed:
+/// {...}", the output shows the failure, the code and status in brackets and
+/// the provider's message from the response body. A policy refusal is
+/// identified explicitly ("OpenAI refused the request").
+///
+/// Non-JSON bodies appear unchanged. A JSON body without a message adds
+/// nothing to the code and status. Messages in any other format appear
+/// unchanged.
 fn provider_error_text(message: &str, status: Option<u16>, code: Option<&str>) -> String {
     let Some((label, body)) = message.split_once(": ") else {
         return message.to_string();
@@ -907,11 +917,11 @@ fn provider_error_text(message: &str, status: Option<u16>, code: Option<&str>) -
     said
 }
 
-/// The provider's own message in an error body, the first that isn't blank
-/// of `error.message` (OpenAI, Anthropic, Gemini, OpenRouter), a flat stream
-/// event's `message`, the first of Gemini's `errors`, Voyage AI's `detail`
-/// and an OAuth error's `error_description`, or a body that is only a
-/// string.
+/// Returns the first nonblank message in the provider's error body. Checks
+/// `error.message` (OpenAI, Anthropic, Gemini, and OpenRouter), a flat stream
+/// event's `message`, the first of Gemini's `errors`, Voyage AI's `detail`,
+/// and the OAuth `error_description`. Also handles a body that consists of a
+/// single string.
 fn body_message(value: &Value) -> Option<String> {
     if let Some(text) = value.as_str() {
         return Some(text.trim().to_string()).filter(|text| !text.is_empty());
@@ -941,15 +951,16 @@ fn body_message(value: &Value) -> Option<String> {
 ///
 /// Those headers are "the time until the rate limit ... resets to its
 /// initial state" (https://developers.openai.com/api/docs/guides/rate-limits).
-/// They are a full refill, sent on every response, so they say nothing about a
-/// non-rate-limit failure and overstate the wait for a limit that was not
-/// hit. Only the limits whose `x-ratelimit-remaining-*` is 0 count (the
-/// longest of them, since each must recover). When no remaining count is 0
-/// or none is reported, the limit that was hit is unknown and the shorter
-/// reset is used, since it is the earliest point a limit is known to have fully
-/// recovered, and callers treat the hint as a minimum under their own
-/// backoff, so underestimating costs one early retry while the longer reset
-/// (often minutes for tokens) could stall a request that would already
+/// Every response includes full refill times. They say nothing about failures
+/// unrelated to rate limits and overstate the wait for limits that weren't
+/// hit. If any `x-ratelimit-remaining-*` values are zero, use the longest
+/// reset among them because each exhausted limit must recover.
+///
+/// If no remaining count is zero or none is reported, we don't know which
+/// limit was hit. Use the shorter reset because that's the earliest time a
+/// limit is known to have fully recovered. Callers use the hint as a minimum
+/// under their own backoff. Underestimating costs one early retry. The longer
+/// reset (often minutes for tokens) could stall a request that would already
 /// succeed.
 ///
 /// Capped at [`MAX_SERVER_DELAY_HINT`](crate::retry::MAX_SERVER_DELAY_HINT).
@@ -1123,9 +1134,10 @@ fn openrouter_rate_limit_reset(value: &Value) -> Option<f64> {
         .filter(|reset| reset.is_finite() && *reset >= 0.0)
 }
 
-/// The wait a rate-limit message names, read as the Codex CLI reads it
-/// (`(?i)try again in\s*(\d+(?:\.\d+)?)\s*(s|ms|seconds?)`): "Please try
-/// again in 2.5s", "try again in 350ms", "Try again in 11 seconds". Capped at
+/// Extracts the wait time from a rate-limit message using the Codex CLI
+/// pattern `(?i)try again in\s*(\d+(?:\.\d+)?)\s*(s|ms|seconds?)`. Examples
+/// include "Please try again in 2.5s", "try again in 350ms" and "Try again in
+/// 11 seconds". The wait is capped at
 /// [`MAX_SERVER_DELAY_HINT`](crate::retry::MAX_SERVER_DELAY_HINT).
 fn retry_delay_from_message(message: &str) -> Option<Duration> {
     const PHRASE: &str = "try again in";
@@ -1181,9 +1193,8 @@ mod kind_tests;
 mod tests {
     use super::*;
 
-    /// A provider's error reads as what failed, its code and status in
-    /// plain words, and the provider's message once, without the body's
-    /// JSON.
+    /// Show what failed, the code and status in plain words, and the
+    /// provider's message once. Omit the JSON body.
     #[test]
     fn provider_errors_read_in_plain_words() {
         let flagged = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
@@ -1775,7 +1786,7 @@ mod tests {
             assert_eq!(error.retry_class(), RetryClass::Transient, "{body}");
             assert!(!error.is_usage_limit());
         }
-        // Quota walls, capacity signals and other outages are not rate limits.
+        // Quota walls, capacity signals, and other outages are not rate limits.
         for (status, body) in [
             (Some(429), r#"{"error":{"code":"insufficient_quota"}}"#),
             (None, r#"{"error":{"code":"server_is_overloaded"}}"#),
@@ -1862,7 +1873,7 @@ mod tests {
             ),
         ] {
             let message = serde_json::to_string(message).unwrap();
-            // An OpenAI stream error event, a `response.failed` error and a 429.
+            // An OpenAI stream error event, a `response.failed` error, and a 429.
             for (status, body) in [
                 (
                     None,

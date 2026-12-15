@@ -635,15 +635,16 @@ const CHECK_ALERT_START: &str = "Monitor alert. The ";
 /// How a warning's paragraph in a note ends.
 const WARNING_END: &str = "If you no longer need it, let it end.";
 
-/// What a note of the terminal manager's (the content of the
-/// `InjectContext` a runtime got) should wake its owner's idle agent for,
-/// if anything. A monitor's alert gives [`AlertKind::Lines`] or
-/// [`AlertKind::Check`], and its warning before it ends
-/// [`AlertKind::EndsSoon`]. Other notes (a monitor's end, a job's update)
-/// give `None`. A host that finds such a note still waiting in a task after
-/// its turn ended (it came during the agent's last request) can start a
-/// turn for it, as the manager would have woken the agent for it then. A
-/// warning should wake the agent only while its user counts as active.
+/// Returns the alert kind for a terminal manager note (the runtime's
+/// `InjectContext` content). Monitor alerts return [`AlertKind::Lines`] or
+/// [`AlertKind::Check`]. A warning before a monitor ends returns
+/// [`AlertKind::EndsSoon`]. Other notes (a monitor ending or a job update)
+/// return `None`.
+///
+/// If the note arrived during the final request of a turn, it may still be
+/// pending after the turn ends. The host can start a turn for the idle agent
+/// as the manager would have done. A warning should wake the agent only while
+/// the user counts as active.
 pub fn note_wakes(note: &str) -> Option<AlertKind> {
     let mut wakes = None;
     for line in note.lines() {

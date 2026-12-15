@@ -1,18 +1,19 @@
-//! Refuses terminal commands that would accidentally delete, move, overwrite,
-//! or reformat the filesystem root, a drive root, the home
-//! directory or its parents, top-level and system directories, mounted
-//! volumes, or devices. Paths outside the working directory need opt-in.
+//! Guards against accidental deletion, moves, overwrites, and reformatting.
+//! Protected paths are the filesystem root, drive roots, the home directory
+//! and its parents, top-level and system directories, mounted volumes, and
+//! devices. Access outside the working directory requires opt-in.
 //!
-//! A working directory that holds many unrelated things, such as the home
-//! directory, a drive or Desktop, is a general folder. There commands may
-//! change what's inside its ordinary folders, but not delete or move what is
-//! near its top, where one folder may be a whole project, nor touch its
-//! hidden files and folders (`~/.ssh`, `~/.bashrc`).
+//! A working directory with many unrelated items (for example, the home
+//! directory, a drive, or Desktop) is a general folder. Commands may change
+//! the contents of ordinary subfolders. They can't delete or move entries
+//! near the top because one folder may contain an entire project. Hidden
+//! files and folders like `~/.ssh` and `~/.bashrc` are protected too.
 //!
-//! This is a guard against accidents, not a sandbox. It reads the command
-//! text, including the shell's own words, variables it can resolve, `cd`, redirections,
-//! pipelines, and nested `sh -c`, `cmd /c`, and `powershell -Command`
-//! strings. A script or program the command runs is not inspected.
+//! This guard prevents accidents. It isn't a sandbox. It inspects the command
+//! text for shell words, variables it can resolve, `cd`, redirections, and
+//! pipelines. It also checks nested `sh -c`, `cmd /c`, and
+//! `powershell -Command` strings but doesn't inspect scripts or programs the
+//! command runs.
 //!
 //! [`CommandRule`]s, off by default, allow or refuse programs and their
 //! arguments, matched against each command the guard finds.
@@ -44,10 +45,9 @@ pub enum ShellDialect {
 }
 
 impl ShellDialect {
-    /// The dialect of a shell program. `cmd` and `cmd.exe` are
-    /// [`Cmd`](Self::Cmd), `powershell` and `pwsh` are
-    /// [`PowerShell`](Self::PowerShell), anything else is
-    /// [`Posix`](Self::Posix).
+    /// Returns the shell dialect. The result is [`Cmd`](Self::Cmd) for `cmd`
+    /// and `cmd.exe`, [`PowerShell`](Self::PowerShell) for `powershell` and
+    /// `pwsh`, and [`Posix`](Self::Posix) for everything else.
     pub fn from_shell(program: &Path) -> Self {
         match base_name(&program.to_string_lossy()).as_str() {
             "cmd" => Self::Cmd,
@@ -74,26 +74,26 @@ pub struct CommandGuard {
     pub allowed_paths: Vec<PathBuf>,
     /// Folders that hold many unrelated things, such as Desktop and
     /// Documents, besides those the guard knows by itself (the home
-    /// directory, drive roots and mounted volumes). In a working directory
+    /// directory, drive roots, and mounted volumes). In a working directory
     /// that is one of them, commands may change what's inside its folders,
     /// but may not delete or move what's directly in it or touch its hidden
     /// files and folders. In the home directory and on a drive, which hold
     /// folders of projects, deleting and moving start a level further down.
     pub general_folders: Vec<PathBuf>,
-    /// The sentence that ends a refusal [`allow_outside_workspace`](Self::allow_outside_workspace)
-    /// would lift, saying how the user allows it, such as "Only the user
-    /// can allow it, with /outside on." By default it is "Only the user can
-    /// allow it."
+    /// Instructions at the end of a refusal that
+    /// [`allow_outside_workspace`](Self::allow_outside_workspace) would lift.
+    /// The default is "Only the user can allow it." A host can specify how,
+    /// for example "Only the user can allow it, with /outside on."
     pub outside_hint: Option<String>,
     /// Turn the guard off. Every command runs as written, including ones
     /// that delete the filesystem root or the home directory, and the
     /// `rules` don't apply.
     pub dangerously_allow_all_commands: bool,
-    /// Programs and arguments to allow or refuse, matched against every
-    /// command the guard finds in the line, including each pipeline and list item,
-    /// commands after `cd` and wrappers (`sudo`, `env`, `timeout`, …), in
-    /// `sh -c`, `eval`, `$(…)` and backticks, and run by `xargs` and
-    /// `find -exec`. Empty by default, with no rules.
+    /// Rules for allowing or refusing programs and arguments. Empty by
+    /// default. The guard checks every command in a pipeline or list and
+    /// follows `cd` and wrappers like `sudo`, `env`, and `timeout`. It also
+    /// checks commands inside `sh -c`, `eval`, `$(…)`, and backticks and
+    /// commands run by `xargs` or `find -exec`.
     ///
     /// A command is refused when a [`Deny`](RuleAction::Deny) rule matches
     /// it, or when its program has [`Allow`](RuleAction::Allow) rules and
@@ -170,19 +170,18 @@ impl CommandGuard {
         outside.map_or(Ok(()), |finding| Err(finding.refusal(host, self.hint())))
     }
 
-    /// Checks a file tool's write to `path` (`write_file`, `edit_file`),
-    /// named as `tool` got it while working in `working_directory`, with
-    /// `session` as the folder the session works in when the tool's agent
-    /// works elsewhere (a worker in its own workspace). The guard judges it
-    /// as it judges a command that writes to that path, so the file tools
-    /// and commands may change the same places.
+    /// Checks a write by `tool` (`write_file` or `edit_file`) to `path` as
+    /// supplied to the tool in `working_directory`. If the agent works
+    /// elsewhere (for example, a worker with its own workspace), `session` is
+    /// the session's folder. File tools and shell commands follow the same
+    /// write policy.
     ///
-    /// It reads the disk to judge the file the write would really change,
-    /// with links resolved, as the tool names it (with `..` taken by name)
-    /// and as the system reads it (with `..` after the link before it). A
-    /// path that starts with `~` is judged as the home directory's too, as
-    /// programs may read it so. A path the guard can't follow to its end,
-    /// such as one through a link to nowhere, is refused.
+    /// Checks the actual target on disk after resolving links. It considers
+    /// both the tool's interpretation of `..` by name and the system's
+    /// interpretation after following the preceding link. It also considers
+    /// `~` at the start of a path as the home directory because programs may
+    /// expand it. If the guard can't resolve the path completely (for
+    /// example, a dangling link), it refuses the write.
     pub fn check_write(
         &self,
         tool: &str,
@@ -197,12 +196,12 @@ impl CommandGuard {
         self.check_write_on(&real, tool, path, working_directory)
     }
 
-    /// Checks the folder `path` as the workspace of a worker that `tool`
-    /// starts while working in `working_directory`, with `session` as in
-    /// [`check_write`](Self::check_write). The worker changes files inside
-    /// it, so the folder is judged as a write to an entry in it would be, by
-    /// its real path: in a home working directory, a worker can't start in
-    /// `~/.ssh`, but may in the home directory or a project.
+    /// Checks whether `tool` can start a worker in `path` while running in
+    /// `working_directory`. The `session` argument has the same meaning as in
+    /// [`check_write`](Self::check_write). A worker changes files there, so
+    /// the guard checks the real path as for a write inside the directory. If
+    /// the working directory is home, a worker can start there or in a
+    /// project but not in `~/.ssh`.
     pub fn check_workspace(
         &self,
         tool: &str,
@@ -331,8 +330,9 @@ struct Host {
     style: PathStyle,
     /// Where relative paths start.
     workspace: Option<AbsPath>,
-    /// The folders being in which allows changes, and what each allows: the
-    /// working directory, and the session's folder when that is elsewhere.
+    /// The directories where changes are allowed and what each permits.
+    /// Includes the working directory and a separate session directory if
+    /// present.
     folders: Vec<Folder>,
     home: Option<AbsPath>,
     temp: Vec<AbsPath>,
@@ -578,7 +578,7 @@ impl Host {
                     path.contains(self.style, home) && !path.equals(self.style, home)
                 });
                 // At a root, the pattern may name the home directory's
-                // parents, system directories, mounted volumes or any other
+                // parents, system directories, mounted volumes, or any other
                 // top-level directory, unless it names only hidden entries.
                 // Below one, it names the next parent of the home directory
                 // only if it could match its name.
@@ -829,15 +829,20 @@ impl Host {
         Class::Allowed
     }
 
-    /// How many levels inside `folder` hold whole projects, or folders of
-    /// them, when it is a general folder. Deleting and moving start below
-    /// them. The home directory, a drive, a mounted volume and the folders
-    /// that hold volumes have two (`~/Desktop/app`, `~/code/app`,
-    /// `D:\Work\app`, `/mnt/data/app`), other general folders one
-    /// (`~/Desktop/app` in Desktop). A temporary directory has none, as
-    /// anything inside it may change, but not the directory itself. The
-    /// filesystem root and the folder that holds the homes aren't general
-    /// here, as they are protected.
+    /// Returns the number of directory levels reserved for projects and their
+    /// parent folders inside a general `folder`. Deletions and moves can
+    /// start below those levels.
+    ///
+    /// - The home directory, drives, mounted volumes, and folders containing
+    ///   volumes reserve two levels (`~/Desktop/app`, `~/code/app`,
+    ///   `D:\Work\app`, or `/mnt/data/app`).
+    /// - Other general folders reserve one level (`~/Desktop/app` inside
+    ///   Desktop).
+    /// - Temporary directories reserve none. Anything inside can change but
+    ///   the directory itself can't.
+    ///
+    /// The filesystem root and the parent of home directories are protected
+    /// rather than general folders.
     fn levels(&self, folder: &AbsPath) -> Option<usize> {
         let style = self.style;
         if self
@@ -905,12 +910,12 @@ impl Host {
         }
     }
 
-    /// The entry inside `folder` that `pattern` names, a name or a shell
-    /// pattern. A pattern that may name a hidden entry gives one, so that it
-    /// is judged as hidden: one that starts with a dot or with a value only
-    /// known when the command runs, one that could name the folder of
-    /// settings, and on Windows one that starts with `*` or `?`, which match
-    /// a leading dot there. The other shells' `*` and `?` don't.
+    /// Returns an entry in `folder` matching the name or shell pattern in
+    /// `pattern`. If the pattern might match a hidden entry, returns a hidden
+    /// one for the check. This includes patterns that start with a dot or a
+    /// value known only at run time, patterns that could match the settings
+    /// folder, and Windows patterns starting with `*` or `?`. Only on Windows
+    /// do those wildcards match a leading dot.
     fn entry(&self, folder: &AbsPath, pattern: &str) -> AbsPath {
         let wild = |c: char| {
             matches!(c, '*' | '?' | MAYBE_EMPTY | NONEMPTY) || (!self.style.windows && c == '[')
@@ -1033,7 +1038,7 @@ enum Class {
 /// Why a path needs outside access.
 #[derive(Debug, Clone, PartialEq)]
 enum Why {
-    /// It is outside the working folders, the temporary directories and
+    /// It is outside the working folders, the temporary directories, and
     /// the allowed paths.
     Elsewhere,
     /// It is only known when the command runs.
@@ -1244,7 +1249,7 @@ struct Scope {
     /// Paths listed by the first command of each pipeline (`find`, `ls`,
     /// `Get-ChildItem`), which `xargs rm` or `Remove-Item` downstream receive.
     listings: HashMap<usize, Vec<Located>>,
-    /// Paths listed in a POSIX subshell, group or compound command that is a
+    /// Paths listed in a POSIX subshell, group, or compound command that is a
     /// pipeline's member, by the pipeline of the member after it.
     fed_listings: HashMap<usize, Vec<Located>>,
 }
@@ -1541,7 +1546,7 @@ impl Analysis<'_> {
             match name.as_str() {
                 // `command -v git` only looks the program up.
                 "command" if any(|o| o == "-v" || o == "-V") => return,
-                // `env -C`, `sudo -D` and `unshare -w` run the command in
+                // `env -C`, `sudo -D`, and `unshare -w` run the command in
                 // another directory, `unshare -R` under another root.
                 "env" | "sudo" if any(|o| matches!(o, "-C" | "-D") || o.starts_with("--chdir")) => {
                     directory = None;
@@ -1625,7 +1630,7 @@ impl Analysis<'_> {
         }
     }
 
-    /// The commands `find -exec`, `-execdir`, `-ok` and `-okdir` run,
+    /// The commands `find -exec`, `-execdir`, `-ok`, and `-okdir` run,
     /// checked against the rules only. The deletes `find` itself does are
     /// checked with its other arguments.
     fn find_commands(&mut self, rest: &[Word], command: &Command, scope: &Scope, depth: usize) {
@@ -2150,10 +2155,10 @@ impl Analysis<'_> {
         true
     }
 
-    /// The directory a wrapper's `options` run its command in, when they name
-    /// one (`env -C`, `env --chdir=`, `sudo -D`, `unshare -w`), resolved from
-    /// `from` as `cd` resolves it, `None` inside when it is only known when the
-    /// command runs.
+    /// Resolves the working directory specified by a wrapper's `options`
+    /// (`env -C`, `env --chdir=`, `sudo -D`, or `unshare -w`). Uses the same
+    /// resolution as `cd` from `from`. The inner value is `None` if the
+    /// directory is known only at run time.
     fn wrapper_directory(
         &self,
         name: &str,
@@ -3005,11 +3010,9 @@ fn variable_name(dialect: ShellDialect, name: &str) -> String {
     }
 }
 
-/// The word without `prefix` when its text starts with it.
-/// The directory `mv`'s `-t` or `--target-directory` names, which it moves
-/// its operands into, also with `-t` among other short options (`-ft DIR`,
-/// `-ftDIR`), and the index in `rest` of the word that names it when that
-/// is a word of its own.
+/// Finds the destination directory for `mv -t` or `mv --target-directory`.
+/// Handles grouped short options (`-ft DIR` and `-ftDIR`). If the directory
+/// is a separate word, also returns its index in `rest`.
 fn mv_target_directory(rest: &[Word]) -> Option<(Word, Option<usize>)> {
     let next = |index: usize| {
         rest.get(index + 1)
@@ -3128,7 +3131,7 @@ fn is_remote(text: &str) -> bool {
     colon.is_some_and(|colon| colon > 1 && slash.is_none_or(|slash| colon < slash))
 }
 
-/// git's variables that point it at another repository, work tree, index or
+/// git's variables that point it at another repository, work tree, index, or
 /// object store than the directory's.
 const REPOSITORY_VARIABLES: &[&str] = &[
     "GIT_DIR",
@@ -3507,12 +3510,13 @@ struct PowerShellArguments<'w> {
 enum ProviderPath {
     /// A file path, as the text to check.
     File(String),
-    /// Not a file, such as an environment variable, a variable, a function
-    /// or an alias (`Env:\X`, `Variable:\X`, `Function:\X`, `Alias:\X`).
+    /// A non-file item. Examples include environment variables (`Env:\X`),
+    /// variables (`Variable:\X`), functions (`Function:\X`), and aliases
+    /// (`Alias:\X`).
     NotFile,
-    /// Outside the working directory by nature, such as the registry, the
-    /// certificate store, WS-Management, or a drive the session defines,
-    /// whose place isn't known.
+    /// A location outside the working directory. Examples include the
+    /// registry, the certificate store, WS-Management, and a session-defined
+    /// drive with an unknown location.
     Elsewhere,
 }
 

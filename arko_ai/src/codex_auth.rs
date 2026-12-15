@@ -415,14 +415,14 @@ impl CodexAuthFile {
     }
 
     /// Reconciles the file with `client`'s ChatGPT OAuth credentials. Writes
-    /// credentials the client rotated, or loads newer credentials another
-    /// process wrote into the client. Fails when both changed, since only one
-    /// rotation can be valid, when the file holds a different account, and
-    /// when the credentials to write or load hold a refresh token this
-    /// process knows is spent (nothing is then written or loaded). Clients
-    /// without ChatGPT OAuth are left alone. Credentials a client of this
-    /// file rotated but couldn't save are written with their refresh's
-    /// `id_token`.
+    /// credentials that the client rotated or loads newer credentials that
+    /// another process wrote. Clients without ChatGPT OAuth are unaffected.
+    ///
+    /// Fails without writing or loading credentials if both copies changed
+    /// (only one rotation can be valid), the file holds a different account,
+    /// or either operation would use a refresh token this process knows is
+    /// spent. If a client of this file rotated credentials but couldn't save
+    /// them, this method writes them with the `id_token` from that refresh.
     ///
     /// A client from [`client`](Self::client) or
     /// [`openai_client`](Self::openai_client) keeps the file in step on its
@@ -471,55 +471,57 @@ impl CodexAuthFile {
     }
 }
 
-/// A [`CodexAuthFile`] as the [`ChatGptOAuthStore`] of an OpenAI client.
-/// Before every refresh the file is read again, and tokens Codex refreshed
-/// are used instead of refreshing (for the same account only, a file now
-/// holding another account stops the refresh). Rotated tokens, with the
-/// refresh's `id_token`, are written back as soon as a refresh succeeds
-/// (backup, atomic replace, never over newer tokens).
+/// A [`CodexAuthFile`] that implements [`ChatGptOAuthStore`] for an OpenAI
+/// client. Before every refresh the store rereads the file. If Codex already
+/// refreshed the same account, the client uses those tokens instead. A
+/// different account in the file stops the refresh.
 ///
-/// This process never sends a refresh token it knows is spent, and neither
-/// the client nor its store adopts or saves credentials holding one. A token
-/// is spent once a refresh with it returned a new one, or the server refused
-/// it as reused, expired or revoked. It is then recorded (as a digest, in
-/// one record for the whole process), which the rows below and the client
-/// check before every refresh request. A refresh whose answer was lost may
-/// have spent a token without the record knowing (the next refresh
-/// sends it, the server refuses it, and then it is recorded), and a token
-/// spent by an earlier run of the process or by another one looks live. An
-/// old `auth.json` restored from a backup is then adopted like new
-/// credentials, and drops an unsaved rotation of its account (which stays in
-/// its recovery file).
+/// On a successful refresh the store immediately writes back the rotated
+/// tokens with the new `id_token`. It backs up the file and replaces it
+/// atomically without overwriting newer tokens.
 ///
-/// When rotated tokens can't be written back, they go to a private
-/// recovery file next to `auth.json` (see [`CodexAuthFile::write_recovery`])
-/// and the refresh returns an error naming it. The client keeps using the
-/// new tokens. Every store of the file in this process then knows of this
-/// *unsaved rotation* (the latest one of each account). It is kept (also
-/// when no store of the file is left) until the file holds live credentials
-/// of its account, either the rotation itself (saved by a store, or put in
-/// place from the recovery file), or others (the user signed in again). Only
-/// the client that made it holds its tokens. They are never handed to another
-/// client before they are in the file.
+/// A refresh token is spent once a refresh returns a new one or the server
+/// rejects it as reused, expired, or revoked. The process records a digest of
+/// each spent token. The client and the store check this shared record before
+/// every refresh request. Neither sends a known spent token or adopts or
+/// saves credentials containing one.
 ///
-/// Before a refresh of credentials `C`, the first row matching what the file
-/// holds applies (an unsaved rotation of another account than `C`'s plays no
-/// part):
+/// If the response is lost, the token may be spent without being recorded.
+/// The next refresh sends it again and records it when the server refuses it.
+/// Tokens spent by other processes or earlier runs also appear valid. In that
+/// case the client treats an old `auth.json` restored from backup as new
+/// credentials and discards any unsaved rotation for that account. The
+/// rotation remains in its recovery file.
+///
+/// If the store can't write back the rotated tokens, it saves them in a
+/// private recovery file next to `auth.json` (see
+/// [`CodexAuthFile::write_recovery`]). The refresh returns an error naming
+/// that file. The client continues using the new tokens. Other clients can't
+/// use them until they're in `auth.json`.
+///
+/// All stores of the same file in this process track the latest *unsaved
+/// rotation* for each account. The record survives even if all stores are
+/// dropped. It lasts until the file holds live credentials for that account.
+/// A store can save the rotation, the recovery file can be restored or the
+/// user can sign in again.
+///
+/// Before refreshing credentials `C`, the store applies the first matching
+/// row below. It ignores unsaved rotations for other accounts.
 ///
 /// | The file holds | Then |
 /// |---|---|
-/// | nothing readable (deleted by `codex logout`, say), or another account | The refresh stops with that error, which names the recovery file of an unsaved rotation of `C`'s account. |
-/// | spent credentials, and a rotation is unsaved | The rotation is saved over them, and the row for the rotation applies. While it can't be saved, every refresh stops with an error naming its recovery file (so the client holding it doesn't rotate it again before it is saved). |
-/// | spent credentials, and no rotation is unsaved | `C` is saved over them and refreshed. If `C` is spent too (or has no refresh token), the refresh stops (sign in again). |
+/// | nothing readable (for example, after `codex logout`) or another account | The refresh stops with the corresponding error. If `C`'s account has an unsaved rotation, the error names its recovery file. |
+/// | spent credentials and an unsaved rotation | The store saves the rotation over the spent credentials and applies the row for the saved rotation. Until the write succeeds, every refresh fails with an error naming the recovery file. This prevents another rotation before the tokens are saved. |
+/// | spent credentials without an unsaved rotation | The store writes `C` over them and refreshes it. If `C` is also spent or lacks a refresh token, the refresh stops and the user must sign in again. |
 /// | `C` | `C` is refreshed. |
-/// | other live credentials | They are adopted instead of refreshing. Codex refreshed, the user signed in again, or `C` was never in the file (credentials the host installed, say, they are not saved over live ones). |
+/// | other live credentials | The client adopts them instead of refreshing. Codex may have refreshed or the user may have signed in again. If `C` was never in the file (for example, the host supplied it), it doesn't overwrite live credentials. |
 ///
-/// Every store of the same file (by canonical path) in this process shares
-/// one [`refresh_lock`](ChatGptOAuthStore::refresh_lock), so clients built
-/// separately from one `auth.json` (each [`CodexAuthFile::openai_client`]
-/// call makes its own store) refresh one at a time. The second finds the
-/// first one's tokens in the file instead of reusing the rotated refresh
-/// token. Each store keeps its own record of the file as last read.
+/// Each [`CodexAuthFile::openai_client`] call creates a separate store.
+/// Stores for the same canonical path share a
+/// [`refresh_lock`](ChatGptOAuthStore::refresh_lock) within the process, so
+/// only one client refreshes at a time. The next client reads the new tokens
+/// from `auth.json` instead of reusing the old refresh token. Each store
+/// keeps its own record of the last file contents it read.
 pub struct CodexAuthStore {
     file: Mutex<CodexAuthFile>,
     shared: Arc<SharedFile>,
@@ -558,10 +560,10 @@ impl SharedFile {
         self.unsaved_slot().get(account_id).cloned()
     }
 
-    /// Records `rotation` as its account's unsaved rotation, in place of an
-    /// earlier one, and keeps this state for the life of the process until
-    /// it is done with, so that a client made from the file later, when no
-    /// store of it is left, still finds it.
+    /// Records `rotation` as the account's unsaved rotation, replacing any
+    /// earlier one. Keeps this record until resolved or the process exits. A
+    /// later client created from the same file can still find it even if all
+    /// earlier stores have been dropped.
     fn keep_unsaved(self: &Arc<Self>, rotation: UnsavedRotation) {
         let mut unsaved = self.unsaved_slot();
         unsaved.insert(rotation.credentials.account_id.clone(), rotation);
@@ -715,9 +717,9 @@ fn different_account(path: &Path) -> Error {
     ))
 }
 
-/// `error`, which stops a refresh while `rotation` of the client's account
-/// is unsaved, with where the rotation is. (No advice to put it in place, because the
-/// file may hold another account, or be gone, on purpose.)
+/// Adds the location of the unsaved `rotation` to the `error` that stopped
+/// the account's refresh. Avoid suggesting a replacement. The user may have
+/// deliberately removed the file or switched accounts.
 fn with_unsaved_rotation(error: Error, path: &Path, rotation: &UnsavedRotation) -> Error {
     let path = path.display();
     Error::AuthenticationFailed(match &rotation.recovery {
@@ -856,18 +858,17 @@ impl ChatGptOAuthStore for CodexAuthStore {
     }
 }
 
-/// Reads the file and the credentials in it. A file that is not valid JSON
-/// is read again, up to [`SETTLE_READS`] times, before the error is
-/// returned, because Codex writes `auth.json` in place (truncate, then write), so a
-/// read can land between the two.
+/// Reads credentials from the file. Codex truncates `auth.json` before
+/// writing it in place. A read between those operations can see invalid JSON,
+/// so this function tries up to [`SETTLE_READS`] reads before returning a
+/// parse error.
 ///
-/// The waits between reads block the calling thread, which may be an async
-/// runtime's (the [`ChatGptOAuthStore`] calls are synchronous and run inside
-/// a refresh). They are bounded like the file I/O around them, because they only
-/// follow a read that could not be parsed, and add up to at most
-/// `(SETTLE_READS - 1) * SETTLE_DELAY` (120 ms) per call.
-/// (`tokio::task::block_in_place` would not work on a current-thread
-/// runtime.)
+/// Like file I/O, the delays between reads block the calling thread. This may
+/// be an async runtime thread because [`ChatGptOAuthStore`] calls are
+/// synchronous and run during a refresh. Only parse failures incur a delay.
+/// The total delay per call is at most `(SETTLE_READS - 1) * SETTLE_DELAY`
+/// (120 ms). `tokio::task::block_in_place` wouldn't work on a current-thread
+/// runtime.
 fn read_credentials(path: &Path) -> Result<(Vec<u8>, ChatGptOAuthCredentials), Error> {
     let mut reads = 0;
     loop {
@@ -1140,7 +1141,7 @@ mod tests {
     }
 
     /// `NESTED` rewritten by another program, with the same credentials, different
-    /// formatting and an extra field.
+    /// formatting, and an extra field.
     fn reformatted() -> String {
         let mut value: Value = serde_json::from_str(NESTED).unwrap();
         value["written_by"] = Value::String("another program".into());

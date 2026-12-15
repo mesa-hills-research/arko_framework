@@ -138,10 +138,10 @@ impl HookEvent {
     }
 }
 
-/// A host function Claude Code calls at a hook event. `input` is the hook
-/// input Claude Code documents for the event (for `PreToolUse`, this includes
-/// `tool_name`, `tool_input`, `session_id`, `cwd`, …). The returned JSON is
-/// the hook output, for example [`Hook::deny_tool`].
+/// A host callback for a Claude Code hook event. The `input` argument follows
+/// Claude Code's format for the event. For example, `PreToolUse` includes
+/// `tool_name`, `tool_input`, `session_id`, and `cwd`. The callback returns
+/// JSON hook output like [`Hook::deny_tool`].
 #[async_trait]
 pub trait HookCallback: Send + Sync {
     async fn call(&self, input: Value, tool_use_id: Option<String>) -> Value;
@@ -229,10 +229,10 @@ pub struct ClaudeOptions {
     pub session: SessionStart,
     /// Claude Code settings for this session, passed as `--settings`.
     pub settings: Option<Value>,
-    /// Which of the user's settings files (`user`, `project`, `local`), with
-    /// their `CLAUDE.md`, hooks and skills, the session loads. Passed as
-    /// `--setting-sources`. `None` leaves the CLI's default. `Some(vec![])` loads
-    /// none, so the session behaves the same on any machine.
+    /// The settings sources (`user`, `project`, `local`) to load for this
+    /// session via `--setting-sources`. Each includes its `CLAUDE.md`, hooks,
+    /// and skills. `None` keeps the CLI default. `Some(vec![])` loads none so
+    /// the session behaves the same on any machine.
     pub setting_sources: Option<Vec<String>>,
     pub add_directories: Vec<PathBuf>,
     /// External MCP servers, as in `.mcp.json` (`{"command": …}`,

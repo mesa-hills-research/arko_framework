@@ -1,20 +1,22 @@
-//! Search an index2 state directory lexically (BM25), densely (embeddings), or both
-//! (hybrid), with optional path and language filters and a context header per
-//! result.
+//! Search an index2 state directory with BM25, embeddings, or both. Path and
+//! language filters are optional. Each result includes a context header.
 //!
-//! **Hybrid** retrieval takes the best [`SearchRequest::candidates`] (default 50)
-//! chunks from each side and fuses the two rankings ([`Fusion`]):
+//! Hybrid search takes the top [`SearchRequest::candidates`] chunks (default
+//! 50) from each ranking and combines them with [`Fusion`]:
 //!
-//! * [`Fusion::Rrf`] (default) uses reciprocal rank fusion. A chunk's score is the sum,
-//!   over the lists that contain it, of `weight / (k + rank)`, with ranks from 1,
-//!   `k = 60` and both weights 1. Only ranks matter, so BM25 scores and cosine
-//!   similarities need no common scale, and a chunk both sides rank well comes first.
-//! * [`Fusion::Linear`] min-max normalizes each list's scores to `[0, 1]` over its
-//!   candidates (all 1 when they are equal), a missing chunk counts 0, and the score
-//!   is `w · lexical + (1 − w) · dense`.
+//! - [`Fusion::Rrf`] (default) uses reciprocal rank fusion. Each list
+//!   containing a chunk contributes `weight
+//! (k + rank)` to its score. Ranks start at 1. By default `k = 60` and both
+//! weights are 1. Only ranks matter, so a chunk that ranks high in both lists
+//! has an advantage even when BM25 scores and cosine similarities use
+//! different scales.
+//! - [`Fusion::Linear`] uses min-max normalization to scale each list's
+//!   candidate scores to `[0, 1]`. Equal scores across a list all become 1. A
+//!   missing chunk scores 0. The final score is
+//!   `w · lexical + (1 − w) · dense`.
 //!
-//! Equal BM25 and fused scores are ordered by document id, which follows (path, start
-//! byte), and equal similarities by vector id, so results are deterministic.
+//! Tie-breaking is deterministic. Equal BM25 and fused scores sort by
+//! document id (path then start byte). Equal similarities sort by vector id.
 use crate::{
     bench_v1::{Chunk, Error},
     dense::{DenseIndexInfo, Embedder, ModelDescriptor, embed_query},
@@ -247,7 +249,7 @@ pub struct SearchHit {
     pub chunk: Chunk,
     /// [`Chunk::header`] with `path:start-end` and the scope.
     pub header: String,
-    /// BM25 (lexical), cosine similarity (dense) or the fused score (hybrid).
+    /// BM25 (lexical), cosine similarity (dense), or the fused score (hybrid).
     pub score: f64,
     /// 1-based rank in the lexical and dense lists (hybrid, the one list otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -344,7 +346,7 @@ fn search_once(
                 }
                 Vec::new()
             } else {
-                // Before the query is embedded (and billed), this checks the format, the model and
+                // Before the query is embedded (and billed), this checks the format, the model, and
                 // settings, and that the store holds the generation's vectors.
                 let store = generation.open_store(info)?;
                 let vector = match (&request.query_vector, &*embedded) {
@@ -421,7 +423,8 @@ mod tests {
         let dense = [(30, 0.9), (40, 0.8), (10, 0.1)];
         let fused = fuse(&lexical, &dense, &Fusion::default(), 10).unwrap();
         let ids: Vec<u64> = fused.iter().map(|f| f.id).collect();
-        // 10: 1/61 + 1/63; 30: 1/63 + 1/61 (equal: id order); 20: 1/62; 40: 1/62.
+        // IDs 10 and 30 each score 1/61 + 1/63. IDs 20 and 40 each score
+        // 1/62. IDs break both ties.
         assert_eq!(ids, [10, 30, 20, 40]);
         assert_eq!(fused[0].score, fused[1].score);
         assert_eq!(
@@ -462,7 +465,8 @@ mod tests {
         };
         let fused = fuse(&lexical, &dense, &fusion, 10).unwrap();
         let got: Vec<(u64, f64)> = fused.iter().map(|f| (f.id, f.score)).collect();
-        // 1: .5·1; 2: .5·.5 + .5·.5; 3: .5·0 + .5·1; 4: .5·0 -> ties by id.
+        // The first three tie at 0.5 (0.5 × 1, 0.5 × 0.5 + 0.5 × 0.5, and 0.5
+        // × 0 + 0.5 × 1). ID 4 scores 0.5 × 0. IDs break the tie.
         assert_eq!(got, [(1, 0.5), (2, 0.5), (3, 0.5), (4, 0.0)]);
         let lexical_only = Fusion::Linear {
             lexical_weight: 1.0,

@@ -1,18 +1,20 @@
-//! The encoders of the local models on burn tensors, generic over the backend, with the
-//! same layers as the CPU encoder ([`model`](super::super::model)), on padded batches.
+//! Encoders for local models on padded batches. They use the same layers as
+//! the CPU encoder ([`model`](super::super::model)) and work with any burn
+//! tensor backend.
 //!
-//! A batch is `rows × len` tokens, each text from position 0 and padded at its end.
-//! Padded keys get a large negative score before the softmax, so a text's vector
-//! depends only on its own tokens. Matrix products take the precision's float type
-//! (`f32`, `f16` or `bf16`), with the weights stored in it. Layer norms, softmax,
-//! residual sums and pooling run in `f32`.
+//! A batch holds `rows × len` tokens. Each text starts at position 0 and ends
+//! with padding. Padded keys get a large negative score before softmax, so
+//! each text's vector depends only on its own tokens. Matrix products and
+//! weights use the selected precision (`f32`, `f16`, or `bf16`). Layer norms,
+//! softmax, residual sums, and pooling run in `f32`.
 //!
-//! No tensor holds more than the device's largest buffer (`max_elements` f32 values).
-//! Attention splits its query rows into blocks when one batch's scores would take more
-//! than that or [`SCORE_ELEMENTS`], and the query, key and value projection and the
-//! feed-forward layer, whose outputs are wider than a hidden state, run on blocks of
-//! tokens when a batch's outputs would take more. The caller keeps a batch's hidden
-//! states within the limit.
+//! Each tensor must fit in the device's largest buffer (`max_elements` `f32`
+//! values). The caller keeps each batch's hidden states within this limit. If
+//! the attention scores for a batch would exceed this limit or
+//! [`SCORE_ELEMENTS`], attention splits the query rows into blocks. The
+//! query, key, and value projection and the feed-forward layer produce wider
+//! outputs than a hidden state. They process tokens in blocks if the output
+//! for a whole batch would exceed the buffer limit.
 use super::super::model::{
     Architecture, Config, LayerWeights, Norm as NormWeights, Pooling, Weights, alibi_slopes,
     inv_freq, read_weights, rotary_table,
@@ -286,7 +288,7 @@ impl<B: Backend> Encoder<B> {
                     qkv.narrow(1, 2 * h, h),
                 )
             } else {
-                // Queries, keys and values of each block of tokens, each joined over
+                // Queries, keys, and values of each block of tokens, each joined over
                 // the blocks.
                 let (mut qs, mut ks, mut vs) = (Vec::new(), Vec::new(), Vec::new());
                 for r0 in (0..rows * len).step_by(qkv_rows) {
@@ -346,7 +348,7 @@ impl<B: Backend> Encoder<B> {
         })
     }
 
-    /// Scaled dot-product attention of `q`, `k` and `v` (`[rows, heads, len, head_dim]`,
+    /// Scaled dot-product attention of `q`, `k`, and `v` (`[rows, heads, len, head_dim]`,
     /// `f32`) with the padding `mask`, and ALiBi biases for Jina, in blocks of query rows
     /// of at most [`SCORE_ELEMENTS`] scores and what one buffer holds. Returns `f32`.
     /// The queries are scaled before the product, so that scores in `f16` stay far

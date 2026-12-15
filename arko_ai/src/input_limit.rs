@@ -16,7 +16,7 @@ pub const CHATGPT_OAUTH_MAX_INPUT_TOKENS: usize = 272_000;
 
 /// The default ChatGPT OAuth input limit of the models whose Codex catalog
 /// entry has a `context_window` of 500,000, which are GPT-6.2 Sol, GPT-6.1
-/// Sol and GPT-6.1 Terra. OpenAI's Codex docs give the same default context
+/// Sol, and GPT-6.1 Terra. OpenAI's Codex docs give the same default context
 /// for GPT-6.2 Sol and GPT-6.1 Sol.
 pub const CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS: usize = 500_000;
 
@@ -82,7 +82,7 @@ pub fn chatgpt_oauth_window(id: &str) -> ChatGptWindow {
 }
 
 /// The default input limit of the ChatGPT OAuth backend for the OpenAI model
-/// `id`, [`CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS`] for GPT-6.2 Sol, GPT-6.1 Sol
+/// `id`, [`CHATGPT_OAUTH_LONG_MAX_INPUT_TOKENS`] for GPT-6.2 Sol, GPT-6.1 Sol,
 /// and GPT-6.1 Terra, else [`CHATGPT_OAUTH_MAX_INPUT_TOKENS`]. See
 /// [`chatgpt_oauth_window`].
 pub fn chatgpt_oauth_max_input_tokens(id: &str) -> usize {

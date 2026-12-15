@@ -6,10 +6,10 @@
 //! back through the store. Outside, images serialize with their data, as
 //! always, and JSON written with data reads back without a store.
 //!
-//! An image the store can't give back (its file was deleted, or is damaged)
-//! reads as a placeholder ([`Image::unavailable`]) with the reason, so the
-//! rest of the value still loads. arko_agents' tasks turn placeholders into
-//! a line of text saying the image is gone ([`MISSING_IMAGE_TYPE`]).
+//! If an image file is missing or damaged, the store returns a placeholder
+//! ([`Image::unavailable`]) with the reason. The rest of the value still
+//! loads. Tasks in arko_agents replace placeholders with a line of text
+//! explaining that the image is gone ([`MISSING_IMAGE_TYPE`]).
 
 use std::cell::RefCell;
 use std::sync::Arc;

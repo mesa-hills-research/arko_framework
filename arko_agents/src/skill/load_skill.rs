@@ -17,14 +17,14 @@ const RESOURCE_PARAM: &str = "resource";
 
 /// Built-in tool that loads a skill's content into the agent's context.
 ///
-/// The tool reads the skill sources of its [`SkillsConfig`] at each call, by
-/// the code that loads skills at the start of a run, so it finds a skill
-/// written since the run started and an edit to one, and no longer finds one
-/// that was removed. It loads any skill the configuration gives the agent by
-/// its name, whether or not the model matches the skill's `models`. It
-/// doesn't load a skill whose content is in the system prompt (`auto_load`
-/// on a matching model). A skill that can't be loaded now is skipped, as
-/// under [`InvalidSkillPolicy::Warn`].
+/// Each call checks the sources in [`SkillsConfig`] with the same loader used
+/// at startup. It sees new and edited skills and stops finding removed ones.
+/// The agent can load any configured skill by name regardless of its `models`
+/// filter.
+///
+/// The tool skips skills already in the system prompt (`auto_load` on a
+/// matching model). It also skips skills that can't be loaded at the time of
+/// the call, as under [`InvalidSkillPolicy::Warn`].
 #[derive(Debug, Clone)]
 pub struct LoadSkillTool {
     config: SkillsConfig,

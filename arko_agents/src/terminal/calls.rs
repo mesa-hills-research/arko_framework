@@ -485,15 +485,17 @@ impl TerminalManager {
             })
     }
 
-    /// Whether `owner` has news it hasn't been given that should wake its
-    /// idle agent, so a host can start a turn for it. That's a job's
-    /// update (it finished, it waits for input), unless the user stopped
-    /// the job or the owner's run ended, and a monitor's alert, its
-    /// warning before it ends while the user counts as active (see
-    /// [`set_warning_wakes_within`](Self::set_warning_wakes_within)), or its
-    /// command exiting by itself. News that should wake no one (a stop, an
-    /// expiry) waits for the owner's next turn and counts in
-    /// [`has_news`](Self::has_news) only.
+    /// Returns whether undelivered news for `owner` should wake its idle
+    /// agent so the host can start a turn.
+    ///
+    /// - A job finishes or needs input, unless the user stopped it or the
+    ///   owner's run ended.
+    /// - A monitor raises an alert or its command exits on its own.
+    /// - A monitor warns before it ends while the user still counts as active
+    ///   (see [`set_warning_wakes_within`](Self::set_warning_wakes_within)).
+    ///
+    /// Other news (a stop or expiry) waits for the owner's next turn and
+    /// counts only in [`has_news`](Self::has_news).
     pub fn has_alerts(&self, owner: Uuid) -> bool {
         self.has_monitor_alerts(owner)
             || self.jobs.lock().unwrap().values().any(|job| {
@@ -517,12 +519,12 @@ impl TerminalManager {
         self.stop_job(owner, id, StopCause::User)
     }
 
-    /// Stops `owner`'s jobs that only report to it, its moved calls and its
-    /// monitors, because its run ended (a worker finished, failed or was
-    /// stopped) and their notes would reach no one. Its commands keep
-    /// running, since it may have started a server for another agent. These
-    /// stops aren't reported to [`subscribe_finished`](Self::subscribe_finished)
-    /// and wake no one. Returns how many were stopped.
+    /// Stops the owner's monitors and calls moved to the background. Once a
+    /// worker finishes, fails, or stops, no one would receive their updates.
+    /// Commands keep running because another agent might depend on a server
+    /// the worker started. These stops don't wake anyone or notify
+    /// [`subscribe_finished`](Self::subscribe_finished). Returns the number
+    /// of jobs stopped.
     pub fn stop_owner_watchers(&self, owner: Uuid) -> usize {
         let watchers: Vec<Uuid> = self
             .jobs

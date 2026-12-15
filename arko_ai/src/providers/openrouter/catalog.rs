@@ -89,7 +89,7 @@ pub enum CatalogSource {
     /// Every public text model, from `GET /api/v1/models`.
     Public,
     /// Models from `GET /api/v1/models/user`, filtered by the key's provider
-    /// preferences, privacy settings and guardrails.
+    /// preferences, privacy settings, and guardrails.
     User,
     /// Loaded from JSON supplied by the caller.
     Supplied,
@@ -256,12 +256,12 @@ const OVERRIDE_PRICE_KEYS: &[&str] = &[
 /// condition is `min_prompt_tokens` (the entry applies when the prompt has
 /// more tokens than that), with its threshold.
 ///
-/// An entry applies only when all its condition fields match, and arko
-/// evaluates only the prompt size, so entries with any other condition (the
-/// `utc_start`/`utc_end` time window, `utc_days`, or a condition added
-/// later) are skipped, as OpenRouter asks: "Consumers should skip entries
+/// An entry applies only if every condition matches. Arko checks only prompt
+/// size and treats all non-price keys as conditions. It skips entries with
+/// `utc_start`/`utc_end` time windows, `utc_days`, or any other condition.
+/// OpenRouter recommends this behavior. "Consumers should skip entries
 /// containing condition fields they do not recognize rather than apply their
-/// prices". Keys that aren't prices count as conditions.
+/// prices".
 /// https://openrouter.ai/docs/guides/overview/models#pricing-overrides
 fn long_context_override(pricing: &Value) -> Option<(&Value, usize)> {
     let is_price = |key: &str| {

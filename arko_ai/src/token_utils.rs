@@ -110,11 +110,10 @@ fn load_error(id: &str, revision: &str, error: impl std::fmt::Display) -> Error 
     ))
 }
 
-/// Whether a load error is the Hub client's for a failed download, when the
-/// request failed (`request error: ...`, which names the URL and the
-/// network failure), was retried to its limit, or got an answer without the
-/// headers a download needs. These are the messages of hf-hub's `ApiError`,
-/// which the tokenizers crate passes on as they are.
+/// Checks whether a load error came from a failed Hub download. Matches
+/// request errors (`request error: ...` with the URL and network failure),
+/// exhausted retries, and responses missing required download headers. The
+/// tokenizers crate passes through hf-hub's `ApiError` messages unchanged.
 fn is_download_failure(error: &str) -> bool {
     ["request error:", "Too many retries", "Header "]
         .iter()

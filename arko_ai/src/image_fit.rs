@@ -1,16 +1,17 @@
-//! Fitting images to what a provider takes. A request with an image over a
-//! provider's limits, or of a format it doesn't take, fails, and a
-//! conversation sends its earlier images with every request, so one such
-//! image would make every later request of the conversation fail.
-//! [`Model::sendable_image`] converts or shrinks such an image (turned
-//! upright, scaled down to what the provider takes, keeping its aspect, and
-//! re-encoded until it is small enough) and refuses, with the reason, only
-//! one it can't read or shrink enough.
+//! Fits images to provider limits. A provider rejects requests that contain
+//! oversized images or unsupported formats. Each request includes earlier
+//! images from the conversation, so one such image would break every later
+//! request.
 //!
-//! The decoding and encoding run on a blocking thread when called from a
-//! Tokio worker ([`tokio::task::block_in_place`]), and a decode is limited
-//! to [`MAX_DECODE_BYTES`], so a small file of enormous size is refused
-//! quickly instead of taking seconds and gigabytes.
+//! [`Model::sendable_image`] converts or shrinks the image. It turns the
+//! image upright, scales it down without changing the aspect ratio and
+//! re-encodes it until it fits. It reports a reason for refusal only if it
+//! can't read the image or shrink it enough.
+//!
+//! On a Tokio worker, decoding and encoding run on a blocking thread
+//! ([`tokio::task::block_in_place`]). A [`MAX_DECODE_BYTES`] limit on
+//! decoding rejects small files with enormous decoded sizes before they
+//! consume seconds of CPU time and gigabytes of memory.
 
 use std::io::Cursor;
 
@@ -64,12 +65,14 @@ const MIB: usize = 1024 * 1024;
 /// once decoded is too large to shrink.
 pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Anthropic's limits. 10 MB of base64 per image on its own API and 5 MB on other
-/// clouds, 8,000 pixels a side and 2,000 once a request holds more than 20
-/// images (fitting every image to 2,000 keeps the requests valid as the
-/// conversation grows), 100 images for models with a 200k-token context
-/// and 600 for the others, and 32 MB per request. JPEG, PNG, GIF and WebP,
-/// an animation's first frame.
+/// Anthropic accepts JPEG, PNG, GIF, and WebP images (the first frame for
+/// animations). Requests can contain up to 32 MB. Models with a 200k-token
+/// context accept 100 images and other models accept 600.
+///
+/// Each base64 image can take up to 10 MB on Anthropic's API or 5 MB on other
+/// clouds. The limit per side is 8,000 pixels for up to 20 images and 2,000
+/// pixels above that. Fitting every image to 2,000 keeps requests valid as
+/// the conversation grows.
 const ANTHROPIC: ImageLimits = ImageLimits {
     max_image_bytes: 5 * MIB,
     max_long_edge: 2_000,
@@ -82,7 +85,7 @@ const ANTHROPIC: ImageLimits = ImageLimits {
 
 /// OpenAI's limits. An image over 30,000 patches of 32 pixels is refused, not
 /// shrunk (the default detail of current models keeps an image's size), 512
-/// MB per request and 1,500 images. PNG, JPEG, WebP and GIF without
+/// MB per request and 1,500 images. PNG, JPEG, WebP, and GIF without
 /// animation.
 const OPENAI: ImageLimits = ImageLimits {
     max_image_bytes: 20 * MIB,
@@ -98,7 +101,7 @@ const OPENAI: ImageLimits = ImageLimits {
 };
 
 /// Google's limits. 20 MB of inline data per request and 3,600 images. PNG, JPEG,
-/// WebP, HEIC and HEIF.
+/// WebP, HEIC, and HEIF.
 const GOOGLE: ImageLimits = ImageLimits {
     max_image_bytes: 15 * MIB,
     max_long_edge: 8_000,
@@ -134,12 +137,12 @@ impl Model {
         }
     }
 
-    /// `image` as this model can be sent it. Returns `None` when it can be sent as
-    /// it is, the image converted or shrunk to the model's
-    /// [`image_limits`](Self::image_limits) otherwise (see [`fit_image`]),
-    /// or why it can't be sent (the reasons of
-    /// [`image_refusal`](Self::image_refusal), or an image that can't be
-    /// read, converted or shrunk enough).
+    /// Prepares `image` for this model. Returns `None` if the image can be
+    /// sent unchanged. Otherwise returns the image converted or shrunk by
+    /// [`fit_image`] to fit the model's [`image_limits`](Self::image_limits).
+    /// An error gives the reason from [`image_refusal`](Self::image_refusal)
+    /// or explains why the image couldn't be read, converted, or shrunk
+    /// enough.
     pub fn sendable_image(&self, image: &Image) -> Result<Option<Image>, String> {
         if let Some(reason) = self.image_refusal(image) {
             return Err(reason);
@@ -178,18 +181,20 @@ impl Model {
     }
 }
 
-/// `image` fitted to `limits`. Returns `None` when it can go as it is (and for an
-/// image by URL, whose size isn't known here). Otherwise the image decoded,
-/// turned upright (its EXIF orientation applied), scaled down to
-/// [`max_long_edge`](ImageLimits::max_long_edge) and
-/// [`max_patches`](ImageLimits::max_patches) (keeping its aspect), and
-/// further while its data is over
-/// [`max_image_bytes`](ImageLimits::max_image_bytes). A lossless image
-/// (PNG, GIF, BMP, TIFF) becomes a PNG when that is small enough, otherwise
-/// a JPEG (transparency on white), as does every other format. An image of
-/// a format the provider doesn't take is converted, an animation to its
-/// first frame. PNG, JPEG, GIF, WebP, BMP and TIFF can be read. An image
-/// that can't be read, or shrunk below the limit, is an error saying why.
+/// Fits `image` to `limits`. Returns `None` for an image that already fits or
+/// a URL whose image size is unknown here.
+///
+/// Otherwise decodes the image, applies its EXIF orientation and scales it
+/// down to [`max_long_edge`](ImageLimits::max_long_edge) and
+/// [`max_patches`](ImageLimits::max_patches) while preserving its aspect
+/// ratio. Scaling continues if the encoded data exceeds
+/// [`max_image_bytes`](ImageLimits::max_image_bytes).
+///
+/// The decoder accepts PNG, JPEG, GIF, WebP, BMP, and TIFF. Unsupported
+/// provider formats are converted and animations use only the first frame.
+/// Lossless images (PNG, GIF, BMP, and TIFF) become PNGs if small enough. All
+/// other output is JPEG with transparency flattened onto white. An error
+/// explains why an image couldn't be read or shrunk enough.
 pub fn fit_image(image: &Image, limits: &ImageLimits) -> Result<Option<Image>, String> {
     let Image::Base64 { data, mime_type } = image else {
         return Ok(None);

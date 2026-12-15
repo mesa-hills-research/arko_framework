@@ -1,5 +1,5 @@
 //! Tests of the model filter, the worker filters, the live `load_skill`,
-//! optional sources and the readers of skills offered to be saved.
+//! optional sources, and the readers of skills offered to be saved.
 
 use std::collections::HashMap;
 use std::io::Write;

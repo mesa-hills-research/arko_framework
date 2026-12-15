@@ -1,8 +1,9 @@
-//! Dense and hybrid search with a deterministic mock embedder (no network), covering the
-//! embedding cache, the token cap, persistence and the atomic switch, the vector
-//! store's incremental updates and recovery, watcher-driven rebuilds, filters, headers,
-//! and chunk identities. Builds here embed before they return, and embedding while the
-//! index is in use is in `background_embedding.rs`.
+//! Dense and hybrid search with a deterministic offline mock embedder. Covers
+//! the embedding cache, token cap, persistence, atomic switch, and
+//! incremental vector store updates and recovery. Also checks watcher-driven
+//! rebuilds, filters, headers, and chunk identities. Builds here finish
+//! embedding before they return. See `background_embedding.rs` for embedding
+//! while the index is in use.
 use arko_index::{
     bench_v1::{Chunk, Error, Options, chunk_dir, chunk_str},
     dense::{
@@ -87,7 +88,7 @@ fn write(root: &Path, path: &str, text: &str) {
     fs::write(p, text).unwrap();
 }
 
-/// A small tree of Rust, Python and Markdown, with distinctive vocabulary per file.
+/// A small tree of Rust, Python, and Markdown, with distinctive vocabulary per file.
 fn corpus(root: &Path) {
     write(
         root,
@@ -787,10 +788,10 @@ fn a_watcher_delta_reembeds_only_its_new_chunks() {
     );
 }
 
-/// A build adds the vectors of new texts before it publishes its generation and
-/// removes those of texts that are gone after, so a build interrupted between the two
-/// leaves vectors the current generation lacks, so searches skip them, and the next build
-/// removes them.
+/// A build adds vectors for new texts before publishing the generation and
+/// removes obsolete ones afterward. An interruption between those steps can
+/// leave vectors outside the current generation. Searches skip them and the
+/// next build removes them.
 #[test]
 fn an_interrupted_build_leaves_searches_exact_and_the_next_build_cleans_up() {
     let root = tempfile::tempdir().unwrap();
@@ -1723,7 +1724,7 @@ fn borrowing_ignores_model_mismatch_self_and_damaged_donors() {
     )
     .unwrap();
 
-    // Donors 4, 5 and 6 have corrupt JSON, an empty directory, and a missing path.
+    // Donors 4, 5, and 6 have corrupt JSON, an empty directory, and a missing path.
     let corrupt_state = tempfile::tempdir().unwrap();
     let corrupt_dir = corrupt_state
         .path()

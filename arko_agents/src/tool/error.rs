@@ -9,9 +9,9 @@ pub enum ToolError {
     #[error("Missing required parameter: '{param_name}'")]
     MissingParameter { param_name: String },
 
-    /// The tool ran and couldn't do what was asked. It reads as its message
-    /// alone, since the loop that ran the call says the tool failed
-    /// ("Tool 'read_file' execution failed: {message}").
+    /// The tool ran but couldn't complete the operation. Only the message is
+    /// displayed because the loop already identifies the failed tool ("Tool
+    /// 'read_file' execution failed: {message}").
     #[error("{0}")]
     ExecutionFailed(String),
 

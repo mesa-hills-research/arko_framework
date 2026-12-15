@@ -1,18 +1,19 @@
 # arko_workflows
 
 arko_workflows runs multi-agent workflows on [arko_agents](../arko_agents/README.md) and
-[arko_ai](../arko_ai/README.md). A workflow is ordinary Rust code. The library runs the agents and gives them shared memory, messaging, budgets,
-hooks, context-freshness tracking, completion verification, durable steps and persistence,
-and your code decides which agents run and in what order.
+[arko_ai](../arko_ai/README.md). Write ordinary Rust code to decide which agents run and
+in what order. The library runs them and provides hooks, context-freshness tracking, and
+persistence.
 
-- Agents run in sequence, in parallel, or in the background as subagents that a lead agent
-  starts
-- Shared memory tiers, and messages between agents, which can wait for one
-- Budgets in dollars, and limits on how much of a subscription plan's usage a run takes
-- Completion verification by verifier agents, and distillation of large tool results
-- Operator notes and stops for a live run, from the same process or from another one
-- Checkpoints and resume, and durable steps for side effects
-- PyO3 bindings behind the `python` feature, which still need packaging as a Python module
+- Run agents in sequence or in parallel. A lead agent can start subagents in the background.
+- Give agents shared memory tiers and let them send and wait for messages.
+- Set a budget in dollars and limit how much of a subscription plan a run can use.
+- Have verifier agents check completed tasks.
+- Distill large tool results.
+- Send operator notes or stop a live run from the same process or another one.
+- Resume from checkpoints and use durable steps for side effects.
+- Enable the `python` feature for PyO3 bindings. You still need to package them as a
+  Python module.
 
 ## Install
 
@@ -54,20 +55,21 @@ async fn main() -> Result<(), WorkflowError> {
 }
 ```
 
-[`complete_workflow.rs`](examples/complete_workflow.rs) puts the workflow primitives together
-in one program, and `--dry-run` runs it without credentials. The
-[forge](examples/forge/README.md) designs and writes a workflow crate from a description of
-what you want, and checks that it builds and passes its tests.
+[`complete_workflow.rs`](examples/complete_workflow.rs) combines several workflow features
+in one program. Use `--dry-run` to run it without credentials.
+
+The [forge](examples/forge/README.md) designs and writes a workflow crate from your
+description. It checks that the crate builds and passes its tests.
 
 ## Documentation
 
 - The [arko_workflows guide](../docs/arko_workflows-guide.md) covers running and stopping
   agents, shared memory, hooks, budgets, messaging, operator notes, approvals and error
-  recovery, verification, background subagents, persistence and the Python bindings.
-- The [API index](INDEX.md) lists every public type, signature and default, and the tools
-  agents see.
-- The [workflow design guide](../docs/guides/workflow-design.md) and the
-  [agent design guide](../docs/guides/agent-design.md) collect ideas for designing them.
+  recovery, verification, background subagents, persistence, and the Python bindings.
+- The [API index](INDEX.md) lists every public type, signature, and default as well as
+  the tools agents see.
+- For design ideas, see the [workflow design guide](../docs/guides/workflow-design.md)
+  and the [agent design guide](../docs/guides/agent-design.md).
 - The [reference map](../docs/reference-map.md#arko_workflows) lists every public type with
   its defaults and the file that defines it.
 

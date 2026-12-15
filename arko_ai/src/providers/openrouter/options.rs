@@ -20,7 +20,7 @@ pub struct OpenRouterOptions {
     /// Models to try, in order, when the requested model fails (`models`).
     /// Not sent by default. Without it OpenRouter never switches models.
     /// With it, OpenRouter falls back on any error of the primary model,
-    /// including rate limits, downtime and moderation or refusal errors raised
+    /// including rate limits, downtime, and moderation or refusal errors raised
     /// before any output, so a refused prompt may be answered by another model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_models: Option<Vec<String>>,
@@ -132,10 +132,10 @@ pub enum OpenRouterServiceTier {
 #[serde(rename_all = "snake_case")]
 pub enum AutoExactoPolicy {
     /// Send `provider.sort: "price"` on tool requests with prompt caching
-    /// enabled when cache misses are costly because the model charges for cache
-    /// writes (catalog `input_cache_write` above zero, for example Claude and
-    /// GPT-5.6 and later) or, without catalog metadata, is an `anthropic/` or
-    /// `openai/` model. Otherwise OpenRouter's default routing applies.
+    /// enabled if the model charges for cache writes (catalog
+    /// `input_cache_write` above zero). Examples include Claude and GPT-5.6
+    /// and later. With no catalog metadata, apply this rule to `anthropic/`
+    /// and `openai/` models. Otherwise use OpenRouter's default routing.
     #[default]
     CacheAware,
     /// Never add a sort, so Auto Exacto runs on every tool request.
@@ -144,13 +144,15 @@ pub enum AutoExactoPolicy {
     DisableAutoExacto,
 }
 
-/// The `provider` routing object. Unset fields are omitted. OpenRouter defaults
-/// to price-weighted load balancing across healthy providers,
-/// fallbacks allowed, unsupported parameters silently dropped
-/// (`require_parameters: false`), data collection allowed, no per-request ZDR
-/// (account settings still apply), no sort (tool requests get Auto Exacto).
-/// Provider slugs are lowercase (`anthropic`, `openai`, `google-vertex`,
-/// `amazon-bedrock`, `azure`, ...). `GET /api/v1/providers` lists them.
+/// The `provider` routing object. Unset fields are omitted. By default
+/// OpenRouter balances load by price across healthy providers. It allows
+/// fallbacks and data collection and silently drops unsupported parameters
+/// (`require_parameters: false`). It doesn't request ZDR per call, but
+/// account settings still apply. Without a sort order, tool requests use Auto
+/// Exacto.
+///
+/// `GET /api/v1/providers` lists lowercase provider slugs like `anthropic`,
+/// `openai`, `google-vertex`, `amazon-bedrock`, and `azure`.
 /// <https://openrouter.ai/docs/guides/routing/provider-selection>
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -406,8 +408,8 @@ impl ProviderSort {
     }
 }
 
-/// `provider.max_price`, in USD per million tokens. The `request`, `image`
-/// and `audio` fields are per request, image and audio unit instead.
+/// `provider.max_price`, in USD per million tokens. The `request`, `image`,
+/// and `audio` fields are per request, image, and audio unit instead.
 /// Requests with no endpoint under the limits fail. Sent as JSON numbers,
 /// as in OpenRouter's routing
 /// guide (the OpenAPI schema types them as strings).

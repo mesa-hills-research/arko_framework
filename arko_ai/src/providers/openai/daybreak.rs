@@ -1,13 +1,15 @@
-//! Daybreak, OpenAI's broader access for authorized cybersecurity work, asked
-//! for as Codex asks for it. A request on the ChatGPT login names a cyber
-//! access program (`access_programs.cyber`) from those the login's Codex
-//! model catalog lists for the model, Daybreak Blue (else Daybreak Red) when
-//! Daybreak is on, and `standard` when it is off. A model that lists programs
-//! but no Daybreak one is refused before its request is sent while Daybreak
-//! is on, and a model the catalog says nothing of gets no program, so the
-//! server's own default applies (`program_for_turn` in openai/codex
-//! `codex-rs/tui/src/daybreak.rs`, `for_auth` in
-//! `codex-rs/core/src/cyber_access_program.rs`).
+//! Daybreak gives broader access for authorized cybersecurity work. As in
+//! Codex, requests over a ChatGPT login select a program
+//! (`access_programs.cyber`) from the login's Codex catalog for that model.
+//!
+//! With Daybreak enabled, the client selects Daybreak Blue or falls back to
+//! Daybreak Red. If the model lists programs but neither Daybreak option, the
+//! client rejects the request before sending it. Disabling Daybreak selects
+//! `standard`. If the catalog has no information for the model, the client
+//! omits the program and the server default applies.
+//!
+//! See `program_for_turn` in openai/codex `codex-rs/tui/src/daybreak.rs` and
+//! `for_auth` in `codex-rs/core/src/cyber_access_program.rs`.
 //!
 //! The catalog (`GET {base}/models?client_version=...`) lists what each
 //! model offers this login. It is fetched the first time a request needs it,
@@ -102,7 +104,7 @@ pub struct Daybreak {
 
 #[derive(Default)]
 struct Inner {
-    /// The default, [`UNSET`], [`OFF`] or [`ON`].
+    /// The default setting ([`UNSET`], [`OFF`], or [`ON`]).
     setting: AtomicU8,
     /// Choices that take precedence over the default, by model ID.
     models: Mutex<BTreeMap<String, bool>>,
@@ -377,14 +379,15 @@ impl OpenAIClient {
         catalog
     }
 
-    /// The catalog `auth` gets now. One that fails or takes over
-    /// [`CATALOG_TIMEOUT`] keeps the models of the last catalog (`kept`) as
-    /// stale, or leaves them unknown, until the next try five minutes on, as
-    /// Codex keeps its last catalog (`fetch_and_update_models` in
-    /// `codex-rs/models-manager/src/manager.rs`). A refused login is tried
-    /// again at the next request, which may have new credentials by then
-    /// (it answers at once), with the models unknown meanwhile, as Codex
-    /// clears them.
+    /// Fetches the current catalog for `auth`. On failure or timeout
+    /// ([`CATALOG_TIMEOUT`]), keeps the previous models (`kept`) as stale or
+    /// leaves them unknown until the next attempt five minutes later. Codex
+    /// also retains the last catalog (see `fetch_and_update_models` in
+    /// `codex-rs/models-manager/src/manager.rs`).
+    ///
+    /// A rejected login returns immediately and clears the models as Codex
+    /// does. They stay unknown until the next request retries with
+    /// potentially updated credentials.
     async fn load_catalog(
         &self,
         auth: &OpenAIAuth,

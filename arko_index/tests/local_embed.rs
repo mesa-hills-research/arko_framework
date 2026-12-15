@@ -5,12 +5,14 @@
 //! into the Hugging Face cache. Run them with
 //! `cargo test -p arko_index --features local-embed --test local_embed -- --ignored`.
 //!
-//! `tests/data/local-embed/*.json` hold, for eight texts (a model-card example, code,
-//! Unicode, a 2,400-token text), the token ids and reference vectors computed with each
-//! model's `trust_remote_code` PyTorch implementation by `scripts/local_embed_reference.py`,
-//! covering the first 16 components, a projection over all 768 and every pairwise similarity.
-//! Those checks run in f32. The int8 vectors are checked against the f32 ones and
-//! PyTorch's similarities, within the quantization's error.
+//! `scripts/local_embed_reference.py` uses each model's `trust_remote_code`
+//! PyTorch implementation to compute token IDs and reference vectors.
+//! `tests/data/local-embed/*.json` stores them for eight texts, including a
+//! model-card example, code, Unicode, and a 2,400-token text.
+//!
+//! The f32 checks cover the first 16 components, a projection over all 768,
+//! and every pairwise similarity. The int8 checks compare against f32 vectors
+//! and PyTorch similarities within quantization error.
 #[allow(dead_code)]
 #[path = "../examples/support/local.rs"]
 mod local;
