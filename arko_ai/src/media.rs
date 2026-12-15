@@ -7,6 +7,8 @@ const GEMINI_FILE_BYTES: usize = 2_000_000_000;
 // OpenRouter sends recordings inline. Arko caps the whole request because
 // the catalog doesn't give the upstream provider's byte limit.
 pub(crate) const OPENROUTER_REQUEST_BYTES: usize = 100_000_000;
+pub(crate) const OMITTED_RECORDING: &str =
+    "[Recording left out because this request exceeds the model's media limit.]";
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_AUDIO_URL_BYTES: usize = 50 * 1024 * 1024;
@@ -197,6 +199,25 @@ impl Media {
 }
 
 impl Model {
+    /// Hosted video reads need an API key and no tools that hand control
+    /// back to the caller. Other providers use their normal request paths.
+    pub fn check_recording_route(
+        &self,
+        kind: Kind,
+        chatgpt: bool,
+        functions: bool,
+    ) -> Result<(), String> {
+        if kind == Kind::Video && self.provider == Provider::OpenAI && self.supports_video_input() {
+            if chatgpt {
+                return Err("the ChatGPT login doesn't take video".into());
+            }
+            if functions {
+                return Err("OpenAI doesn't take video with function tools".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Checks support and the original file's size before encoding it.
     pub fn check_recording(&self, kind: Kind, mime: &str, bytes: usize) -> Result<(), String> {
         let name = kind.name();

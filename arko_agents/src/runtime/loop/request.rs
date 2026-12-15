@@ -274,14 +274,16 @@ fn as_sent(mut conversation: ai::Conversation, config: &ai::GenerationConfig) ->
             let (ai::Content::Audio(file) | ai::Content::Video(file)) = part else {
                 continue;
             };
-            let reason = if file.recording_kind() == Some(ai::media::Kind::Video)
-                && conversation.model.provider == ai::Provider::OpenAI
-                && config.offered_tools().is_some()
-            {
-                Some("OpenAI can't read video with function tools".into())
-            } else {
-                conversation.model.check_attachment(file).err()
-            };
+            let reason = conversation.model.check_attachment(file).err().or_else(|| {
+                conversation
+                    .model
+                    .check_recording_route(
+                        file.recording_kind()?,
+                        false,
+                        config.offered_tools().is_some(),
+                    )
+                    .err()
+            });
             if let Some(reason) = reason {
                 *part = ai::Content::Text(format!("[Recording left out because {reason}]"));
             }

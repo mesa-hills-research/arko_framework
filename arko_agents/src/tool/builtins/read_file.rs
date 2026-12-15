@@ -316,8 +316,8 @@ fn read_file(
         let Some(model) = model else {
             return refuse("the model is unknown".into());
         };
-        if kind == Kind::Video && model.provider == arko_ai::Provider::OpenAI {
-            return refuse("OpenAI can't read video with function tools".into());
+        if let Err(reason) = model.check_recording_route(kind, false, true) {
+            return refuse(reason);
         }
         let limit = match kind {
             Kind::Audio => arko_ai::media::MAX_AUDIO_BYTES,

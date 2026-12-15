@@ -23,23 +23,21 @@ pub(super) fn check_video_route(
 ) -> Result<(), Error> {
     if !conversation
         .messages
-        .iter()
+        .last()
+        .into_iter()
         .flat_map(|m| &m.content)
         .any(|part| matches!(part, Content::Video(_)))
     {
         return Ok(());
     }
-    if login {
-        return Err(Error::UnsupportedFeature(
-            "The ChatGPT login doesn't take video.".into(),
-        ));
-    }
-    if config.offered_tools().is_some() {
-        return Err(Error::UnsupportedFeature(
-            "OpenAI doesn't take video with function tools.".into(),
-        ));
-    }
-    Ok(())
+    conversation
+        .model
+        .check_recording_route(
+            crate::media::Kind::Video,
+            login,
+            config.offered_tools().is_some(),
+        )
+        .map_err(Error::UnsupportedFeature)
 }
 
 /// Keeps completed calls and their matching results in response order. Save
@@ -124,7 +122,7 @@ impl Uploads {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Budget {
     inline: usize,
     audio: usize,
@@ -185,7 +183,15 @@ async fn inline_audio(file: &Recording, budget: &mut Budget) -> Result<Value, Er
     let mime = file.mime_type();
     let mut url = format!("data:{mime};base64,");
     let encoded = url.len() + file.len().div_ceil(3) * 4;
-    budget.audio(encoded, 0)?;
+    let mut next = *budget;
+    if next.audio(encoded, 0).is_err() && encoded <= MAX_AUDIO_URL_BYTES {
+        return Ok(omission());
+    }
+    if encoded > MAX_AUDIO_URL_BYTES {
+        return Err(Error::InvalidRequest(
+            "Inline audio exceeds 50 MiB. Use a shorter clip.".into(),
+        ));
+    }
     let bytes = file.read().await?;
     let pcm = mime == "audio/pcm";
     let seconds = if pcm {
@@ -200,8 +206,11 @@ async fn inline_audio(file: &Recording, budget: &mut Budget) -> Result<Value, Er
             ));
         }
         // OpenAI decodes to 24 kHz mono PCM16.
-        budget.audio(0, (seconds * 48000.0).ceil() as usize)?;
+        if next.audio(0, (seconds * 48000.0).ceil() as usize).is_err() {
+            return Ok(omission());
+        }
     }
+    *budget = next;
     let url = tokio::task::spawn_blocking(move || {
         url.reserve(encoded - url.len());
         STANDARD.encode_string(bytes, &mut url);
@@ -217,6 +226,104 @@ async fn inline_audio(file: &Recording, budget: &mut Budget) -> Result<Value, Er
     Ok(item)
 }
 
+fn omission() -> Value {
+    json!({"type":"input_text", "text":crate::media::OMITTED_RECORDING})
+}
+
+fn parts(input: &mut OpenAIInputEntry) -> &mut [OpenAIContentItem] {
+    match input {
+        OpenAIInputEntry::Message(OpenAIInputMessage {
+            content: Some(OpenAIContent::Array(items)),
+            ..
+        })
+        | OpenAIInputEntry::FunctionCallOutput(OpenAIInputFunctionCallOutput {
+            output: OpenAIContent::Array(items),
+            ..
+        }) => items,
+        _ => &mut [],
+    }
+}
+
+// Drop both halves of a read if its video was left out or the output
+// doesn't fit. The video itself is still available for a new read.
+fn replay_reads(
+    input: &mut Vec<OpenAIInputEntry>,
+    videos: &BTreeMap<String, String>,
+    mut budget: Budget,
+) {
+    let mut available = HashSet::new();
+    for entry in &mut *input {
+        let OpenAIInputEntry::Item(value) = entry else {
+            continue;
+        };
+        if !matches!(
+            value["type"].as_str(),
+            Some("video_read_call" | "video_metadata_call")
+        ) {
+            continue;
+        }
+        if let Some(hash) = value["file_id"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("sha256:"))
+        {
+            let Some((id, _)) = videos.iter().find(|(_, h)| **h == hash) else {
+                continue;
+            };
+            value["file_id"] = Value::String(id.clone());
+        }
+        if !videos.is_empty()
+            && let Some(call) = value["call_id"].as_str()
+        {
+            available.insert(call.to_owned());
+        }
+    }
+    for entry in input.iter().rev() {
+        let OpenAIInputEntry::Item(value) = entry else {
+            continue;
+        };
+        if value["type"] != "video_read_call_output" {
+            continue;
+        }
+        let Some(call) = value["call_id"]
+            .as_str()
+            .filter(|id| available.contains(*id))
+        else {
+            continue;
+        };
+        let mut next = budget;
+        for frame in value["output"]["frames"].as_array().into_iter().flatten() {
+            if let Some(url) = frame["image_url"].as_str() {
+                next.image(url);
+            }
+        }
+        if let Some(url) = value["output"]["audio"]["audio_url"].as_str() {
+            let decoded = url
+                .split_once(',')
+                .map_or(0, |(_, data)| data.trim_end_matches('=').len() * 3 / 4);
+            if next.audio(url.len(), decoded).is_err() {
+                available.remove(call);
+                continue;
+            }
+        }
+        if next.check().is_ok() {
+            budget = next;
+        } else {
+            available.remove(call);
+        }
+    }
+    input.retain(|entry| {
+        let OpenAIInputEntry::Item(value) = entry else {
+            return true;
+        };
+        !value["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("video_"))
+            || value["call_id"]
+                .as_str()
+                .is_some_and(|id| available.contains(id))
+    });
+}
+
 impl OpenAIClient {
     pub(super) async fn prepare_media(
         &self,
@@ -225,70 +332,31 @@ impl OpenAIClient {
     ) -> Result<BTreeMap<String, String>, Error> {
         let mut videos = BTreeMap::<String, String>::new();
         let mut budget = Budget::default();
-        for input in &mut request.input {
-            let items = match input {
-                OpenAIInputEntry::Message(OpenAIInputMessage {
-                    content: Some(OpenAIContent::Array(items)),
-                    ..
-                })
-                | OpenAIInputEntry::FunctionCallOutput(OpenAIInputFunctionCallOutput {
-                    output: OpenAIContent::Array(items),
-                    ..
-                }) => items,
-                OpenAIInputEntry::Item(value) if value["type"] == "video_read_call_output" => {
-                    for frame in value["output"]["frames"].as_array().into_iter().flatten() {
-                        if let Some(url) = frame["image_url"].as_str() {
-                            budget.image(url);
-                        }
-                    }
-                    if let Some(url) = value["output"]["audio"]["audio_url"].as_str() {
-                        let decoded = url
-                            .split_once(',')
-                            .map_or(0, |(_, data)| data.trim_end_matches('=').len() * 3 / 4);
-                        budget.audio(url.len(), decoded)?;
-                    }
-                    continue;
-                }
-                OpenAIInputEntry::Item(value)
-                    if matches!(
-                        value["type"].as_str(),
-                        Some("video_read_call" | "video_metadata_call")
-                    ) =>
-                {
-                    if let Some(hash) = value["file_id"]
-                        .as_str()
-                        .and_then(|s| s.strip_prefix("sha256:"))
-                    {
-                        let (id, _) =
-                            videos.iter().find(|(_, h)| **h == hash).ok_or_else(|| {
-                                Error::InvalidRequest(
-                                    "The original video is missing from this conversation.".into(),
-                                )
-                            })?;
-                        value["file_id"] = Value::String(id.clone());
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            for part in items {
-                if let OpenAIContentItem::InputImage { image_url } = part {
-                    budget.image(image_url);
-                }
-                let OpenAIContentItem::Recording(Image::Recording(file)) = part else {
-                    continue;
-                };
-                let prepared = if file.mime_type().starts_with("audio/") {
-                    inline_audio(file, &mut budget).await?
-                } else {
-                    let id = self.upload_video(auth, file).await?;
-                    videos.insert(id.clone(), file.sha256().to_owned());
-                    json!({"type":"input_video_reference", "execution":"server", "file_id":id})
-                };
-                *part = OpenAIContentItem::Prepared(prepared);
+        for part in request.input.iter_mut().flat_map(parts) {
+            if let OpenAIContentItem::InputImage { image_url } = part {
+                budget.image(image_url);
             }
         }
         budget.check()?;
+        // New unsupported video inputs were refused in build_request. A
+        // change of login or tools can also make older videos unavailable.
+        let hosted = matches!(auth, OpenAIAuth::ApiKey(_)) && request.tools.is_none();
+        for part in request.input.iter_mut().flat_map(parts).rev() {
+            let OpenAIContentItem::Recording(Image::Recording(file)) = part else {
+                continue;
+            };
+            let prepared = if file.mime_type().starts_with("audio/") {
+                inline_audio(file, &mut budget).await?
+            } else if hosted {
+                let id = self.upload_video(auth, file).await?;
+                videos.insert(id.clone(), file.sha256().to_owned());
+                json!({"type":"input_video_reference", "execution":"server", "file_id":id})
+            } else {
+                json!({"type":"input_text", "text":"[Video left out because this request can't take it.]"})
+            };
+            *part = OpenAIContentItem::Prepared(prepared);
+        }
+        replay_reads(&mut request.input, &videos, budget);
         if !videos.is_empty() {
             request.tools = Some(vec![OpenAIToolDef::VideoRead {
                 execution: "server",
@@ -347,7 +415,8 @@ impl OpenAIClient {
             let response = Self::apply_auth_headers(auth, self.http_client.post(format!("{base}/files")))
                 .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
                 .header("Content-Length", length)
-                .timeout(Duration::from_secs(300))
+                // Allow five minutes for setup and at least 128 KiB/s for the body.
+                .timeout(Duration::from_secs(300 + length.div_ceil(128 << 10) as u64))
                 .body(reqwest::Body::wrap_stream(body)).send().await?;
             if !response.status().is_success() {
                 return Err(response_error("OpenAI file upload", response.status(), retry_after_from_headers(&response), &response.text().await?));

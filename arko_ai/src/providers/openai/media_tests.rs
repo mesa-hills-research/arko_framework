@@ -139,6 +139,170 @@ async fn api_uploads_once_and_replays_video_reads() {
 }
 
 #[tokio::test]
+async fn resumed_conversation_replays_reads_with_a_new_upload() {
+    struct Store(std::path::PathBuf);
+    impl crate::image_store::ImageStore for Store {
+        fn recording_dir(&self) -> Option<&std::path::Path> {
+            Some(&self.0)
+        }
+        fn save(&self, data: &str, _mime: &str) -> Result<String, String> {
+            Ok(data.to_string())
+        }
+        fn load(&self, reference: &str, _mime: &str) -> Result<String, String> {
+            Ok(reference.to_string())
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("uploads-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store: Arc<dyn crate::image_store::ImageStore> = Arc::new(Store(dir.clone()));
+
+    let reply_with = |file: &str| {
+        let mut reply = response();
+        let mut reads = reads();
+        for item in reads.as_array_mut().unwrap() {
+            if item.get("file_id").is_some() {
+                item["file_id"] = json!(file);
+            }
+        }
+        reply["output"]
+            .as_array_mut()
+            .unwrap()
+            .splice(0..0, reads.as_array().unwrap().clone());
+        reply
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client_a = api_key_client(&format!("http://{}/v1", listener.local_addr().unwrap()));
+    let first_reply = reply_with("video1");
+    let server = tokio::spawn(async move {
+        exchange(&listener, "post /v1/files", r#"{"id":"video1"}"#).await;
+        exchange(&listener, "post /v1/responses", &first_reply.to_string()).await;
+    });
+    let mut conversation = Conversation::new(Model::openai_gpt_6_3_astra());
+    conversation.add_user_message_with_contents(vec![
+        recording(b"video", "video/mp4"),
+        Content::Text("Describe it.".into()),
+    ]);
+    let config = GenerationConfig::default();
+    let first = client_a
+        .generate_text(&conversation, &config)
+        .await
+        .unwrap();
+    conversation.add_assistant_message_from_response(first);
+    server.await.unwrap();
+
+    // Save and read back through the store.
+    let saved = crate::image_store::with_image_store(store.clone(), || {
+        serde_json::to_string(&conversation).unwrap()
+    });
+    assert!(!saved.contains("video1"), "{saved}");
+    assert!(saved.contains("sha256:"), "{saved}");
+    drop(conversation);
+    let mut resumed: Conversation =
+        crate::image_store::with_image_store(store, || serde_json::from_str(&saved).unwrap());
+    resumed.add_user_message("And then?");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client_b = api_key_client(&format!("http://{}/v1", listener.local_addr().unwrap()));
+    let second_reply = response();
+    let server = tokio::spawn(async move {
+        exchange(&listener, "post /v1/files", r#"{"id":"video2"}"#).await;
+        let (_, body) = exchange(&listener, "post /v1/responses", &second_reply.to_string()).await;
+        serde_json::from_str::<Value>(&body).unwrap()
+    });
+    client_b.generate_text(&resumed, &config).await.unwrap();
+    let body = server.await.unwrap();
+    assert_eq!(body["input"][0]["content"][0]["file_id"], "video2");
+    let replayed: Vec<&Value> = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["file_id"].is_string())
+        .collect();
+    assert_eq!(replayed.len(), 2, "{body}");
+    for item in replayed {
+        assert_eq!(item["file_id"], "video2", "{body}");
+    }
+    assert_eq!(
+        body["tools"],
+        json!([{"type":"video_read","execution":"server"}])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn video_reads_require_the_original_reference_on_each_request() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = api_key_client(&format!("http://{}/v1", listener.local_addr().unwrap()));
+    let mut reply = response();
+    reply["output"]
+        .as_array_mut()
+        .unwrap()
+        .splice(0..0, reads().as_array().unwrap().clone());
+    let server = tokio::spawn(async move {
+        exchange(&listener, "post /v1/files", r#"{"id":"video1"}"#).await;
+        exchange(&listener, "post /v1/responses", &reply.to_string()).await;
+        for _ in 0..2 {
+            let (_, body) =
+                exchange(&listener, "post /v1/responses", &response().to_string()).await;
+            assert!(
+                !body.contains("video_read")
+                    && !body.contains("video_metadata")
+                    && !body.contains("input_video_reference"),
+                "{body}"
+            );
+        }
+    });
+    let mut conversation = Conversation::new(Model::openai_gpt_6_3_astra());
+    conversation.add_user_message_with_contents(vec![
+        recording(b"video", "video/mp4"),
+        Content::Text("Describe it.".into()),
+    ]);
+    let first = client
+        .generate_text(&conversation, &GenerationConfig::default())
+        .await
+        .unwrap();
+    conversation
+        .add_assistant_message_from_response(first)
+        .add_user_message("Look up the setting.");
+    client
+        .generate_text(&conversation, &config())
+        .await
+        .unwrap();
+    conversation.messages[0].content[0] = Content::Text("[Video file missing.]".into());
+    client
+        .generate_text(&conversation, &GenerationConfig::default())
+        .await
+        .unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn older_audio_is_left_out_when_the_decoded_total_is_too_large() {
+    let client = OpenAIClient::new("example");
+    let mut conversation = Conversation::new(Model::openai_gpt_6_3_astra());
+    let mut wav = tone();
+    // A 1,000-second WAV by byte rate. Two decode to 96 MB.
+    wav[28..32].copy_from_slice(&96u32.to_le_bytes());
+    for _ in 0..2 {
+        conversation.add_user_message_with_contents(vec![recording(&wav, "audio/wav")]);
+    }
+    let mut request = client
+        .build_request(&conversation, &GenerationConfig::default(), false)
+        .unwrap();
+    client
+        .prepare_media(&mut request, &OpenAIAuth::ApiKey("example".into()))
+        .await
+        .unwrap();
+    let body = serde_json::to_value(request).unwrap();
+    assert_eq!(
+        body["input"][0]["content"][0]["text"],
+        crate::media::OMITTED_RECORDING
+    );
+    assert_eq!(body["input"][1]["content"][0]["type"], "input_audio");
+}
+
+#[tokio::test]
 async fn chatgpt_sends_inline_audio_with_function_tools() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = client(&format!(
