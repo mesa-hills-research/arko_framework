@@ -1537,7 +1537,7 @@ impl ProviderClient for OpenAIClient {
         request.stream = Some(true);
         if let Some(daybreak) = &config.openai_daybreak {
             request.access_programs = self
-                .access_programs(daybreak, &auth, &request.model)
+                .access_programs(daybreak, &auth, &conversation.model.id, &request.model)
                 .await?;
         }
 

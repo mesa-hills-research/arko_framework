@@ -86,7 +86,7 @@ async fn short_requests_name_the_program() {
             true,
         );
         let program = client
-            .access_programs(&daybreak, &auth, &request.unwrap().model)
+            .access_programs(&daybreak, &auth, &model.id, &request.unwrap().model)
             .await
             .map(|program| serde_json::to_value(program).unwrap());
         let mut conversation = Conversation::new(model.clone());

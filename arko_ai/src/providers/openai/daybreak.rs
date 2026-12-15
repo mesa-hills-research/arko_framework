@@ -16,7 +16,7 @@
 //! (`codex-rs/models-manager/src/manager.rs`). A fetch that fails or takes
 //! over five seconds leaves the programs unknown until the next try.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -93,8 +93,8 @@ pub fn daybreak_choice(programs: Option<&[CyberProgram]>, enabled: bool) -> Dayb
 /// Whether Daybreak is on, with the catalogs of the ChatGPT logins that
 /// asked, for every clone. Every [`LLMClient`](crate::LLMClient) has one
 /// ([`LLMClient::daybreak`](crate::LLMClient::daybreak)), which all its
-/// requests go by. Until it is turned on or off, no program is named and no
-/// catalog is fetched.
+/// requests go by. Until it is turned on or off, requests name no program
+/// and fetch no catalog.
 #[derive(Clone, Default)]
 pub struct Daybreak {
     inner: Arc<Inner>,
@@ -102,8 +102,10 @@ pub struct Daybreak {
 
 #[derive(Default)]
 struct Inner {
-    /// [`UNSET`], [`OFF`] or [`ON`].
+    /// The default, [`UNSET`], [`OFF`] or [`ON`].
     setting: AtomicU8,
+    /// Choices that take precedence over the default, by model ID.
+    models: Mutex<BTreeMap<String, bool>>,
     /// The catalog of each ChatGPT account, by account ID.
     catalogs: Mutex<HashMap<String, Entry>>,
     /// The models whose programs couldn't be confirmed, each said once.
@@ -192,7 +194,7 @@ impl Daybreak {
         daybreak
     }
 
-    /// Whether Daybreak is on.
+    /// Whether Daybreak is on by default.
     pub fn enabled(&self) -> bool {
         self.inner.setting.load(Ordering::SeqCst) == ON
     }
@@ -202,10 +204,36 @@ impl Daybreak {
         self.inner.setting.load(Ordering::SeqCst) != UNSET
     }
 
-    /// Turns Daybreak on or off from the next request.
+    /// Sets the default from the next request. A model's own setting stays.
     pub fn set_enabled(&self, enabled: bool) {
         let setting = if enabled { ON } else { OFF };
         self.inner.setting.store(setting, Ordering::SeqCst);
+    }
+
+    /// Turns Daybreak on or off for the model with ID `id` from the next
+    /// request. `None` returns it to the default. Setting a model before
+    /// choosing a default sets the default to off.
+    pub fn set_for_model(&self, id: &str, enabled: Option<bool>) {
+        if let Some(enabled) = enabled {
+            lock(&self.inner.models).insert(id.to_string(), enabled);
+            let _ =
+                self.inner
+                    .setting
+                    .compare_exchange(UNSET, OFF, Ordering::SeqCst, Ordering::SeqCst);
+        } else {
+            lock(&self.inner.models).remove(id);
+        }
+    }
+
+    /// Each model that has its own setting, by ID.
+    pub fn model_settings(&self) -> BTreeMap<String, bool> {
+        lock(&self.inner.models).clone()
+    }
+
+    /// Whether Daybreak is on for the model with ID `id`.
+    pub fn enabled_for(&self, id: &str) -> bool {
+        let setting = lock(&self.inner.models).get(id).copied();
+        setting.unwrap_or_else(|| self.enabled())
     }
 
     /// The models a request went without Daybreak for while it was on,
@@ -281,14 +309,14 @@ impl Daybreak {
 }
 
 impl OpenAIClient {
-    /// What a request of `model` with `auth` names as its cyber access
-    /// program, under `daybreak`. Only ChatGPT login requests name one. A
-    /// model that lists programs but no Daybreak one is an error while
-    /// Daybreak is on.
+    /// The cyber access program under `daybreak`. A setting names the
+    /// registry `id`, while the catalog uses the request's `model` (which
+    /// drops the snapshot date on some models).
     pub(super) async fn access_programs(
         &self,
         daybreak: &Daybreak,
         auth: &OpenAIAuth,
+        id: &str,
         model: &str,
     ) -> Result<Option<AccessPrograms>, Error> {
         let OpenAIAuth::ChatGptOAuth(credentials) = auth else {
@@ -298,7 +326,7 @@ impl OpenAIClient {
             return Ok(None);
         }
         let catalog = self.catalog(daybreak, auth, &credentials.account_id).await;
-        let enabled = daybreak.enabled();
+        let enabled = daybreak.enabled_for(id);
         let choice = match daybreak_choice(catalog.programs(model).as_deref(), enabled) {
             // An earlier catalog, kept as a new one couldn't be fetched,
             // neither grants Daybreak nor refuses it.
@@ -403,16 +431,38 @@ impl OpenAIClient {
         }
     }
 
-    /// Fetches the catalog of this client's ChatGPT login under `daybreak`,
-    /// unless it is fresh or Daybreak was never turned on or off, so a
-    /// request rarely waits for it.
-    pub(crate) async fn prefetch_catalog(&self, daybreak: &Daybreak) {
+    /// Fetches this login's catalog if needed, sharing the fetch with requests.
+    async fn login_catalog(&self, daybreak: &Daybreak) -> Option<Catalog> {
         let auth = self.snapshot_auth().await;
-        if let OpenAIAuth::ChatGptOAuth(credentials) = &auth
-            && daybreak.is_set()
-        {
-            self.catalog(daybreak, &auth, &credentials.account_id).await;
+        let OpenAIAuth::ChatGptOAuth(credentials) = &auth else {
+            return None;
+        };
+        Some(self.catalog(daybreak, &auth, &credentials.account_id).await)
+    }
+
+    pub(crate) async fn prefetch_catalog(&self, daybreak: &Daybreak) {
+        self.login_catalog(daybreak).await;
+    }
+
+    /// The models this login's catalog offers Daybreak on, if known.
+    pub(crate) async fn daybreak_models(&self, daybreak: &Daybreak) -> Option<Vec<String>> {
+        let catalog = self.login_catalog(daybreak).await?;
+        if catalog.stale {
+            return None;
         }
+        let mut offered: Vec<_> = catalog
+            .models?
+            .iter()
+            .filter(|(_, programs)| {
+                matches!(
+                    daybreak_choice(Some(programs), true),
+                    DaybreakChoice::Send(_)
+                )
+            })
+            .map(|(model, _)| model.clone())
+            .collect();
+        offered.sort_unstable();
+        Some(offered)
     }
 
     /// The programs each model of the catalog lists for `auth`, with the

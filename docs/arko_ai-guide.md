@@ -516,7 +516,8 @@ the programs the login's Codex model catalog lists for the model.
 
 ```rust,no_run
 # async fn run(client: arko_ai::LLMClient) {
-client.daybreak().set_enabled(true);
+client.daybreak().set_enabled(false);
+client.daybreak().set_for_model("gpt-6-sol", Some(true));
 // Each ChatGPT login's catalog, in the background.
 client.prefetch_daybreak_catalogs();
 let mut unconfirmed = client.daybreak().unconfirmed();
@@ -526,8 +527,13 @@ while let Some(model) = unconfirmed.recv().await {
 # }
 ```
 
-Every clone and every account of the client goes by its `daybreak()`. Until it is turned on or
-off, requests name no program and no catalog is fetched. API-key requests name none.
+Every clone and every account of the client goes by its `daybreak()`. Each request uses its
+model's setting, then the default from `set_enabled`. `set_for_model(id, None)` puts a model back
+on the default. Setting a model first makes the default off. Until either is set, requests name
+no program and fetch no catalog. API-key requests name none.
+
+`client.daybreak_models().await` lists the models offering Daybreak on the login the next request
+would use, or returns `None` without a ChatGPT login or a current catalog.
 
 The catalog (`GET {base}/models?client_version=0.177.1`) is fetched when a request needs it and it
 is older than five minutes or a response's `X-Models-Etag` named another version. A fetch may take

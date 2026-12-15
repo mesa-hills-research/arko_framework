@@ -714,9 +714,9 @@ impl LLMClient {
 
     /// Daybreak on the ChatGPT login, which every OpenAI request of this
     /// client and its clones goes by, whichever account sends it. A host
-    /// turns it on or off here for all its agents at once. Until then,
-    /// requests name no cyber access program. The requests of a config that
-    /// carries its own ([`GenerationConfig::openai_daybreak`]) go by that.
+    /// sets a default or a model's own setting here for all its agents at
+    /// once. Until then, requests name no cyber access program. A config
+    /// with its own [`GenerationConfig::openai_daybreak`] uses that instead.
     pub fn daybreak(&self) -> &providers::openai::Daybreak {
         &self.daybreak
     }
@@ -727,6 +727,13 @@ impl LLMClient {
     pub fn with_daybreak(mut self, daybreak: providers::openai::Daybreak) -> Self {
         self.daybreak = daybreak;
         self
+    }
+
+    /// The models offering Daybreak on the ChatGPT login the next request
+    /// would use, sorted by catalog ID. `None` without a ChatGPT login or
+    /// a current catalog. Fetches the catalog if needed.
+    pub async fn daybreak_models(&self) -> Option<Vec<String>> {
+        self.openai()?.daybreak_models(&self.daybreak).await
     }
 
     /// Fetches the Codex model catalog of each ChatGPT login this client

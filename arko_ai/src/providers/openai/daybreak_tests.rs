@@ -234,6 +234,76 @@ fn the_catalog_keeps_the_programs_it_knows() {
     assert!(!programs.contains_key("gpt-6-luna"));
 }
 
+/// A model's setting takes precedence until cleared, even on another
+/// clone. The request and catalog can use a shorter ID than the setting.
+#[tokio::test]
+async fn each_request_uses_its_models_setting() {
+    let listed = catalog(&[
+        ("gpt-6-astra", json!(["standard"])),
+        ("gpt-6-sol", json!(["standard", "daybreak_blue"])),
+        ("gpt-5.5", json!(["standard", "daybreak_red"])),
+    ]);
+    let server = Server::start(Answer::Catalog(listed, None), None).await;
+    let client = client(&server.url);
+    let llm = crate::LLMClient::new().with_openai_client(client.clone());
+    let settings = llm.daybreak();
+    let worker = settings.clone();
+    settings.set_for_model("gpt-6-sol", Some(true));
+    assert!(!settings.enabled());
+    assert_eq!(
+        llm.daybreak_models().await.unwrap(),
+        ["gpt-5.5", "gpt-6-sol"]
+    );
+    ask(&client, "gpt-6-sol", Some(&worker)).await.unwrap();
+    ask(&client, "gpt-6-astra", Some(&worker)).await.unwrap();
+    settings.set_for_model("gpt-5.5-2026-04-23", Some(true));
+    ask(&client, "gpt-5.5-2026-04-23", Some(&worker))
+        .await
+        .unwrap();
+    settings.set_for_model("gpt-6-astra", Some(false));
+    settings.set_enabled(true);
+    ask(&client, "gpt-6-astra", Some(&worker)).await.unwrap();
+    settings.set_for_model("gpt-6-astra", None);
+    assert!(matches!(
+        ask(&client, "gpt-6-astra", Some(&worker)).await,
+        Err(Error::DaybreakUnavailable { .. })
+    ));
+    assert_eq!(server.catalogs(), 1);
+    let programs: Vec<_> = server
+        .responses()
+        .iter()
+        .map(Seen::access_programs)
+        .collect();
+    assert_eq!(
+        programs,
+        ["daybreak_blue", "standard", "daybreak_red", "standard"]
+            .map(|program| Some(json!({"cyber": program})))
+    );
+}
+
+#[test]
+fn clones_can_change_and_read_their_models_at_once() {
+    let settings = Daybreak::default();
+    let (done, finished) = std::sync::mpsc::channel();
+    for id in ["gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-sol"] {
+        let (worker, done) = (settings.clone(), done.clone());
+        std::thread::spawn(move || {
+            for i in 0..1000 {
+                let on = i % 2 == 0;
+                worker.set_for_model(id, Some(on));
+                assert_eq!(worker.enabled_for(id), on);
+                assert_eq!(worker.model_settings()[id], on);
+            }
+            done.send(()).unwrap();
+        });
+    }
+    drop(done);
+    for _ in 0..4 {
+        finished.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
+    assert_eq!(settings.model_settings().len(), 4);
+}
+
 /// Each case's catalog, the setting and the program the request names. The
 /// catalog is read with the login's credentials and Codex's version.
 #[tokio::test]
@@ -494,6 +564,10 @@ async fn an_old_catalog_never_grants_daybreak() {
             ask(&client, "gpt-6.2-sol", Some(&daybreak)).await.unwrap();
             ask(&client, model, Some(&daybreak)).await.unwrap();
             assert_eq!(server.catalogs(), 2);
+            let llm = crate::LLMClient::new()
+                .with_openai_client(client)
+                .with_daybreak(daybreak);
+            assert_eq!(llm.daybreak_models().await, None);
             let responses = server.responses();
             let last = responses.last().unwrap();
             let expected = if status == 403 { None } else { second.clone() };
