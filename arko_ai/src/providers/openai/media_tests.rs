@@ -371,20 +371,35 @@ pub(super) fn tone() -> Vec<u8> {
 #[tokio::test]
 #[ignore = "uses the local Codex login and sends three tones to ChatGPT"]
 async fn chatgpt_hears_a_clip() {
+    hear_tones(&tone(), "audio/wav").await;
+}
+
+#[tokio::test]
+#[ignore = "uses the local Codex login and sends three raw PCM tones to ChatGPT"]
+async fn chatgpt_hears_raw_pcm() {
+    hear_tones(&tone()[44..], "audio/pcm").await;
+}
+
+async fn hear_tones(bytes: &[u8], mime: &str) {
     let login = CodexAuthFile::load_default().expect("Codex login");
     let client = login.openai_client().expect("ChatGPT credentials");
     assert!(client.is_chatgpt_oauth().await);
     let mut conversation = Conversation::new(Model::openai_gpt_6_3_astra());
     conversation.add_user_message_with_contents(vec![
-        recording(&tone(), "audio/wav"),
+        recording(bytes, mime),
         Content::Text(
             "What do you hear? How many sounds, and how does the pitch change? One short sentence."
                 .into(),
         ),
     ]);
+    println!(
+        "Request: {mime}, {} bytes. How many sounds, and how does the pitch change?",
+        bytes.len()
+    );
     let reply = client
-        .generate_text(&conversation, &config())
+        .generate_text(&conversation, &config().with_max_tokens(256))
         .await
         .unwrap();
-    println!("{}", reply.text());
+    println!("Response: {}", reply.text());
+    assert!(!reply.text().trim().is_empty());
 }
