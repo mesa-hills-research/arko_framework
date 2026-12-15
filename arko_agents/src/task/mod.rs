@@ -1127,7 +1127,9 @@ impl Task {
         for message in &mut self.conversation.messages {
             for content in &mut message.content {
                 match content {
-                    arko_ai::Content::Image(image) => {
+                    arko_ai::Content::Image(image)
+                    | arko_ai::Content::Audio(image)
+                    | arko_ai::Content::Video(image) => {
                         if let Some(reason) = image.unavailable_reason() {
                             reasons.push(reason.to_string());
                             *content = arko_ai::Content::Text(gone(reason));

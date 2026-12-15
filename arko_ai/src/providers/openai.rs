@@ -2207,6 +2207,16 @@ impl OpenAIClient {
         is_chatgpt_oauth: bool,
     ) -> Result<OpenAIRequest, Error> {
         super::ensure_supported_inputs(conversation)?;
+        if conversation
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|part| matches!(part, Content::Audio(_) | Content::Video(_)))
+        {
+            return Err(Error::UnsupportedFeature(
+                "This request can't carry a recording.".into(),
+            ));
+        }
         let sanitized = super::without_foreign_settings(&conversation.model, config);
         let config: &GenerationConfig = &sanitized;
         if is_chatgpt_oauth {
@@ -2624,7 +2634,7 @@ impl OpenAIClient {
                 // A tool-only turn has no message to replay.
                 let has_content = message.content.iter().any(|content| match content {
                     Content::Text(text) => !text.is_empty(),
-                    Content::Image(_) => true,
+                    Content::Image(_) | Content::Video(_) | Content::Audio(_) => true,
                     Content::ToolResult(_) => false,
                 });
                 if !message.tool_calls.is_empty() && !has_content {
@@ -2820,7 +2830,7 @@ impl OpenAIClient {
                     input_message.content =
                         Some(OpenAIContent::Array(vec![self.image_item(image)?]));
                 }
-                Content::ToolResult(_) => {}
+                Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => {}
             }
         } else {
             let mut content_items = Vec::new();
@@ -2841,7 +2851,7 @@ impl OpenAIClient {
                             image_url: Some(self.convert_image_to_openai(image)?),
                         });
                     }
-                    Content::ToolResult(_) => {}
+                    Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => {}
                 }
             }
 
@@ -2916,7 +2926,7 @@ impl OpenAIClient {
                             image_url: Some(self.convert_image_to_openai(image)?),
                         });
                     }
-                    Content::ToolResult(_) => {}
+                    Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => {}
                 }
             }
 

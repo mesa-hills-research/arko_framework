@@ -268,7 +268,9 @@ impl ImageRoom {
                     arko_ai::Content::ToolResult(result) => {
                         result.images.iter().map(|image| &image.image).collect()
                     }
-                    arko_ai::Content::Text(_) => Vec::new(),
+                    arko_ai::Content::Audio(_)
+                    | arko_ai::Content::Video(_)
+                    | arko_ai::Content::Text(_) => Vec::new(),
                 };
                 for image in held {
                     images += 1;

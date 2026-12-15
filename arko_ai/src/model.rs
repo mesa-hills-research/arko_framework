@@ -129,8 +129,7 @@ impl Model {
     /// Standard API pricing and limits, GPT-6.2 Astra's rates. Cache reads are
     /// 0.05x input, and above 272K input tokens input and cache rates double
     /// and output is 1.5x. It offers Fast mode (2x) and has no Flex tier, no
-    /// Ultrafast, and no Pro reasoning mode. Its audio input is left out, as
-    /// this client sends none.
+    /// Ultrafast, and no Pro reasoning mode. It accepts audio and video.
     /// <https://developers.openai.com/api/docs/models/gpt-6.3-astra>
     /// <https://developers.openai.com/api/docs/pricing>
     pub fn openai_gpt_6_3_astra() -> Self {
@@ -2536,6 +2535,16 @@ impl Model {
             self.id.as_str(),
             "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna"
         )
+    }
+
+    /// Whether this model takes audio in the Responses API.
+    pub fn supports_audio_input(&self) -> bool {
+        self.provider == Provider::OpenAI && self.is_openai_gpt_6_3_astra()
+    }
+
+    /// Whether this model can read a video with OpenAI's video_read tool.
+    pub fn supports_video_input(&self) -> bool {
+        self.provider == Provider::OpenAI && self.is_openai_gpt_6_3_astra()
     }
 
     /// Whether images can go inside a tool result for this model

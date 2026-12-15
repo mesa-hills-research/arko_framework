@@ -18,6 +18,7 @@ pub mod image_fit;
 pub mod image_store;
 pub mod image_tokens;
 pub mod input_limit;
+pub mod media;
 pub mod message;
 pub mod model;
 mod notice;
@@ -54,7 +55,7 @@ pub use input_limit::{
     ChatGptWindows, chatgpt_oauth_max_input_tokens, chatgpt_oauth_window,
     effective_max_input_tokens,
 };
-pub use message::{ConfigurationUpdate, Content, Image, Message, Role};
+pub use message::{ConfigurationUpdate, Content, Image, Media, Message, Role};
 pub use model::{Model, ModelPricing, Provider};
 pub use pricing::{ResidencyPricing, ScheduledPricing, ServiceTier, TierPricing};
 pub use prompt_cache::PromptCacheLifetime;

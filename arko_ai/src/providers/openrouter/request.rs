@@ -177,7 +177,7 @@ fn user_content(contents: &[&Content]) -> Value {
             .filter_map(|content| match content {
                 Content::Text(text) => Some(json!({"type": "text", "text": text})),
                 Content::Image(image) => Some(image_part(image)),
-                Content::ToolResult(_) => None,
+                Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => None,
             })
             .collect(),
     )

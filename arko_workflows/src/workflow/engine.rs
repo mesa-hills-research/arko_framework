@@ -2163,7 +2163,9 @@ fn image_load<'a>(messages: impl Iterator<Item = &'a arko_ai::Message>) -> (usiz
                 arko_ai::Content::ToolResult(result) => {
                     result.images.iter().map(|image| &image.image).collect()
                 }
-                arko_ai::Content::Text(_) => Vec::new(),
+                arko_ai::Content::Audio(_)
+                | arko_ai::Content::Video(_)
+                | arko_ai::Content::Text(_) => Vec::new(),
             };
             for image in images {
                 load.0 += 1;

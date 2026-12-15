@@ -214,6 +214,7 @@ pub(crate) fn ensure_supported_inputs(conversation: &Conversation) -> Result<(),
             conversation.model.provider, conversation.model.id
         )));
     }
+    crate::media::validate(conversation)?;
     let has_images = conversation.messages.iter().any(Message::has_images);
     if has_images && !conversation.model.supports_image_input {
         return Err(Error::UnsupportedFeature(format!(

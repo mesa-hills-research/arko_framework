@@ -24,10 +24,21 @@ impl fmt::Display for Role {
 pub enum Content {
     Text(String),
     Image(Image),
+    Audio(Media),
+    Video(Media),
     ToolResult(ToolResult),
 }
 
 impl Content {
+    /// Chooses the message part for an attachment by its media type.
+    pub fn attachment(media: Media) -> Self {
+        match media.recording_kind() {
+            Some(crate::media::Kind::Audio) => Self::Audio(media),
+            Some(crate::media::Kind::Video) => Self::Video(media),
+            None => Self::Image(media),
+        }
+    }
+
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Content::Text(text) => Some(text),
@@ -50,7 +61,10 @@ impl Content {
     }
 }
 
-/// An image in a message. Serialized as `{"Url": ..}` or `{"Base64":
+/// The original name of [`Media`] for image attachments.
+pub use Media as Image;
+
+/// Image, audio or video data in a message. Serialized as `{"Url": ..}` or `{"Base64":
 /// {"data": .., "mime_type": ..}}`. Inside
 /// [`with_image_store`](crate::image_store::with_image_store), a base64
 /// image is saved in the store and written as a reference instead.
@@ -58,7 +72,7 @@ impl Content {
 /// The base64 data is shared, so a clone of a message or a conversation
 /// holds the same bytes as the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Image {
+pub enum Media {
     Url(String),
     Base64 {
         data: std::sync::Arc<str>,
@@ -66,7 +80,7 @@ pub enum Image {
     },
 }
 
-impl Image {
+impl Media {
     pub fn new_url(url: &str) -> Self {
         Image::Url(url.to_string())
     }
@@ -329,7 +343,7 @@ impl Message {
             .map(|content| match content {
                 Content::Image(_) => 1,
                 Content::ToolResult(result) => result.images.len(),
-                Content::Text(_) => 0,
+                Content::Audio(_) | Content::Video(_) | Content::Text(_) => 0,
             })
             .sum()
     }

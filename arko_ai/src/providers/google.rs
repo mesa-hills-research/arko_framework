@@ -932,6 +932,11 @@ impl GoogleClient {
                             Content::Text(text) => {
                                 blocks.push(InteractionContentBlock::Text { text: text.clone() });
                             }
+                            Content::Audio(_) | Content::Video(_) => {
+                                return Err(Error::UnsupportedFeature(
+                                    "Gemini doesn't take audio or video here".into(),
+                                ));
+                            }
                             Content::Image(image) => {
                                 blocks.push(self.convert_image_block(image)?);
                             }
@@ -985,6 +990,11 @@ impl GoogleClient {
                                     blocks
                                         .push(InteractionContentBlock::Text { text: text.clone() });
                                 }
+                            }
+                            Content::Audio(_) | Content::Video(_) => {
+                                return Err(Error::UnsupportedFeature(
+                                    "Gemini doesn't take audio or video here".into(),
+                                ));
                             }
                             Content::Image(image) => {
                                 blocks.push(self.convert_image_block(image)?);
@@ -1131,7 +1141,7 @@ impl GoogleClient {
                     }
                     (Content::Text(text), _) => texts.push(text.as_str()),
                     (Content::Image(image), _) => images.push(self.convert_image_block(image)?),
-                    (Content::ToolResult(_), _) => {}
+                    (Content::Audio(_) | Content::Video(_) | Content::ToolResult(_), _) => {}
                 }
                 index += 1;
             }

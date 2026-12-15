@@ -120,6 +120,8 @@ impl RequestSizes {
                 }
                 Content::Text(text) => self.user_text += text.len(),
                 Content::Image(image) => self.add_image(image, count),
+                // The duration and the segments the model will read are unknown.
+                Content::Audio(_) | Content::Video(_) => {}
                 Content::ToolResult(result) => {
                     self.tool_results += result.name.len() + result.output.len();
                     for image in &result.images {

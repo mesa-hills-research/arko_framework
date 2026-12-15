@@ -3491,7 +3491,9 @@ fn holds_start(messages: &[arko_ai::Message], handle: &str) -> bool {
                 result.output.contains(&started) || result.output.contains(&queued)
             }
             arko_ai::Content::Text(text) => text.contains(&started) || text.contains(&queued),
-            arko_ai::Content::Image(_) => false,
+            arko_ai::Content::Image(_)
+            | arko_ai::Content::Audio(_)
+            | arko_ai::Content::Video(_) => false,
         })
     })
 }

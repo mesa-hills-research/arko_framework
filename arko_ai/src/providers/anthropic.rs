@@ -1194,6 +1194,11 @@ impl AnthropicClient {
                             text: text.clone(),
                         }));
                 }
+                Content::Audio(_) | Content::Video(_) => {
+                    return Err(Error::UnsupportedFeature(
+                        "Anthropic doesn't take audio or video".into(),
+                    ));
+                }
                 Content::Image(image) => {
                     converted.content.push(AnthropicContent::Image(
                         self.convert_image_to_anthropic(image)?,
