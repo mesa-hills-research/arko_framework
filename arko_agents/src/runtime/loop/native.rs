@@ -5,7 +5,7 @@
 use super::*;
 
 /// Recordings follow all the results as user content. Responses accepts
-/// audio only there. Gemini puts each one back with the call in its label.
+/// audio only there. Gemini matches each one to its call by ID.
 fn result_images(
     call: &ai::ToolCall,
     images: Vec<ToolImage>,
@@ -14,6 +14,9 @@ fn result_images(
     let mut result = Vec::new();
     for mut part in images {
         if let Some(kind) = part.image.recording_kind() {
+            if let ai::Media::Recording(file) = &mut part.image {
+                file.set_tool_call_id(call.id.as_deref().unwrap_or_default());
+            }
             part.description = ai::media::recording_label(
                 kind,
                 &call.name,

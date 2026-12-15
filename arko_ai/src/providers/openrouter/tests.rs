@@ -819,9 +819,11 @@ async fn the_recording_limit_counts_each_placeholder_and_keeps_the_newest_clips(
         "read_file",
         "Done.",
     ))]);
+    let mut video = crate::Recording::from_bytes(&[42; 300], "video/mp4").unwrap();
+    video.set_tool_call_id("abc");
     conversation.add_user_message_with_contents(vec![
-        Content::Text("Video from tool read_file, call abc: clip.mp4".into()),
-        clip("video/mp4"),
+        Content::Text("Preview of clip.mp4".into()),
+        Content::attachment(crate::Media::Recording(video)),
     ]);
     conversation.add_user_message_with_contents(vec![
         clip("audio/mpeg"),

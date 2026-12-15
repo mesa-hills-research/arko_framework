@@ -266,7 +266,6 @@ fn user_content(
     }
     let mut parts = Vec::with_capacity(contents.len());
     let (mut audio, mut video) = (0, 0);
-    let mut previous = None;
     for content in contents {
         parts.push(match content {
             Content::Text(text) => json!({"type": "text", "text": text}),
@@ -285,7 +284,7 @@ fn user_content(
                     message,
                     part: parts.len(),
                     field,
-                    name: crate::media::recording_name(file, position, previous, results),
+                    name: crate::media::recording_name(file, position, results),
                     file: file.clone(),
                 });
                 input
@@ -295,7 +294,6 @@ fn user_content(
             }
             Content::ToolResult(_) => continue,
         });
-        previous = content.as_text();
     }
     Ok(Value::Array(parts))
 }

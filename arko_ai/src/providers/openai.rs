@@ -2825,7 +2825,6 @@ impl OpenAIClient {
             _ => {
                 let mut items = Vec::new();
                 let (mut audio, mut video) = (0, 0);
-                let mut previous = None;
                 for part in contents {
                     items.push(match part {
                         Content::Text(text) if role == "assistant" => {
@@ -2840,8 +2839,7 @@ impl OpenAIClient {
                             } else {
                                 &mut video
                             };
-                            let name =
-                                crate::media::recording_name(file, position, previous, results);
+                            let name = crate::media::recording_name(file, position, results);
                             OpenAIContentItem::Recording {
                                 file: file.clone(),
                                 name,
@@ -2852,7 +2850,6 @@ impl OpenAIClient {
                         }
                         Content::ToolResult(_) => continue,
                     });
-                    previous = part.as_text();
                 }
                 Some(OpenAIContent::Array(items))
             }

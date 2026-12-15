@@ -108,8 +108,7 @@ impl Kind {
     }
 }
 
-/// Labels a tool recording placed after the turn's results. Gemini uses this
-/// label to send the recording with the call that returned it.
+/// Labels a recording for models that receive it after the turn's results.
 pub fn recording_label(kind: Kind, tool: &str, call_id: &str, description: &str) -> String {
     let name = match kind {
         Kind::Audio => "Audio",
@@ -185,26 +184,37 @@ pub(crate) async fn encode(file: &crate::Recording, mut prefix: String) -> Resul
     .map_err(|error| Error::InvalidRequest(format!("Couldn't encode the recording. {error}")))
 }
 
+/// The last matching result owns the recording. An empty ID marks a tool
+/// that omitted its ID. An untagged clip belongs to the user.
+pub(crate) fn recording_result<'a>(
+    results: &'a crate::Message,
+    file: &crate::Recording,
+) -> Option<(usize, &'a crate::ToolResult)> {
+    let id = file.tool_call_id()?;
+    results
+        .content
+        .iter()
+        .filter_map(Content::as_tool_result)
+        .enumerate()
+        .filter(|(_, result)| result.call_id.as_deref().unwrap_or_default() == id)
+        .last()
+}
+
 /// Identify a clip in an omission notice without logging a file path or
-/// text from the prompt. A tool label must match a call in this turn.
+/// text from the prompt.
 pub(crate) fn recording_name(
     file: &crate::Recording,
     position: &mut usize,
-    label: Option<&str>,
     results: Option<&crate::Message>,
 ) -> String {
-    let (kind, name) = if file.mime_type().starts_with("audio/") {
-        (Kind::Audio, "Audio")
+    let name = if file.mime_type().starts_with("audio/") {
+        "Audio"
     } else {
-        (Kind::Video, "Video")
+        "Video"
     };
-    if let (Some(label), Some(results)) = (label, results) {
-        for result in results.content.iter().filter_map(Content::as_tool_result) {
-            let id = result.call_id.as_deref().unwrap_or("unidentified");
-            if label.starts_with(&recording_label(kind, &result.name, id, "")) {
-                return format!("{name} from tool {}, call {id}", result.name);
-            }
-        }
+    if let Some((_, result)) = results.and_then(|message| recording_result(message, file)) {
+        let id = result.call_id.as_deref().unwrap_or("unidentified");
+        return format!("{name} from tool {}, call {id}", result.name);
     }
     *position += 1;
     let size = match file.len() {
