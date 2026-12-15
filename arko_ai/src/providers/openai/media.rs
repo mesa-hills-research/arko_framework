@@ -13,6 +13,8 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
+mod duration;
+
 const FILE_LIFETIME: u64 = 86400;
 const MAX_INLINE: usize = 512 << 20;
 
@@ -23,8 +25,9 @@ pub(super) fn check_video_route(
 ) -> Result<(), Error> {
     if !conversation
         .messages
-        .last()
-        .into_iter()
+        .iter()
+        .rev()
+        .take_while(|message| message.role != Role::Assistant)
         .flat_map(|m| &m.content)
         .any(|part| matches!(part, Content::Video(_)))
     {
@@ -155,7 +158,6 @@ impl Budget {
 }
 
 // WAV stores its byte rate and data length in separate, even-padded chunks.
-// The provider measures compressed formats after decoding them.
 fn wav_seconds(bytes: &[u8]) -> Option<f64> {
     if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
         return None;
@@ -194,11 +196,14 @@ async fn inline_audio(file: &Recording, name: &str, budget: &mut Budget) -> Resu
     }
     let bytes = file.read().await?;
     let pcm = mime == "audio/pcm";
-    let seconds = if pcm {
-        Some(bytes.len() as f64 / (2 * PCM_SAMPLE_RATE) as f64)
-    } else {
-        wav_seconds(&bytes)
-    };
+    // Variable-rate audio may need a pass over all the frame headers.
+    let format = mime.to_owned();
+    let (bytes, seconds) = tokio::task::spawn_blocking(move || {
+        let seconds = duration::seconds(&format, &bytes);
+        (bytes, seconds)
+    })
+    .await
+    .map_err(|err| Error::ApiError(err.to_string()))?;
     if let Some(seconds) = seconds {
         if seconds > 1200.0 {
             return Err(Error::InvalidRequest(
@@ -209,6 +214,10 @@ async fn inline_audio(file: &Recording, name: &str, budget: &mut Budget) -> Resu
         if next.audio(0, (seconds * 48000.0).ceil() as usize).is_err() {
             return Ok(omission(name, "64 MiB decoded audio"));
         }
+    } else {
+        log::warn!(
+            "Couldn't measure the duration of {name} ({mime}). OpenAI will check its duration and decoded size."
+        );
     }
     *budget = next;
     let url = tokio::task::spawn_blocking(move || {
@@ -433,6 +442,47 @@ impl OpenAIClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_follow_up_instruction_does_not_hide_a_new_video() {
+        let mut conversation = Conversation::new(crate::Model::openai_gpt_6_3_astra());
+        conversation.add_user_message_with_contents(vec![Content::Video(crate::Media::Recording(
+            Recording::from_bytes(b"clip", "video/mp4").unwrap(),
+        ))]);
+        conversation.add_user_message("Describe this clip.");
+        let config = GenerationConfig::default();
+        assert!(check_video_route(&conversation, &config, true).is_err());
+        conversation
+            .add_assistant_message("A field.")
+            .add_user_message("Go on.");
+        assert!(check_video_route(&conversation, &config, true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn compressed_audio_counts_towards_both_limits() {
+        let clip = |seconds: u32| {
+            let mut bytes = b"\0\0\0$moov\0\0\0\x1cmvhd".to_vec();
+            bytes.extend([0; 12]);
+            bytes.extend(1000u32.to_be_bytes());
+            bytes.extend((seconds * 1000).to_be_bytes());
+            Recording::from_bytes(&bytes, "audio/mp4").unwrap()
+        };
+        let mut budget = Budget::default();
+        let error = inline_audio(&clip(1201), "clip", &mut budget)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("20 minutes"));
+        assert_eq!(
+            inline_audio(&clip(1200), "new", &mut budget).await.unwrap()["type"],
+            "input_audio"
+        );
+        assert_eq!(budget.audio, 1200 * 48_000);
+        assert_eq!(
+            inline_audio(&clip(200), "old", &mut budget).await.unwrap(),
+            omission("old", "64 MiB decoded audio")
+        );
+        assert_eq!(budget.audio, 1200 * 48_000);
+    }
 
     #[test]
     fn request_limits_count_each_clip_and_inline_images() {
