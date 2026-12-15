@@ -771,16 +771,13 @@ fn recordings_are_refused_if_the_catalog_or_format_does_not_allow_them() {
 async fn recording_limit_includes_base64_and_request_overhead_before_reading_files() {
     let model = catalog_client().model(GEMINI).unwrap();
     let mut conversation = Conversation::new(model);
-    // Together these two files would fill 100 MB before adding the prompt or JSON.
-    for mime in ["audio/mpeg", "video/mp4"] {
-        let file = serde_json::from_value(json!({
-            "sha256": "a".repeat(64), "mime_type": mime, "bytes": 37_500_000,
-        }))
-        .unwrap();
-        conversation.add_user_message_with_contents(vec![Content::attachment(
-            crate::Media::Recording(file),
-        )]);
-    }
+    // The latest clip alone fills 100 MB before adding the prompt or JSON.
+    let file = serde_json::from_value(json!({
+        "sha256": "a".repeat(64), "mime_type": "video/mp4", "bytes": 75_000_000,
+    }))
+    .unwrap();
+    conversation
+        .add_user_message_with_contents(vec![Content::Video(crate::Media::Recording(file))]);
     let mut request = client()
         .build_request(&conversation, &GenerationConfig::default())
         .unwrap();
@@ -791,6 +788,57 @@ async fn recording_limit_includes_base64_and_request_overhead_before_reading_fil
         error.contains("100000000") && error.contains(&size.to_string()),
         "{error}"
     );
+
+    // A later message can proceed without it, even if the file is gone.
+    conversation.add_user_message("Instead, answer without the clip.");
+    let request = client()
+        .build_request(&conversation, &GenerationConfig::default())
+        .unwrap();
+    let body: Value = serde_json::from_slice(&request.encode().await.unwrap()).unwrap();
+    assert_eq!(
+        body["messages"][0]["content"][0],
+        json!({"type":"text", "text":crate::media::OMITTED_RECORDING})
+    );
+    assert!(matches!(
+        conversation.messages[0].content[0],
+        Content::Video(_)
+    ));
+}
+
+#[tokio::test]
+async fn the_recording_limit_counts_each_placeholder_and_keeps_the_newest_clips() {
+    let model = catalog_client().model(GEMINI).unwrap();
+    let mut conversation = Conversation::new(model);
+    let clip = |mime| {
+        Content::attachment(crate::Media::Recording(
+            crate::Recording::from_bytes(&[42; 300], mime).unwrap(),
+        ))
+    };
+    conversation.add_user_message_with_contents(vec![clip("video/mp4")]);
+    conversation.add_user_message_with_contents(vec![
+        clip("audio/mpeg"),
+        Content::Text("Compare these.".into()),
+        clip("video/mp4"),
+    ]);
+    let request = client()
+        .build_request(&conversation, &GenerationConfig::default())
+        .unwrap();
+    let mut expected: Value =
+        serde_json::from_slice(&request.clone().encode().await.unwrap()).unwrap();
+    let omitted = json!({"type":"text", "text":crate::media::OMITTED_RECORDING});
+    expected["messages"][0]["content"][0] = omitted.clone();
+    let limit = serde_json::to_vec(&expected).unwrap().len() as u64;
+    let mut exact = request.clone();
+    exact.fit_recordings(limit).unwrap();
+    let bytes = exact.encode().await.unwrap();
+    assert_eq!(bytes.len() as u64, limit);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+
+    let mut over = request;
+    over.fit_recordings(limit - 1).unwrap();
+    expected["messages"][1]["content"][0] = omitted;
+    let bytes = over.encode().await.unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
 }
 
 #[tokio::test]

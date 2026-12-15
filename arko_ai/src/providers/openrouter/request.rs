@@ -49,37 +49,68 @@ pub(crate) struct PreparedRequest {
 #[derive(Debug, Clone)]
 struct PendingRecording {
     message: usize,
-    pointer: String,
+    part: usize,
+    field: &'static str,
     file: Recording,
 }
 
+impl PendingRecording {
+    fn part_mut<'a>(&self, messages: &'a mut [Value]) -> Result<&'a mut Value, Error> {
+        messages
+            .get_mut(self.message)
+            .and_then(|message| message.get_mut("content"))
+            .and_then(|content| content.get_mut(self.part))
+            .ok_or_else(|| invalid("Missing OpenRouter recording part.".into()))
+    }
+}
+
 impl PreparedRequest {
-    /// Reads the files only after all model and request checks pass.
-    pub(super) async fn encode(mut self) -> Result<Vec<u8>, Error> {
-        if self.recordings.is_empty() {
-            return Ok(serde_json::to_vec(&self.body)?);
-        }
-        // At this point the body includes every field except the base64 strings.
-        let limit = crate::media::OPENROUTER_REQUEST_BYTES;
-        let size = serde_json::to_vec(&self.body)?.len() as u64
+    /// Omit the oldest recordings from this request until the newest fit.
+    /// The body already includes every field except the base64 strings.
+    pub(super) fn fit_recordings(&mut self, limit: u64) -> Result<(), Error> {
+        let mut size = serde_json::to_vec(&self.body)?.len() as u64
             + self
                 .recordings
                 .iter()
                 .map(|part| crate::media::encoded_len(&part.file))
                 .sum::<u64>();
-        if size > limit as u64 {
-            return Err(invalid(format!(
-                "The OpenRouter request is {size} bytes. Arko limits requests with recordings to {limit} bytes."
-            )));
+        if size <= limit {
+            return Ok(());
         }
+        let omitted = json!({"type":"text", "text":crate::media::OMITTED_RECORDING});
+        let placeholder_size = serde_json::to_vec(&omitted)?.len() as u64;
+        for (index, pending) in self.recordings.iter().enumerate() {
+            // Refuse a new clip that won't fit even on its own. A later
+            // text-only turn can still proceed without it.
+            if index + 1 == self.recordings.len() && pending.message + 1 == self.body.messages.len()
+            {
+                break;
+            }
+            let part = pending.part_mut(&mut self.body.messages)?;
+            size -=
+                serde_json::to_vec(part)?.len() as u64 + crate::media::encoded_len(&pending.file);
+            *part = omitted.clone();
+            size += placeholder_size;
+            if size <= limit {
+                self.recordings.drain(..=index);
+                return Ok(());
+            }
+        }
+        Err(invalid(format!(
+            "The OpenRouter request is {size} bytes. Arko limits requests with recordings to {limit} bytes. Use a shorter clip or prompt."
+        )))
+    }
+
+    /// Reads the files only after all model and request checks pass.
+    pub(super) async fn encode(mut self) -> Result<Vec<u8>, Error> {
+        if self.recordings.is_empty() {
+            return Ok(serde_json::to_vec(&self.body)?);
+        }
+        self.fit_recordings(crate::media::OPENROUTER_REQUEST_BYTES as u64)?;
         for pending in self.recordings {
-            let Some(Value::String(data)) = self
-                .body
-                .messages
-                .get_mut(pending.message)
-                .and_then(|message| message.pointer_mut(&pending.pointer))
-            else {
-                return Err(invalid("Missing OpenRouter recording part.".into()));
+            let part = pending.part_mut(&mut self.body.messages)?;
+            let Some(Value::String(data)) = part.pointer_mut(pending.field) else {
+                return Err(invalid("Missing OpenRouter recording data.".into()));
             };
             *data = crate::media::encode(&pending.file, std::mem::take(data)).await?;
         }
@@ -234,13 +265,14 @@ fn user_content(
                     invalid(format!("Unsupported OpenRouter recording format {mime}"))
                 })?;
                 let (field, input) = if mime.starts_with("audio/") {
-                    ("input_audio/data", json!({"type":"input_audio", "input_audio":{"format":format, "data":""}}))
+                    ("/input_audio/data", json!({"type":"input_audio", "input_audio":{"format":format, "data":""}}))
                 } else {
-                    ("video_url/url", json!({"type":"video_url", "video_url":{"url":format!("data:{format};base64,")}}))
+                    ("/video_url/url", json!({"type":"video_url", "video_url":{"url":format!("data:{format};base64,")}}))
                 };
                 recordings.push(PendingRecording {
                     message,
-                    pointer: format!("/content/{}/{field}", parts.len()),
+                    part: parts.len(),
+                    field,
                     file: file.clone(),
                 });
                 input

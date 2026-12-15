@@ -2079,8 +2079,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_recording_requests_share_one_upload_and_wait_for_active() {
-        // The base64 alone fits in 20 MB, but the rest of the request puts it over.
-        const SIZE: usize = 14_999_999;
+        // Each turn fits inline. Together they exceed 20 MB, so only the
+        // larger recording needs an upload.
+        const SIZE: usize = 14_990_000;
+        const AUDIO_REPEATS: usize = 4_000;
         let video = tokio::task::spawn_blocking(|| {
             Recording::from_bytes(&vec![42; SIZE], "video/quicktime").unwrap()
         })
@@ -2105,7 +2107,7 @@ mod tests {
                 "x-goog-api-key: test",
                 "x-goog-upload-protocol: resumable",
                 "x-goog-upload-command: start",
-                "x-goog-upload-header-content-length: 14999999",
+                "x-goog-upload-header-content-length: 14990000",
                 "x-goog-upload-header-content-type: video/mov",
             ] {
                 assert!(start.lines().any(|line| line == header), "{start}");
@@ -2144,7 +2146,7 @@ mod tests {
                 assert_eq!(
                     body["input"],
                     json!([
-                        {"type":"user_input", "content":[{"type":"audio", "mime_type":"audio/wav", "data":"QUJD"}]},
+                        {"type":"user_input", "content":[{"type":"audio", "mime_type":"audio/wav", "data":"QUJD".repeat(AUDIO_REPEATS)}]},
                         {"type":"function_result", "call_id":"a", "name":"read_file", "result":[
                             {"type":"text", "text":"Video from tool read_file, call a: clip.mov"},
                             {"type":"video", "mime_type":"video/mov", "uri":"https://example.org/files/file"}
@@ -2155,7 +2157,8 @@ mod tests {
             assert_eq!(streamed, 1);
         };
         let mut conversation = Conversation::new(Model::google_gemini_4_argon());
-        conversation.add_user_message_with_contents(vec![recording("audio/wav")]);
+        let audio = Recording::from_bytes(&b"ABC".repeat(AUDIO_REPEATS), "audio/wav").unwrap();
+        conversation.add_user_message_with_contents(vec![Content::Audio(Media::Recording(audio))]);
         conversation.add_user_message_with_contents(vec![
             Content::ToolResult(crate::ToolResult::new(Some("a".into()), "read_file", "")),
             Content::Text("Video from tool read_file, call a: clip.mov".into()),

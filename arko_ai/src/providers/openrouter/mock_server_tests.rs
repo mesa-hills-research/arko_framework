@@ -146,6 +146,14 @@ async fn recordings_use_the_loaded_catalog_for_a_plain_slug() {
         ]).await;
         let client = client(&url);
         let mut conversation = conversation("example/chat");
+        // Each earlier file fills the 100 MB budget before counting the
+        // prompt. Omit both without trying to open their missing files.
+        for mime in ["audio/mpeg", "video/mp4"] {
+            let file = serde_json::from_value(json!({
+                "sha256":"a".repeat(64), "mime_type":mime, "bytes":74_999_999,
+            })).unwrap();
+            conversation.add_user_message_with_contents(vec![Content::attachment(Media::Recording(file))]);
+        }
         conversation.add_user_message_with_contents(vec![
             Content::Audio(Media::Recording(Recording::from_bytes(b"ABC", "audio/wav").unwrap())),
             Content::Video(Media::Recording(Recording::from_bytes(b"DEF", "video/mp4").unwrap())),
@@ -159,7 +167,12 @@ async fn recordings_use_the_loaded_catalog_for_a_plain_slug() {
         let requests = server.await.unwrap();
         assert!(requests[0].head.starts_with("get /api/v1/models "));
         for request in &requests[1..] {
-            assert_eq!(request.body["messages"][1]["content"], json!([
+            for index in [1, 2] {
+                assert_eq!(request.body["messages"][index]["content"], json!([
+                    {"type":"text", "text":crate::media::OMITTED_RECORDING}
+                ]));
+            }
+            assert_eq!(request.body["messages"][3]["content"], json!([
                 {"type":"input_audio", "input_audio":{"data":"QUJD", "format":"wav"}},
                 {"type":"video_url", "video_url":{"url":"data:video/mp4;base64,REVG"}}
             ]));

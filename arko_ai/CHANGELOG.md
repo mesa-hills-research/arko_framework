@@ -14,7 +14,8 @@ Use `Content::attachment` with a `Media::Recording` to send audio or video.
   largest recordings to the Files API and waits for Google to process them. Google keeps
   uploads for 48 hours. The same client can reuse them for 47 hours.
 - OpenRouter accepts audio and video when the model's catalog entry lists those inputs.
-  Arko limits requests with recordings to 100 MB including base64 data.
+  If a request exceeds 100 MB including base64 data, Arko replaces the oldest recordings
+  with text in the request. The conversation keeps the originals.
 
 ## 0.5.2 (2026-12-14)
 
