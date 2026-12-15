@@ -135,6 +135,40 @@ async fn timed<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 #[tokio::test]
+async fn recordings_use_the_loaded_catalog_for_a_plain_slug() {
+    use crate::{Content, Media, Recording};
+    timed(async {
+        let models = json!({"data":[{"id":"example/chat", "architecture":{"input_modalities":["text", "video", "audio"]}}]});
+        let (url, server) = serve(vec![
+            reply(200, models.to_string()),
+            reply(200, completion("ok")),
+            reply(200, "data: [DONE]\n\n"),
+        ]).await;
+        let client = client(&url);
+        let mut conversation = conversation("example/chat");
+        conversation.add_user_message_with_contents(vec![
+            Content::Audio(Media::Recording(Recording::from_bytes(b"ABC", "audio/wav").unwrap())),
+            Content::Video(Media::Recording(Recording::from_bytes(b"DEF", "video/mp4").unwrap())),
+        ]);
+        let config = GenerationConfig::default();
+        let error = client.generate_text(&conversation, &config).await.unwrap_err();
+        assert!(matches!(error, Error::UnsupportedFeature(_)));
+        client.fetch_models().await.unwrap();
+        client.generate_text(&conversation, &config).await.unwrap();
+        drop(client.generate_stream(&conversation, &config).await.unwrap());
+        let requests = server.await.unwrap();
+        assert!(requests[0].head.starts_with("get /api/v1/models "));
+        for request in &requests[1..] {
+            assert_eq!(request.body["messages"][1]["content"], json!([
+                {"type":"input_audio", "input_audio":{"data":"QUJD", "format":"wav"}},
+                {"type":"video_url", "video_url":{"url":"data:video/mp4;base64,REVG"}}
+            ]));
+        }
+        assert_eq!(requests[2].body["stream"], true);
+    }).await;
+}
+
+#[tokio::test]
 async fn requests_carry_only_the_key_and_no_attribution_by_default() {
     timed(async {
         let (url, server) = serve(vec![reply(200, completion("ok"))]).await;

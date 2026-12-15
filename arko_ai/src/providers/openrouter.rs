@@ -230,7 +230,11 @@ impl OpenRouterClient {
         Err(openrouter_error(Some(status), retry_after, &body))
     }
 
-    async fn send_chat(&self, prepared: &PreparedRequest) -> Result<reqwest::Response, Error> {
+    async fn send_chat(
+        &self,
+        prepared: PreparedRequest,
+        config: &GenerationConfig,
+    ) -> Result<(reqwest::Response, ResponseContext), Error> {
         let url = match self
             .base_url_for
             .as_ref()
@@ -252,8 +256,13 @@ impl OpenRouterClient {
         if !prepared.anthropic_betas.is_empty() {
             builder = builder.header("x-anthropic-beta", prepared.anthropic_betas.join(","));
         }
-        let response = builder.json(&prepared.body).send().await?;
-        Self::check_status(response).await
+        let context = ResponseContext::new(
+            prepared.model.clone(),
+            config.clone(),
+            prepared.body.models.is_some(),
+        );
+        let response = builder.body(prepared.encode().await?).send().await?;
+        Ok((Self::check_status(response).await?, context))
     }
 }
 
@@ -371,13 +380,8 @@ impl ProviderClient for OpenRouterClient {
         config: &GenerationConfig,
     ) -> Result<GenerationResponse, Error> {
         let prepared = self.build_request(conversation, config)?;
-        let response = self.send_chat(&prepared).await?;
-        let body = response.text().await?;
-        let fallbacks = prepared.body.models.is_some();
-        response::parse_response(
-            &body,
-            &ResponseContext::new(prepared.model, config.clone(), fallbacks),
-        )
+        let (response, context) = self.send_chat(prepared, config).await?;
+        response::parse_response(&response.text().await?, &context)
     }
 
     async fn generate_stream(
@@ -387,9 +391,7 @@ impl ProviderClient for OpenRouterClient {
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
         let mut prepared = self.build_request(conversation, config)?;
         prepared.body.stream = Some(true);
-        let response = self.send_chat(&prepared).await?;
-        let fallbacks = prepared.body.models.is_some();
-        let context = ResponseContext::new(prepared.model, config.clone(), fallbacks);
+        let (response, context) = self.send_chat(prepared, config).await?;
         Ok(super::idle::parse_with_idle_timeout(
             response.bytes_stream(),
             self.stream_idle_timeout,
