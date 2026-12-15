@@ -14,6 +14,8 @@ struct Reference {
     sha256: String,
     mime_type: String,
     bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -32,7 +34,8 @@ impl Drop for Snapshot {
 
 /// A recording backed by a private file. Clones share the file. Use
 /// [`crate::image_store::with_image_store`] with a recording directory to
-/// save and restore conversations. Only the digest, size and type go in JSON.
+/// save and restore conversations. JSON holds the digest, size, type, and
+/// the ID of the tool call that returned the recording, if any.
 #[derive(Debug, Clone)]
 pub struct Recording {
     reference: Reference,
@@ -114,6 +117,7 @@ impl Recording {
                 sha256: format!("{:x}", hash.finalize()),
                 mime_type: mime_type.to_owned(),
                 bytes,
+                tool_call_id: None,
             },
             source: Some(Arc::new(source)),
         })
@@ -130,6 +134,16 @@ impl Recording {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Records the provider's call ID so an attachment sent after tool
+    /// results can be matched to its own result, regardless of its label.
+    pub fn set_tool_call_id(&mut self, call_id: &str) {
+        self.reference.tool_call_id = Some(call_id.to_owned());
+    }
+
+    pub fn tool_call_id(&self) -> Option<&str> {
+        self.reference.tool_call_id.as_deref()
+    }
+
     pub fn mime_type(&self) -> &str {
         &self.reference.mime_type
     }
@@ -263,5 +277,23 @@ impl<'de> Deserialize<'de> for Recording {
             })
         });
         Ok(Self { reference, source })
+    }
+}
+
+#[test]
+fn recordings_remember_their_own_call_without_changing_the_shared_file() {
+    let original = Recording::from_bytes(b"clip", "video/mp4").unwrap();
+    let mut result = original.clone();
+    result.set_tool_call_id("read-1");
+    assert_eq!(original.sha256(), result.sha256());
+    assert_eq!(original.tool_call_id(), None);
+    for file in [original, result] {
+        let json = serde_json::to_value(&file).unwrap();
+        assert_eq!(
+            json.get("tool_call_id").is_some(),
+            file.tool_call_id().is_some()
+        );
+        let restored = serde_json::from_value::<Recording>(json).unwrap();
+        assert_eq!(restored.tool_call_id(), file.tool_call_id());
     }
 }
