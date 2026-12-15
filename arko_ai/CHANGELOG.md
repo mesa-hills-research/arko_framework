@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2 (2026-12-14)
+
+### ChatGPT OAuth
+
+- `Daybreak::set_for_model` turns Daybreak on or off for one OpenAI model. `set_enabled` sets
+  the default for models without their own setting. `enabled_for` gives a model's choice and
+  `model_settings` lists the exceptions. `LLMClient::daybreak_models` lists the models offering
+  Daybreak on the ChatGPT login the next request would use.
+
 ## 0.5.1 (2026-12-11)
 
 ### Models
