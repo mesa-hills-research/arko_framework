@@ -167,9 +167,9 @@ async fn recordings_use_the_loaded_catalog_for_a_plain_slug() {
         let requests = server.await.unwrap();
         assert!(requests[0].head.starts_with("get /api/v1/models "));
         for request in &requests[1..] {
-            for index in [1, 2] {
+            for (index, kind) in [(1, "Audio"), (2, "Video")] {
                 assert_eq!(request.body["messages"][index]["content"], json!([
-                    {"type":"text", "text":crate::media::OMITTED_RECORDING}
+                    {"type":"text", "text":format!("[{kind} clip 1 in this message (75 MB) left out because the request would exceed the 100 MB limit Arko sets for OpenRouter.]")}
                 ]));
             }
             assert_eq!(request.body["messages"][3]["content"], json!([

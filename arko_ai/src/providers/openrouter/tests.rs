@@ -797,7 +797,7 @@ async fn recording_limit_includes_base64_and_request_overhead_before_reading_fil
     let body: Value = serde_json::from_slice(&request.encode().await.unwrap()).unwrap();
     assert_eq!(
         body["messages"][0]["content"][0],
-        json!({"type":"text", "text":crate::media::OMITTED_RECORDING})
+        json!({"type":"text", "text":"[Video clip 1 in this message (75 MB) left out because the request would exceed the 100 MB limit Arko sets for OpenRouter.]"})
     );
     assert!(matches!(
         conversation.messages[0].content[0],
@@ -814,8 +814,17 @@ async fn the_recording_limit_counts_each_placeholder_and_keeps_the_newest_clips(
             crate::Recording::from_bytes(&[42; 300], mime).unwrap(),
         ))
     };
-    conversation.add_user_message_with_contents(vec![clip("video/mp4")]);
+    conversation.add_user_message_with_contents(vec![Content::ToolResult(ToolResult::new(
+        Some("abc".into()),
+        "read_file",
+        "Done.",
+    ))]);
     conversation.add_user_message_with_contents(vec![
+        Content::Text("Video from tool read_file, call abc: clip.mp4".into()),
+        clip("video/mp4"),
+    ]);
+    conversation.add_user_message_with_contents(vec![
+        clip("audio/mpeg"),
         clip("audio/mpeg"),
         Content::Text("Compare these.".into()),
         clip("video/mp4"),
@@ -825,8 +834,8 @@ async fn the_recording_limit_counts_each_placeholder_and_keeps_the_newest_clips(
         .unwrap();
     let mut expected: Value =
         serde_json::from_slice(&request.clone().encode().await.unwrap()).unwrap();
-    let omitted = json!({"type":"text", "text":crate::media::OMITTED_RECORDING});
-    expected["messages"][0]["content"][0] = omitted.clone();
+    let omitted = |name: &str| json!({"type":"text", "text":format!("[{name} left out because the request would exceed the 100 MB limit Arko sets for OpenRouter.]")});
+    expected["messages"][1]["content"][1] = omitted("Video from tool read_file, call abc");
     let limit = serde_json::to_vec(&expected).unwrap().len() as u64;
     let mut exact = request.clone();
     exact.fit_recordings(limit).unwrap();
@@ -834,11 +843,17 @@ async fn the_recording_limit_counts_each_placeholder_and_keeps_the_newest_clips(
     assert_eq!(bytes.len() as u64, limit);
     assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
 
-    let mut over = request;
-    over.fit_recordings(limit - 1).unwrap();
-    expected["messages"][1]["content"][0] = omitted;
-    let bytes = over.encode().await.unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    for index in 0..2 {
+        let mut over = request.clone();
+        let limit = serde_json::to_vec(&expected).unwrap().len() as u64;
+        over.fit_recordings(limit - 1).unwrap();
+        expected["messages"][2]["content"][index] = omitted(&format!(
+            "Audio clip {} in this message (300 bytes)",
+            index + 1,
+        ));
+        let bytes = over.encode().await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+    }
 }
 
 #[tokio::test]

@@ -51,6 +51,7 @@ struct PendingRecording {
     message: usize,
     part: usize,
     field: &'static str,
+    name: String,
     file: Recording,
 }
 
@@ -77,8 +78,7 @@ impl PreparedRequest {
         if size <= limit {
             return Ok(());
         }
-        let omitted = json!({"type":"text", "text":crate::media::OMITTED_RECORDING});
-        let placeholder_size = serde_json::to_vec(&omitted)?.len() as u64;
+        let mut notices = Vec::new();
         for (index, pending) in self.recordings.iter().enumerate() {
             // Refuse a new clip that won't fit even on its own. A later
             // text-only turn can still proceed without it.
@@ -89,10 +89,18 @@ impl PreparedRequest {
             let part = pending.part_mut(&mut self.body.messages)?;
             size -=
                 serde_json::to_vec(part)?.len() as u64 + crate::media::encoded_len(&pending.file);
-            *part = omitted.clone();
-            size += placeholder_size;
+            let notice = format!(
+                "[{} left out because the request would exceed the 100 MB limit Arko sets for OpenRouter.]",
+                pending.name
+            );
+            *part = json!({"type":"text", "text":notice});
+            size += serde_json::to_vec(part)?.len() as u64;
+            notices.push(notice);
             if size <= limit {
                 self.recordings.drain(..=index);
+                for notice in notices {
+                    log::warn!("{notice}");
+                }
                 return Ok(());
             }
         }
@@ -245,9 +253,42 @@ fn image_part(image: &Image) -> Result<Value, Error> {
     Ok(json!({"type": "image_url", "image_url": {"url": url}}))
 }
 
+/// Identify a clip in an omission notice without logging a file path or
+/// text from the prompt. A tool label must match a call in this turn.
+fn recording_name(
+    file: &Recording,
+    position: &mut usize,
+    label: Option<&str>,
+    results: Option<&Message>,
+) -> String {
+    use crate::media::{Kind, recording_label};
+    let (kind, name) = if file.mime_type().starts_with("audio/") {
+        (Kind::Audio, "Audio")
+    } else {
+        (Kind::Video, "Video")
+    };
+    if let (Some(label), Some(results)) = (label, results) {
+        for result in results.content.iter().filter_map(Content::as_tool_result) {
+            let id = result.call_id.as_deref().unwrap_or("unidentified");
+            if label.starts_with(&recording_label(kind, &result.name, id, "")) {
+                return format!("{name} from tool {}, call {id}", result.name);
+            }
+        }
+    }
+    *position += 1;
+    let size = match file.len() {
+        1 => "1 byte".into(),
+        bytes @ ..1000 => format!("{bytes} bytes"),
+        bytes @ ..1_000_000 => format!("{} kB", (bytes + 500) / 1000),
+        bytes => format!("{} MB", (bytes + 500_000) / 1_000_000),
+    };
+    format!("{name} clip {position} in this message ({size})")
+}
+
 /// User content is a plain string for a single text part, otherwise parts.
 fn user_content(
     contents: &[&Content],
+    results: Option<&Message>,
     message: usize,
     recordings: &mut Vec<PendingRecording>,
 ) -> Result<Value, Error> {
@@ -255,6 +296,8 @@ fn user_content(
         return Ok(Value::String(text.clone()));
     }
     let mut parts = Vec::with_capacity(contents.len());
+    let (mut audio, mut video) = (0, 0);
+    let mut previous = None;
     for content in contents {
         parts.push(match content {
             Content::Text(text) => json!({"type": "text", "text": text}),
@@ -264,15 +307,16 @@ fn user_content(
                 let format = crate::media::openrouter_format(mime).ok_or_else(|| {
                     invalid(format!("Unsupported OpenRouter recording format {mime}"))
                 })?;
-                let (field, input) = if mime.starts_with("audio/") {
-                    ("/input_audio/data", json!({"type":"input_audio", "input_audio":{"format":format, "data":""}}))
+                let (position, field, input) = if mime.starts_with("audio/") {
+                    (&mut audio, "/input_audio/data", json!({"type":"input_audio", "input_audio":{"format":format, "data":""}}))
                 } else {
-                    ("/video_url/url", json!({"type":"video_url", "video_url":{"url":format!("data:{format};base64,")}}))
+                    (&mut video, "/video_url/url", json!({"type":"video_url", "video_url":{"url":format!("data:{format};base64,")}}))
                 };
                 recordings.push(PendingRecording {
                     message,
                     part: parts.len(),
                     field,
+                    name: recording_name(file, position, previous, results),
                     file: file.clone(),
                 });
                 input
@@ -282,6 +326,7 @@ fn user_content(
             }
             Content::ToolResult(_) => continue,
         });
+        previous = content.as_text();
     }
     Ok(Value::Array(parts))
 }
@@ -412,7 +457,12 @@ fn convert_messages(
                     .iter()
                     .any(|content| content.as_tool_result().is_some());
                 if !rest.is_empty() || !had_results {
-                    let content = user_content(&rest, messages.len(), recordings)?;
+                    let results = if had_results {
+                        Some(message)
+                    } else {
+                        conversation.messages[..position].last()
+                    };
+                    let content = user_content(&rest, results, messages.len(), recordings)?;
                     messages.push(json!({"role": "user", "content": content}));
                 }
             }
