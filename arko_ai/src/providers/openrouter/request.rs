@@ -90,8 +90,9 @@ impl PreparedRequest {
             size -=
                 serde_json::to_vec(part)?.len() as u64 + crate::media::encoded_len(&pending.file);
             let notice = format!(
-                "[{} left out because the request would exceed the 100 MB limit Arko sets for OpenRouter.]",
-                pending.name
+                "[{} left out because the request would exceed the {} MB limit Arko sets for OpenRouter.]",
+                pending.name,
+                crate::media::OPENROUTER_REQUEST_BYTES / 1_000_000,
             );
             *part = json!({"type":"text", "text":notice});
             size += serde_json::to_vec(part)?.len() as u64;
