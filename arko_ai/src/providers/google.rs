@@ -673,14 +673,19 @@ impl GoogleClient {
         }
         let mut recordings = Vec::new();
         for step in &mut request.input {
-            if let InteractionInputStep::UserInput { content } = step {
-                for block in content {
-                    if let InteractionContentBlock::Audio(recording)
-                    | InteractionContentBlock::Video(recording) = block
-                    {
-                        size += crate::media::encoded_len(&recording.file);
-                        recordings.push(recording);
-                    }
+            let (InteractionInputStep::UserInput { content }
+            | InteractionInputStep::FunctionResult {
+                result: content, ..
+            }) = step
+            else {
+                continue;
+            };
+            for block in content {
+                if let InteractionContentBlock::Audio(recording)
+                | InteractionContentBlock::Video(recording) = block
+                {
+                    size += crate::media::encoded_len(&recording.file);
+                    recordings.push(recording);
                 }
             }
         }
@@ -1104,14 +1109,20 @@ impl GoogleClient {
                             .to_string(),
                     ));
                 }
-                Role::User if inline && has_tool_results(message) && !has_recordings(message) => {
+                Role::User
+                    if inline
+                        && has_tool_results(message)
+                        && only_tool_recordings(message, message) =>
+                {
                     // User messages of text and images that follow the
                     // results before the model's next turn (runtime context
                     // updates, such as a file-tree change or a message from
                     // another agent) are folded in as well.
                     let mut following = Vec::new();
                     while let Some(next) = messages.next_if(|next| {
-                        next.role == Role::User && !has_tool_results(next) && !has_recordings(next)
+                        next.role == Role::User
+                            && !has_tool_results(next)
+                            && only_tool_recordings(message, next)
                     }) {
                         following.push(next);
                     }
@@ -1121,26 +1132,10 @@ impl GoogleClient {
                     let mut blocks = Vec::new();
 
                     for content in &message.content {
-                        match content {
-                            Content::Text(text) => {
-                                blocks.push(InteractionContentBlock::Text { text: text.clone() });
-                            }
-                            Content::Audio(media) => {
-                                blocks.push(InteractionContentBlock::Audio(RecordingInput::new(
-                                    media,
-                                )?));
-                            }
-                            Content::Video(media) => {
-                                blocks.push(InteractionContentBlock::Video(RecordingInput::new(
-                                    media,
-                                )?));
-                            }
-                            Content::Image(image) => {
-                                blocks.push(self.convert_image_block(image)?);
-                            }
-                            Content::ToolResult(result) => {
-                                steps.push(self.function_result_step(result, inline)?);
-                            }
+                        if let Content::ToolResult(result) = content {
+                            steps.push(self.function_result_step(result, inline)?);
+                        } else {
+                            blocks.push(self.user_block(content)?);
                         }
                     }
                     if !inline {
@@ -1228,6 +1223,20 @@ impl GoogleClient {
         Ok(steps)
     }
 
+    fn user_block(&self, content: &Content) -> Result<InteractionContentBlock, Error> {
+        Ok(match content {
+            Content::Text(text) => InteractionContentBlock::Text { text: text.clone() },
+            Content::Image(image) => self.convert_image_block(image)?,
+            Content::Audio(media) => InteractionContentBlock::Audio(RecordingInput::new(media)?),
+            Content::Video(media) => InteractionContentBlock::Video(RecordingInput::new(media)?),
+            Content::ToolResult(_) => {
+                return Err(Error::InvalidRequest(
+                    "A tool result needs its own step.".into(),
+                ));
+            }
+        })
+    }
+
     /// A `function_result` step. With images the model takes inside the
     /// result (Gemini 3 and later), `result` holds the output text, then each
     /// image after its label. Google advises against sending a function's
@@ -1285,8 +1294,8 @@ impl GoogleClient {
         })
     }
 
-    /// For Gemini 3.x, folds the rest of a user message into its last tool
-    /// result instead of sending a separate `user_input` step. Google
+    /// Folds extra content into Gemini 3 and later function responses
+    /// instead of sending a separate `user_input` step. Google
     /// explains why. "We often see clients provide additional
     /// instructions along with function responses as subsequent Parts. This
     /// can lead to unexpected model behavior (e.g. thought leakage) and
@@ -1295,18 +1304,9 @@ impl GoogleClient {
     /// two newlines."
     /// (https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5#inline-instructions)
     ///
-    /// Images go inside the function response rather than after it.
-    ///
-    /// Each text (an `ask_user` answer, a recovery note, environment details)
-    /// is appended to the last result's output text after a blank line. Each
-    /// image, with the text just before it as its label, follows the last
-    /// result's own images. Texts and images keep their order.
-    ///
-    /// `following` are the user messages of text and images that come
-    /// directly after the results message, before the model's next turn (an
-    /// agent runtime adds context updates that way). Their content is folded
-    /// in after the message's own by the same rule, in order, so it doesn't
-    /// become a `user_input` step after the results either.
+    /// Each recording goes with the call that returned it. The last result
+    /// gets the remaining text and images, including context updates in
+    /// `following`. A label stays with the attachment it precedes.
     fn results_with_the_rest_folded_in(
         &self,
         message: &Message,
@@ -1317,41 +1317,40 @@ impl GoogleClient {
             .iter()
             .filter_map(Content::as_tool_result)
             .collect();
+        let last = results.len() - 1;
         let mut texts = Vec::new();
-        let mut images = Vec::new();
-        // An image's label is the text just before it in the same message.
-        for message in std::iter::once(message).chain(following.iter().copied()) {
-            let rest: Vec<&Content> = message
+        let mut extra: Vec<_> = results.iter().map(|_| Vec::new()).collect();
+        for current in std::iter::once(message).chain(following.iter().copied()) {
+            let mut rest = current
                 .content
                 .iter()
                 .filter(|content| content.as_tool_result().is_none())
-                .collect();
-            let mut index = 0;
-            while index < rest.len() {
-                match (rest[index], rest.get(index + 1)) {
-                    (Content::Text(label), Some(Content::Image(image))) => {
-                        images.push(InteractionContentBlock::Text {
-                            text: label.clone(),
-                        });
-                        images.push(self.convert_image_block(image)?);
-                        index += 2;
+                .peekable();
+            while let Some(part) = rest.next() {
+                let (label, attachment) = if let Content::Text(text) = part {
+                    let Some(attachment) = rest.next_if(|next| !matches!(next, Content::Text(_)))
+                    else {
+                        texts.push(text.as_str());
                         continue;
-                    }
-                    (Content::Text(text), _) => texts.push(text.as_str()),
-                    (Content::Image(image), _) => images.push(self.convert_image_block(image)?),
-                    (Content::Audio(_) | Content::Video(_) | Content::ToolResult(_), _) => {}
+                    };
+                    (Some(text), attachment)
+                } else {
+                    (None, part)
+                };
+                let target = recording_result(message, label.map(String::as_str), attachment)
+                    .unwrap_or(last);
+                if let Some(label) = label {
+                    extra[target].push(InteractionContentBlock::Text {
+                        text: label.clone(),
+                    });
                 }
-                index += 1;
+                extra[target].push(self.user_block(attachment)?);
             }
         }
-        let last = results.len() - 1;
         let mut steps = Vec::with_capacity(results.len());
-        for (position, result) in results.into_iter().enumerate() {
-            steps.push(if position == last {
-                self.function_result_with(result, true, &texts, std::mem::take(&mut images))?
-            } else {
-                self.function_result_step(result, true)?
-            });
+        for (position, (result, blocks)) in results.into_iter().zip(extra).enumerate() {
+            let text: &[&str] = if position == last { &texts } else { &[] };
+            steps.push(self.function_result_with(result, true, text, blocks)?);
         }
         Ok(steps)
     }
@@ -1641,7 +1640,39 @@ impl PendingFunctionCall {
     }
 }
 
-// Keep a recording and its labels together in user input after all tool results.
+/// Returns the index of the tool result that supplied this recording. Match the
+/// whole label prefix so call IDs with a common prefix stay distinct.
+fn recording_result(results: &Message, label: Option<&str>, part: &Content) -> Option<usize> {
+    let kind = match part {
+        Content::Audio(_) => crate::media::Kind::Audio,
+        Content::Video(_) => crate::media::Kind::Video,
+        _ => return None,
+    };
+    let label = label?;
+    results
+        .content
+        .iter()
+        .filter_map(Content::as_tool_result)
+        .position(|result| {
+            let id = result.call_id.as_deref().unwrap_or("unidentified");
+            label.starts_with(&crate::media::recording_label(kind, &result.name, id, ""))
+        })
+}
+
+/// Keeps an unrelated user recording outside the function responses.
+fn only_tool_recordings(results: &Message, message: &Message) -> bool {
+    let mut label = None;
+    for part in &message.content {
+        if matches!(part, Content::Audio(_) | Content::Video(_))
+            && recording_result(results, label, part).is_none()
+        {
+            return false;
+        }
+        label = part.as_text();
+    }
+    true
+}
+
 fn has_recordings(message: &Message) -> bool {
     message
         .content
@@ -1899,6 +1930,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tool_recordings_rejoin_their_calls_on_gemini_3_and_later() {
+        let client = GoogleClient::new("test");
+        let video_label = "Video from tool read_file, call a: clip.mp4";
+        let audio_label = "Audio from tool read_file, call ab: song.wav";
+        for separate in [true, false] {
+            let mut conversation = Conversation::new(Model::google_gemini_4_neon());
+            let mut results = ["a", "ab"]
+                .map(|id| {
+                    Content::ToolResult(crate::ToolResult::new(Some(id.into()), "read_file", id))
+                })
+                .to_vec();
+            let clips = vec![
+                Content::Text(audio_label.into()),
+                recording("audio/wav"),
+                Content::Text(video_label.into()),
+                recording("video/mp4"),
+            ];
+            if separate {
+                conversation.add_user_message_with_contents(results);
+                conversation.add_user_message_with_contents(clips);
+            } else {
+                results.extend(clips);
+                conversation.add_user_message_with_contents(results);
+            }
+            conversation.add_user_message("extra instructions");
+            for model in [
+                Model::google_gemini_3_8_flash(),
+                Model::google_gemini_4_neon(),
+                Model::google_gemini_2_5_pro(),
+            ] {
+                conversation.model = model;
+                let request = client
+                    .prepare_request(&conversation, &GenerationConfig::default(), false)
+                    .await
+                    .unwrap();
+                let steps = serde_json::to_value(&request.input).unwrap();
+                if conversation.model.is_gemini_2_5() {
+                    assert_eq!(steps[2]["type"], "user_input");
+                    assert_eq!(steps[2]["content"][1]["type"], "audio");
+                    assert_eq!(steps[2]["content"][3]["type"], "video");
+                } else {
+                    assert_eq!(
+                        steps,
+                        json!([
+                            {"type":"function_result", "name":"read_file", "call_id":"a", "result":[
+                                {"type":"text", "text":"a"},
+                                {"type":"text", "text":video_label},
+                                {"type":"video", "mime_type":"video/mp4", "data":"QUJD"}
+                            ]},
+                            {"type":"function_result", "name":"read_file", "call_id":"ab", "result":[
+                                {"type":"text", "text":"ab\n\nextra instructions"},
+                                {"type":"text", "text":audio_label},
+                                {"type":"audio", "mime_type":"audio/wav", "data":"QUJD"}
+                            ]}
+                        ])
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn recording_limit_counts_the_entire_encoded_body() {
         let client = GoogleClient::new("test").with_base_url("http://127.0.0.1:0/v1");
         let mut conversation =
@@ -2049,18 +2142,23 @@ mod tests {
                     "post /v1/interactions "
                 }));
                 assert_eq!(
-                    body["input"][0]["content"],
+                    body["input"],
                     json!([
-                        {"type":"audio", "mime_type":"audio/wav", "data":"QUJD"},
-                        {"type":"video", "mime_type":"video/mov", "uri":"https://example.org/files/file"}
+                        {"type":"user_input", "content":[{"type":"audio", "mime_type":"audio/wav", "data":"QUJD"}]},
+                        {"type":"function_result", "call_id":"a", "name":"read_file", "result":[
+                            {"type":"text", "text":"Video from tool read_file, call a: clip.mov"},
+                            {"type":"video", "mime_type":"video/mov", "uri":"https://example.org/files/file"}
+                        ]}
                     ])
                 );
             }
             assert_eq!(streamed, 1);
         };
         let mut conversation = Conversation::new(Model::google_gemini_4_argon());
+        conversation.add_user_message_with_contents(vec![recording("audio/wav")]);
         conversation.add_user_message_with_contents(vec![
-            recording("audio/wav"),
+            Content::ToolResult(crate::ToolResult::new(Some("a".into()), "read_file", "")),
+            Content::Text("Video from tool read_file, call a: clip.mov".into()),
             Content::Video(Media::Recording(video)),
         ]);
         let requests = async {

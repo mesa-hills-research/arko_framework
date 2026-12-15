@@ -107,6 +107,16 @@ impl Kind {
     }
 }
 
+/// Labels a tool recording placed after the turn's results. Gemini uses this
+/// label to send the recording with the call that returned it.
+pub fn recording_label(kind: Kind, tool: &str, call_id: &str, description: &str) -> String {
+    let name = match kind {
+        Kind::Audio => "Audio",
+        Kind::Video => "Video",
+    };
+    format!("{name} from tool {tool}, call {call_id}: {description}")
+}
+
 /// Returns the OpenAI file extension.
 /// <https://developers.openai.com/api/docs/guides/audio-understanding>
 /// <https://developers.openai.com/api/docs/guides/tools-video-understanding>
