@@ -10,10 +10,11 @@ use super::{
     },
 };
 use crate::{
+    Recording,
     config::{AnthropicCacheTtl, GenerationConfig, Verbosity},
     conversation::Conversation,
     error::Error,
-    message::{Content, Image, Message, Role},
+    message::{Content, Image, Media, Message, Role},
     model::{Model, Provider},
     reasoning::{
         OpenAIReasoningMode, OpenRouterReasoning, ReasoningArtifact, ReasoningConfig,
@@ -41,6 +42,50 @@ pub(crate) struct PreparedRequest {
     /// The model with the best metadata available (its own, else the loaded
     /// catalog's), used for pricing and limits.
     pub(crate) model: Model,
+    recordings: Vec<PendingRecording>,
+}
+
+/// A user content part to fill after validating the request.
+#[derive(Debug, Clone)]
+struct PendingRecording {
+    message: usize,
+    part: usize,
+    file: Recording,
+}
+
+impl PreparedRequest {
+    /// Reads the files only after all model and request checks pass.
+    pub(super) async fn encode(mut self) -> Result<Vec<u8>, Error> {
+        if self.recordings.is_empty() {
+            return Ok(serde_json::to_vec(&self.body)?);
+        }
+        for PendingRecording {
+            message,
+            part,
+            file,
+        } in self.recordings
+        {
+            let input = &mut self.body.messages[message]["content"][part];
+            let mime = file.mime_type();
+            let format = crate::media::openrouter_format(mime).ok_or_else(|| {
+                invalid(format!("Unsupported OpenRouter recording format {mime}"))
+            })?;
+            if mime.starts_with("audio/") {
+                *input = json!({"type":"input_audio", "input_audio":{"format":format}});
+                input["input_audio"]["data"] =
+                    Value::String(crate::media::encode(&file, String::new()).await?);
+            } else {
+                *input = json!({"type":"video_url", "video_url":{}});
+                let prefix = format!("data:{format};base64,");
+                input["video_url"]["url"] =
+                    Value::String(crate::media::encode(&file, prefix).await?);
+            }
+        }
+        tokio::task::spawn_blocking(move || serde_json::to_vec(&self.body))
+            .await
+            .map_err(|error| invalid(format!("Couldn't encode OpenRouter request. {error}")))?
+            .map_err(Error::JsonError)
+    }
 }
 
 /// `POST /api/v1/chat/completions` body. Deprecated or removed fields
@@ -168,20 +213,34 @@ fn image_part(image: &Image) -> Value {
 }
 
 /// User content is a plain string for a single text part, otherwise parts.
-fn user_content(contents: &[&Content]) -> Value {
+fn user_content(
+    contents: &[&Content],
+    message: usize,
+    recordings: &mut Vec<PendingRecording>,
+) -> Result<Value, Error> {
     if let [Content::Text(text)] = contents {
-        return Value::String(text.clone());
+        return Ok(Value::String(text.clone()));
     }
-    Value::Array(
-        contents
-            .iter()
-            .filter_map(|content| match content {
-                Content::Text(text) => Some(json!({"type": "text", "text": text})),
-                Content::Image(image) => Some(image_part(image)),
-                Content::Audio(_) | Content::Video(_) | Content::ToolResult(_) => None,
-            })
-            .collect(),
-    )
+    let mut parts = Vec::with_capacity(contents.len());
+    for content in contents {
+        parts.push(match content {
+            Content::Text(text) => json!({"type": "text", "text": text}),
+            Content::Image(image) => image_part(image),
+            Content::Audio(Media::Recording(file)) | Content::Video(Media::Recording(file)) => {
+                recordings.push(PendingRecording {
+                    message,
+                    part: parts.len(),
+                    file: file.clone(),
+                });
+                Value::Null
+            }
+            Content::Audio(_) | Content::Video(_) => {
+                return Err(invalid("Audio and video require a recording file.".into()));
+            }
+            Content::ToolResult(_) => continue,
+        });
+    }
+    Ok(Value::Array(parts))
 }
 
 fn text_only(message: &Message, role: &str) -> Result<String, Error> {
@@ -244,7 +303,10 @@ fn assistant_message(message: &Message, raw_invalid_arguments: bool) -> Result<V
     Ok(value)
 }
 
-fn convert_messages(conversation: &Conversation) -> Result<Vec<Value>, Error> {
+fn convert_messages(
+    conversation: &Conversation,
+    recordings: &mut Vec<PendingRecording>,
+) -> Result<Vec<Value>, Error> {
     let raw_invalid_arguments = vendor(&conversation.model.id) == Some("openai");
     let mut messages = Vec::new();
     if let Some(system) = &conversation.system_message {
@@ -307,7 +369,8 @@ fn convert_messages(conversation: &Conversation) -> Result<Vec<Value>, Error> {
                     .iter()
                     .any(|content| content.as_tool_result().is_some());
                 if !rest.is_empty() || !had_results {
-                    messages.push(json!({"role": "user", "content": user_content(&rest)}));
+                    let content = user_content(&rest, messages.len(), recordings)?;
+                    messages.push(json!({"role": "user", "content": content}));
                 }
             }
         }
@@ -401,7 +464,6 @@ impl OpenRouterClient {
                 requested.id
             )));
         }
-        super::super::ensure_supported_inputs(conversation)?;
         let sanitized = super::super::without_foreign_settings(requested, config);
         let config: &GenerationConfig = &sanitized;
         check_interleaved_thinking(requested, config)?;
@@ -425,6 +487,7 @@ impl OpenRouterClient {
         let model: Cow<Model> = from_catalog.map_or(Cow::Borrowed(requested), Cow::Owned);
         let info = model.openrouter.as_ref();
 
+        crate::media::validate_for(&model, conversation)?;
         let has_images = conversation.messages.iter().any(Message::has_images);
         if has_images && !model.supports_image_input {
             return Err(Error::UnsupportedFeature(format!(
@@ -544,7 +607,8 @@ impl OpenRouterClient {
                 )));
             }
         }
-        let messages = convert_messages(conversation)?;
+        let mut recordings = Vec::new();
+        let messages = convert_messages(conversation, &mut recordings)?;
 
         let session_id = conversation.prompt_cache_key.clone();
         if session_id.chars().count() > MAX_SESSION_ID_CHARS {
@@ -605,6 +669,7 @@ impl OpenRouterClient {
             .map(|plugin| vec![plugin]);
 
         Ok(PreparedRequest {
+            recordings,
             body: ChatRequest {
                 model: slug.to_string(),
                 messages,

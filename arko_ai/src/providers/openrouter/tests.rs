@@ -718,6 +718,96 @@ fn auto_exacto_policy_sorts_by_price_only_when_cache_misses_are_costly() {
 }
 
 #[test]
+fn recording_support_uses_the_catalog_input_modalities_independently() {
+    let catalog = OpenRouterCatalog::from_json(&json!({"data": [
+        {"id": "a", "architecture": {"input_modalities": ["audio"], "output_modalities": ["video"]}},
+        {"id": "v", "architecture": {"input_modalities": ["video"], "output_modalities": ["audio"]}},
+        {"id": "unknown"},
+    ]}).to_string()).unwrap();
+    for (id, audio, video) in [
+        ("a", true, false),
+        ("v:floor", false, true),
+        ("unknown", false, false),
+    ] {
+        let model = catalog.get(id).unwrap();
+        assert_eq!(model.supports_audio_input(), audio);
+        assert_eq!(model.supports_video_input(), video);
+    }
+}
+
+#[test]
+fn recordings_are_refused_if_the_catalog_or_format_does_not_allow_them() {
+    use crate::{Media, Recording};
+    let catalog = catalog_client();
+    let missing = client();
+    let config = GenerationConfig::default();
+    for (client, slug, mime, reason) in [
+        (&missing, GEMINI, "audio/wav", "catalog"),
+        (&catalog, CLAUDE, "video/mp4", "video"),
+        (&catalog, GEMINI, "video/x-msvideo", "video/x-msvideo"),
+        (&catalog, GEMINI, "video/x-matroska", "video/x-matroska"),
+    ] {
+        let mut conversation = conversation(slug);
+        let file = Recording::from_bytes(b"test", mime).unwrap();
+        conversation
+            .add_user_message_with_contents(vec![Content::attachment(Media::Recording(file))]);
+        let error = client.build_request(&conversation, &config).unwrap_err();
+        assert!(matches!(error, Error::UnsupportedFeature(_)));
+        let text = error.to_string();
+        assert!(text.contains(reason) && text.contains(slug), "{text}");
+    }
+    let model = catalog.model(GEMINI).unwrap();
+    for (kind, mime) in [
+        (crate::media::Kind::Audio, "audio/ogg"),
+        (crate::media::Kind::Video, "video/mp4"),
+    ] {
+        model.check_recording(kind, mime, kind.max_bytes()).unwrap();
+        assert!(
+            model
+                .check_recording(kind, mime, kind.max_bytes() + 1)
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn recording_parts_follow_the_tool_messages_in_order() {
+    use crate::{Media, Recording};
+    let model = catalog_client().model(GEMINI).unwrap();
+    let mut conversation = Conversation::new(model);
+    let part = |mime| {
+        Content::attachment(Media::Recording(
+            Recording::from_bytes(b"ABC", mime).unwrap(),
+        ))
+    };
+    conversation.add_user_message_with_contents(vec![
+        Content::ToolResult(ToolResult::new(Some("a".into()), "read", "first")),
+        Content::ToolResult(ToolResult::new(Some("b".into()), "read", "second")),
+        Content::Text("clips".into()),
+        part("audio/mpeg"),
+        part("video/quicktime"),
+        part("audio/mp4"),
+    ]);
+    let request = client()
+        .build_request(&conversation, &GenerationConfig::default())
+        .unwrap();
+    let body: Value = serde_json::from_slice(&request.encode().await.unwrap()).unwrap();
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"tool", "tool_call_id":"a", "content":"first"},
+            {"role":"tool", "tool_call_id":"b", "content":"second"},
+            {"role":"user", "content":[
+                {"type":"text", "text":"clips"},
+                {"type":"input_audio", "input_audio":{"data":"QUJD", "format":"mp3"}},
+                {"type":"video_url", "video_url":{"url":"data:video/mov;base64,QUJD"}},
+                {"type":"input_audio", "input_audio":{"data":"QUJD", "format":"m4a"}},
+            ]}
+        ])
+    );
+}
+
+#[test]
 fn messages_convert_tool_turns_images_and_replay_reasoning_details_verbatim() {
     let details = vec![
         json!({"type": "reasoning.text", "text": "Plan.", "signature": "sig-1", "id": null, "format": "anthropic-claude-v1", "index": 0}),
