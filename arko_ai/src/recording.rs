@@ -29,6 +29,8 @@ struct Snapshot {
 impl Drop for Snapshot {
     fn drop(&mut self) {
         if self.temporary {
+            // Close our handle before deleting the file on Windows.
+            drop(self.lease.take());
             let _ = fs::remove_file(&self.path);
         }
     }
