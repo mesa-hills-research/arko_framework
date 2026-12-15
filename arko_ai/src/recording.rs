@@ -47,7 +47,7 @@ impl PartialEq for Recording {
 impl Eq for Recording {}
 
 fn temporary(dir: &Path) -> io::Result<(Snapshot, File)> {
-    let path = dir.join(format!("arko-{}.part", uuid::Uuid::new_v4()));
+    let path = dir.join(format!("arko-{}.tmp", uuid::Uuid::new_v4()));
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -65,6 +65,20 @@ fn temporary(dir: &Path) -> io::Result<(Snapshot, File)> {
     ))
 }
 
+// Linux often mounts /tmp in RAM. Prefer a disk-backed file and put it
+// beside the stored recordings when the caller already has a run open.
+fn staging_file() -> io::Result<(Snapshot, File)> {
+    if let Some(dir) = store_dir() {
+        fs::create_dir_all(&dir)?;
+        return temporary(&dir);
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(pair) = temporary(Path::new("/var/tmp")) {
+        return Ok(pair);
+    }
+    temporary(&std::env::temp_dir())
+}
+
 fn store_dir() -> Option<PathBuf> {
     crate::image_store::current()?
         .recording_dir()
@@ -75,7 +89,7 @@ impl Recording {
     /// Copies at most `limit` bytes to a private file and computes the digest.
     /// Returns an error if the input exceeds the limit. Blocks.
     pub fn from_reader(mut input: impl Read, mime_type: &str, limit: usize) -> io::Result<Self> {
-        let (source, mut file) = temporary(&std::env::temp_dir())?;
+        let (source, mut file) = staging_file()?;
         let mut hash = Sha256::new();
         let mut buffer = [0u8; 64 * 1024];
         let mut bytes = 0;
@@ -193,12 +207,23 @@ impl Recording {
         }
         // A store on another filesystem needs a copy. Publish it only after
         // the entire recording has reached disk.
-        let (temp, mut output) = temporary(dir)?;
-        io::copy(&mut self.verified()?, &mut output)?;
-        output.sync_all()?;
-        drop(output);
-        fs::rename(&temp.path, &path)
-            .or_else(|error| if path.is_file() { Ok(()) } else { Err(error) })
+        let copy = || {
+            let (temp, mut output) = temporary(dir)?;
+            io::copy(&mut self.verified()?, &mut output)?;
+            output.sync_all()?;
+            drop(output);
+            fs::rename(&temp.path, &path)
+                .or_else(|error| if path.is_file() { Ok(()) } else { Err(error) })
+        };
+        // Serde is synchronous. Give the scheduler this worker's tasks
+        // before copying a large recording to a different filesystem.
+        if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        }) {
+            tokio::task::block_in_place(copy)
+        } else {
+            copy()
+        }
     }
 }
 

@@ -149,7 +149,10 @@ enum Repr {
 impl<'de> Deserialize<'de> for Image {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match Repr::deserialize(deserializer)? {
-            Repr::Recording(recording) => Image::Recording(recording),
+            Repr::Recording(recording) => match recording.path() {
+                Ok(path) if !path.is_file() => Image::unavailable("recording file is missing"),
+                _ => Image::Recording(recording),
+            },
             Repr::Url(url) => Image::Url(url),
             Repr::Base64 {
                 data: Some(data),

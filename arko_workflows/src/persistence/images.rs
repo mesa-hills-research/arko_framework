@@ -384,8 +384,16 @@ mod tests {
             files.with(|| serde_json::from_value(json.clone()).unwrap());
         assert_eq!(resumed.read().await.unwrap(), b"audio");
         let path = files.dir().join(format!("{}.media", resumed.sha256()));
-        std::fs::write(path, b"other").unwrap();
+        std::fs::write(&path, b"other").unwrap();
         assert!(resumed.read().await.is_err());
+        std::fs::remove_file(path).unwrap();
+        let missing: arko_ai::Media = files.with(|| {
+            serde_json::from_value(serde_json::json!({"Recording": json.clone()})).unwrap()
+        });
+        assert_eq!(
+            missing.unavailable_reason(),
+            Some("recording file is missing")
+        );
         let mut bad = json;
         bad["sha256"] = "../other".into();
         assert!(
