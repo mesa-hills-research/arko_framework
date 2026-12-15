@@ -1,9 +1,10 @@
 use super::{GenerationResponse, ProviderClient, StreamEvent};
 use crate::{
+    Recording,
     config::GenerationConfig,
     conversation::Conversation,
     error::Error,
-    message::{Content, Image, Message, Role},
+    message::{Content, Image, Media, Message, Role},
     model::{ModelType, Provider as ProviderType},
     reasoning::{GeminiThinkingLevel, GoogleReasoningFragment, ReasoningArtifact, ReasoningConfig},
     stop::{Refusal, RefusalSource, StopReason},
@@ -15,15 +16,39 @@ use eventsource_stream::Eventsource;
 use futures::{StreamExt, stream::BoxStream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Mutex, OnceCell},
+    time::Instant,
+};
 
 /// Default Interactions API base URL. Requests go to `{base}/interactions`.
 const GOOGLE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1";
+
+// The audio and video guides set this limit on the entire request, including base64.
+// https://ai.google.dev/gemini-api/docs/audio
+// https://ai.google.dev/gemini-api/docs/video-understanding
+const INLINE_RECORDING_LIMIT: u64 = 20_000_000;
+
+/// Google stores uploaded files for 48 hours. Reuse each URI across turns
+/// and retries, leaving an hour for processing and inference.
+/// <https://ai.google.dev/gemini-api/docs/files>
+#[derive(Default, Clone)]
+struct Uploads {
+    files: Arc<Mutex<HashMap<(String, String), CachedFile>>>,
+}
+
+struct CachedFile {
+    started: Instant,
+    uri: Arc<OnceCell<String>>,
+}
 
 #[derive(Clone)]
 pub struct GoogleClient {
     api_key: String,
     http_client: reqwest::Client,
     base_url: String,
+    uploads: Uploads,
     stream_idle_timeout: Option<std::time::Duration>,
 }
 
@@ -33,6 +58,7 @@ impl GoogleClient {
             api_key: api_key.to_string(),
             http_client: super::default_http_client(),
             base_url: GOOGLE_BASE_URL.to_string(),
+            uploads: Uploads::default(),
             stream_idle_timeout: None,
         }
     }
@@ -50,9 +76,11 @@ impl GoogleClient {
 
     /// Sends requests to `{base_url}/interactions` instead of
     /// `https://generativelanguage.googleapis.com/v1/interactions`, for example
-    /// a proxy or a test server.
+    /// a proxy or a test server. For Files API requests, the client replaces
+    /// a trailing `/v1` with `/upload/v1beta` or `/v1beta`.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
+        self.uploads = Uploads::default();
         self
     }
 
@@ -74,7 +102,7 @@ impl ProviderClient for GoogleClient {
             ));
         }
 
-        let request = self.build_request(conversation, config, false)?;
+        let request = self.prepare_request(conversation, config, false).await?;
 
         let response = self
             .http_client
@@ -85,9 +113,7 @@ impl ProviderClient for GoogleClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            return Err(response_error(response).await);
-        }
+        let response = checked(response).await?;
 
         let interaction: InteractionResponse = response.json().await?;
 
@@ -127,7 +153,7 @@ impl ProviderClient for GoogleClient {
             ));
         }
 
-        let request = self.build_request(conversation, config, true)?;
+        let request = self.prepare_request(conversation, config, true).await?;
         let url = format!("{}?alt=sse", self.interactions_url());
 
         let response = self
@@ -139,9 +165,7 @@ impl ProviderClient for GoogleClient {
             .send()
             .await?;
 
-        if !response.status().is_success() {
-            return Err(response_error(response).await);
-        }
+        let response = checked(response).await?;
 
         let (model, config) = (conversation.model.clone(), config.clone());
         Ok(super::idle::parse_with_idle_timeout(
@@ -617,6 +641,175 @@ impl GoogleClient {
         }
     }
 
+    async fn prepare_request(
+        &self,
+        conversation: &Conversation,
+        config: &GenerationConfig,
+        stream: bool,
+    ) -> Result<InteractionsRequest, Error> {
+        let mut request = self.build_request(conversation, config, stream)?;
+        if conversation.messages.iter().any(has_recordings) {
+            self.attach_recordings(&mut request, INLINE_RECORDING_LIMIT)
+                .await?;
+        }
+        Ok(request)
+    }
+
+    /// Counts the serialized request with empty `data` strings, then adds the
+    /// exact base64 lengths. Upload the largest files first until the rest fit.
+    async fn attach_recordings(
+        &self,
+        request: &mut InteractionsRequest,
+        limit: u64,
+    ) -> Result<(), Error> {
+        let mut size = serde_json::to_vec(&request)?.len() as u64;
+        let too_large = |size| {
+            Error::InvalidRequest(format!(
+                "The Gemini request is {size} bytes without inline recordings. Shorten it to {limit} bytes or less."
+            ))
+        };
+        if size > limit {
+            return Err(too_large(size));
+        }
+        let mut recordings = Vec::new();
+        for step in &mut request.input {
+            if let InteractionInputStep::UserInput { content } = step {
+                for block in content {
+                    if let InteractionContentBlock::Audio(recording)
+                    | InteractionContentBlock::Video(recording) = block
+                    {
+                        size += recording.encoded_len();
+                        recordings.push(recording);
+                    }
+                }
+            }
+        }
+        recordings.sort_unstable_by_key(|part| std::cmp::Reverse(part.file.len()));
+        for recording in recordings {
+            if size <= limit {
+                recording.source = RecordingSource::Data(
+                    crate::media::encode(&recording.file, String::new()).await?,
+                );
+            } else {
+                let uri = self.file_uri(recording).await?;
+                size -=
+                    recording.encoded_len() + serde_json::to_vec(&recording.source)?.len() as u64;
+                recording.source = RecordingSource::Uri(uri);
+                size += serde_json::to_vec(&recording.source)?.len() as u64;
+            }
+        }
+        if size > limit {
+            return Err(too_large(size));
+        }
+        Ok(())
+    }
+
+    async fn file_uri(&self, recording: &RecordingInput) -> Result<String, Error> {
+        let key = (
+            recording.file.sha256().to_owned(),
+            recording.mime_type.clone(),
+        );
+        let uri = {
+            let mut files = self.uploads.files.lock().await;
+            files.retain(|_, file| file.started.elapsed() < Duration::from_secs(47 * 3600));
+            let entry = files.entry(key).or_insert_with(|| CachedFile {
+                started: Instant::now(),
+                uri: Arc::new(OnceCell::new()),
+            });
+            entry.uri.clone()
+        };
+        uri.get_or_try_init(|| self.upload(recording))
+            .await
+            .cloned()
+    }
+
+    /// Streams the recording to the Files API. The upload URL already grants
+    /// permission to write the file, so only control requests need the API key.
+    /// <https://ai.google.dev/gemini-api/docs/files>
+    async fn upload(&self, recording: &RecordingInput) -> Result<String, Error> {
+        let file = recording.file.open().await?;
+        let size = recording.file.len();
+        let base = self.base_url.trim_end_matches('/');
+        let root = base
+            .strip_suffix("/v1")
+            .or_else(|| base.strip_suffix("/v1beta"))
+            .unwrap_or(base);
+        let start = self
+            .http_client
+            .post(format!("{root}/upload/v1beta/files"))
+            .header("x-goog-api-key", &self.api_key)
+            .header("X-Goog-Upload-Protocol", "resumable")
+            .header("X-Goog-Upload-Command", "start")
+            .header("X-Goog-Upload-Header-Content-Length", size)
+            .header("X-Goog-Upload-Header-Content-Type", &recording.mime_type)
+            .json(&serde_json::json!({"file": {}}))
+            .send()
+            .await?;
+        let start = checked(start).await?;
+        let url = start
+            .headers()
+            .get("x-goog-upload-url")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| Error::ApiError("Google didn't return an upload URL.".into()))?;
+        let response = self
+            .http_client
+            .post(url)
+            .header("Content-Length", size)
+            .header("X-Goog-Upload-Offset", "0")
+            .header("X-Goog-Upload-Command", "upload, finalize")
+            .body(file)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        let uploaded: UploadedFile = checked(response)
+            .await?
+            .json()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        tokio::time::timeout(
+            Duration::from_secs(600),
+            self.wait_for_file(root, uploaded.file),
+        )
+        .await
+        .map_err(|_| {
+            Error::ApiError("Google didn't finish processing the recording in 10 minutes.".into())
+        })?
+    }
+
+    async fn wait_for_file(&self, root: &str, mut file: GoogleFile) -> Result<String, Error> {
+        while file.state == "PROCESSING" {
+            let name = file.name.as_deref().ok_or_else(|| {
+                Error::ApiError("Google didn't return the uploaded file's name.".into())
+            })?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let response = self
+                .http_client
+                .get(format!("{root}/v1beta/{name}"))
+                .header("x-goog-api-key", &self.api_key)
+                .send()
+                .await?;
+            file = checked(response).await?.json().await?;
+        }
+        match file.state.as_str() {
+            "ACTIVE" => file.uri.filter(|uri| !uri.is_empty()).ok_or_else(|| {
+                Error::ApiError("Google didn't return the uploaded file's URI.".into())
+            }),
+            "FAILED" => {
+                let reason = file
+                    .error
+                    .as_ref()
+                    .and_then(|error| error.get("message")?.as_str())
+                    .unwrap_or("Check the file format.");
+                Err(Error::InvalidRequest(format!(
+                    "Google couldn't process the recording. {reason}"
+                )))
+            }
+            state => Err(Error::ApiError(format!(
+                "Google returned file state '{state}' instead of ACTIVE."
+            ))),
+        }
+    }
+
     fn build_request(
         &self,
         conversation: &Conversation,
@@ -911,15 +1104,15 @@ impl GoogleClient {
                             .to_string(),
                     ));
                 }
-                Role::User if inline && has_tool_results(message) => {
+                Role::User if inline && has_tool_results(message) && !has_recordings(message) => {
                     // User messages of text and images that follow the
                     // results before the model's next turn (runtime context
                     // updates, such as a file-tree change or a message from
                     // another agent) are folded in as well.
                     let mut following = Vec::new();
-                    while let Some(next) =
-                        messages.next_if(|next| next.role == Role::User && !has_tool_results(next))
-                    {
+                    while let Some(next) = messages.next_if(|next| {
+                        next.role == Role::User && !has_tool_results(next) && !has_recordings(next)
+                    }) {
                         following.push(next);
                     }
                     steps.extend(self.results_with_the_rest_folded_in(message, &following)?);
@@ -932,10 +1125,15 @@ impl GoogleClient {
                             Content::Text(text) => {
                                 blocks.push(InteractionContentBlock::Text { text: text.clone() });
                             }
-                            Content::Audio(_) | Content::Video(_) => {
-                                return Err(Error::UnsupportedFeature(
-                                    "Gemini doesn't take audio or video here".into(),
-                                ));
+                            Content::Audio(media) => {
+                                blocks.push(InteractionContentBlock::Audio(RecordingInput::new(
+                                    media,
+                                )?));
+                            }
+                            Content::Video(media) => {
+                                blocks.push(InteractionContentBlock::Video(RecordingInput::new(
+                                    media,
+                                )?));
                             }
                             Content::Image(image) => {
                                 blocks.push(self.convert_image_block(image)?);
@@ -992,8 +1190,8 @@ impl GoogleClient {
                                 }
                             }
                             Content::Audio(_) | Content::Video(_) => {
-                                return Err(Error::UnsupportedFeature(
-                                    "Gemini doesn't take audio or video here".into(),
+                                return Err(Error::InvalidRequest(
+                                    "Audio and video belong in a user message.".into(),
                                 ));
                             }
                             Content::Image(image) => {
@@ -1383,15 +1581,18 @@ fn interaction_error(label: &str, error: Option<&Value>, partial_output: &str) -
     }
 }
 
-/// An HTTP error response, with generation-blocked codes as refusals.
-async fn response_error(response: reqwest::Response) -> Error {
+/// Checks the HTTP status and treats generation-blocked codes as refusals.
+async fn checked(response: reqwest::Response) -> Result<reqwest::Response, Error> {
+    if response.status().is_success() {
+        return Ok(response);
+    }
     let status = response.status().as_u16();
     let retry_after = crate::error::retry_after_from_headers(status, response.headers());
     let body = response
         .text()
         .await
         .unwrap_or_else(|_| "<unavailable error body>".into());
-    http_error(status, retry_after, &body)
+    Err(http_error(status, retry_after, &body))
 }
 
 fn http_error(status: u16, retry_after: Option<std::time::Duration>, body: &str) -> Error {
@@ -1438,6 +1639,14 @@ impl PendingFunctionCall {
         call.thought_signature = self.signature.filter(|signature| !signature.is_empty());
         call
     }
+}
+
+// Keep a recording and its labels together in user input after all tool results.
+fn has_recordings(message: &Message) -> bool {
+    message
+        .content
+        .iter()
+        .any(|part| matches!(part, Content::Audio(_) | Content::Video(_)))
 }
 
 fn has_tool_results(message: &Message) -> bool {
@@ -1531,6 +1740,60 @@ enum InteractionInputStep {
 enum InteractionContentBlock {
     Text { text: String },
     Image { mime_type: String, data: String },
+    Audio(RecordingInput),
+    Video(RecordingInput),
+}
+
+#[derive(Debug, Serialize)]
+struct RecordingInput {
+    #[serde(skip)]
+    file: Recording,
+    mime_type: String,
+    #[serde(flatten)]
+    source: RecordingSource,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecordingSource {
+    Data(String),
+    Uri(String),
+}
+
+impl RecordingInput {
+    fn new(media: &Media) -> Result<Self, Error> {
+        let Media::Recording(file) = media else {
+            return Err(Error::InvalidRequest(
+                "Audio and video require a recording file.".into(),
+            ));
+        };
+        let mime = file.mime_type();
+        let mime_type = crate::media::gemini_mime(mime).ok_or_else(|| {
+            Error::InvalidRequest(format!("Unsupported Gemini recording format {mime}"))
+        })?;
+        Ok(Self {
+            file: file.clone(),
+            mime_type: mime_type.into(),
+            source: RecordingSource::Data(String::new()),
+        })
+    }
+
+    fn encoded_len(&self) -> u64 {
+        (self.file.len() as u64).div_ceil(3) * 4
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadedFile {
+    file: GoogleFile,
+}
+
+#[derive(Deserialize)]
+struct GoogleFile {
+    state: String,
+    name: Option<String>,
+    uri: Option<String>,
+    error: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1585,6 +1848,241 @@ mod tests {
     use super::*;
     use crate::model::Model;
     use serde_json::json;
+
+    fn recording(mime: &str) -> Content {
+        Content::attachment(Media::Recording(
+            Recording::from_bytes(b"ABC", mime).unwrap(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn recording_parts_stay_with_their_labels_after_all_results() {
+        let client = GoogleClient::new("test");
+        for model in [
+            Model::google_gemini_2_5_pro(),
+            Model::google_gemini_3_8_flash(),
+            Model::google_gemini_4_neon(),
+        ] {
+            for separate in [true, false] {
+                let mut conversation = Conversation::new(model.clone());
+                let mut results = ["a", "b"]
+                    .map(|id| {
+                        Content::ToolResult(crate::ToolResult::new(Some(id.into()), "read", id))
+                    })
+                    .to_vec();
+                let clips = vec![
+                    Content::Text("clips".into()),
+                    recording("video/x-msvideo"),
+                    recording("audio/mp4"),
+                ];
+                if separate {
+                    conversation.add_user_message_with_contents(results);
+                    conversation.add_user_message_with_contents(clips);
+                } else {
+                    results.extend(clips);
+                    conversation.add_user_message_with_contents(results);
+                }
+                let request = client
+                    .prepare_request(&conversation, &GenerationConfig::default(), false)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    serde_json::to_value(&request).unwrap()["input"],
+                    json!([
+                        {"type":"function_result", "name":"read", "call_id":"a", "result":[{"type":"text","text":"a"}]},
+                        {"type":"function_result", "name":"read", "call_id":"b", "result":[{"type":"text","text":"b"}]},
+                        {"type":"user_input", "content":[
+                            {"type":"text", "text":"clips"},
+                            {"type":"video", "mime_type":"video/avi", "data":"QUJD"},
+                            {"type":"audio", "mime_type":"audio/m4a", "data":"QUJD"}
+                        ]}
+                    ])
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recording_limit_counts_the_entire_encoded_body() {
+        let client = GoogleClient::new("test").with_base_url("http://127.0.0.1:0/v1");
+        let mut conversation =
+            Conversation::new(Model::google_gemini_4_carbon()).with_system_message("listen\n");
+        conversation
+            .add_user_message_with_contents(vec![recording("audio/wav"), recording("video/mp4")]);
+        let request = || {
+            client
+                .build_request(&conversation, &GenerationConfig::default(), true)
+                .unwrap()
+        };
+        let overhead = serde_json::to_vec(&request()).unwrap().len() as u64;
+        let mut exact = request();
+        client
+            .attach_recordings(&mut exact, overhead + 8)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&exact).unwrap().len() as u64,
+            overhead + 8
+        );
+        let error = client
+            .attach_recordings(&mut request(), overhead - 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)));
+        assert!(error.to_string().contains(&overhead.to_string()));
+    }
+
+    #[tokio::test]
+    async fn recording_failures_stop_before_inference() {
+        let client = GoogleClient::new("test").with_base_url("http://127.0.0.1:0/v1");
+        let mut conversation = Conversation::new(Model::google_gemini_4_hydrogen());
+        conversation.add_user_message_with_contents(vec![recording("video/x-matroska")]);
+        let error = client
+            .generate_text(&conversation, &GenerationConfig::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::UnsupportedFeature(_)));
+        assert!(error.to_string().contains("video/x-matroska"));
+        for (value, reason) in [
+            (
+                json!({"state":"FAILED", "uri":"file", "error":{"message":"bad codec"}}),
+                "bad codec",
+            ),
+            (json!({"state":"ACTIVE"}), "URI"),
+            (json!({"state":"PROCESSING"}), "name"),
+            (
+                json!({"state":"STATE_UNSPECIFIED", "uri":"file"}),
+                "STATE_UNSPECIFIED",
+            ),
+        ] {
+            let file = serde_json::from_value(value).unwrap();
+            let error = client.wait_for_file("", file).await.unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    async fn reply(
+        listener: &tokio::net::TcpListener,
+        headers: &str,
+        response: &str,
+    ) -> (String, Vec<u8>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(socket.read_line(&mut head).await.unwrap(), 0);
+        }
+        let head = head.to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map_or(0, |length| length.parse().unwrap());
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).await.unwrap();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len()
+        );
+        socket.write_all(reply.as_bytes()).await.unwrap();
+        (head, body)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_recording_requests_share_one_upload_and_wait_for_active() {
+        // The base64 alone fits in 20 MB, but the rest of the request puts it over.
+        const SIZE: usize = 14_999_999;
+        let video = tokio::task::spawn_blocking(|| {
+            Recording::from_bytes(&vec![42; SIZE], "video/quicktime").unwrap()
+        })
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        let mut client = GoogleClient::new("test").with_base_url(format!("{root}/v1/"));
+        client.http_client = crate::providers::http_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let server = async {
+            let (start, _) = reply(
+                &listener,
+                &format!("X-Goog-Upload-URL: {root}/upload/file\r\n"),
+                "{}",
+            )
+            .await;
+            assert!(start.starts_with("post /upload/v1beta/files "));
+            for header in [
+                "x-goog-api-key: test",
+                "x-goog-upload-protocol: resumable",
+                "x-goog-upload-command: start",
+                "x-goog-upload-header-content-length: 14999999",
+                "x-goog-upload-header-content-type: video/mov",
+            ] {
+                assert!(start.lines().any(|line| line == header), "{start}");
+            }
+            let (upload, bytes) = reply(
+                &listener,
+                "",
+                r#"{"file":{"state":"PROCESSING","name":"files/file"}}"#,
+            )
+            .await;
+            assert!(upload.starts_with("post /upload/file "));
+            assert!(!upload.contains("x-goog-api-key"));
+            assert!(upload.contains("x-goog-upload-command: upload, finalize"));
+            assert!(upload.contains("x-goog-upload-offset: 0"));
+            assert_eq!(bytes.len(), SIZE);
+            assert!(bytes.iter().all(|&byte| byte == 42));
+            let (poll, _) = reply(
+                &listener,
+                "",
+                r#"{"state":"ACTIVE","uri":"https://example.org/files/file"}"#,
+            )
+            .await;
+            assert!(poll.starts_with("get /v1beta/files/file "));
+            assert!(poll.contains("x-goog-api-key: test"));
+            let mut streamed = 0;
+            for _ in 0..2 {
+                let (head, bytes) = reply(&listener, "", "{}").await;
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                let stream = body["stream"] == true;
+                streamed += usize::from(stream);
+                assert!(head.starts_with(if stream {
+                    "post /v1/interactions?alt=sse "
+                } else {
+                    "post /v1/interactions "
+                }));
+                assert_eq!(
+                    body["input"][0]["content"],
+                    json!([
+                        {"type":"audio", "mime_type":"audio/wav", "data":"QUJD"},
+                        {"type":"video", "mime_type":"video/mov", "uri":"https://example.org/files/file"}
+                    ])
+                );
+            }
+            assert_eq!(streamed, 1);
+        };
+        let mut conversation = Conversation::new(Model::google_gemini_4_argon());
+        conversation.add_user_message_with_contents(vec![
+            recording("audio/wav"),
+            Content::Video(Media::Recording(video)),
+        ]);
+        let requests = async {
+            let other = client.clone();
+            let config = GenerationConfig::default();
+            let (text, stream) = tokio::join!(
+                client.generate_text(&conversation, &config),
+                other.generate_stream(&conversation, &config)
+            );
+            text.unwrap();
+            drop(stream.unwrap());
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(server, requests);
+        })
+        .await
+        .unwrap();
+    }
 
     async fn stream_events(events: &[Value]) -> (Vec<StreamEvent>, Option<Error>) {
         let body: String = events
