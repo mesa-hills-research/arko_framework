@@ -49,7 +49,7 @@ pub(crate) struct PreparedRequest {
 #[derive(Debug, Clone)]
 struct PendingRecording {
     message: usize,
-    part: usize,
+    pointer: String,
     file: Recording,
 }
 
@@ -59,27 +59,29 @@ impl PreparedRequest {
         if self.recordings.is_empty() {
             return Ok(serde_json::to_vec(&self.body)?);
         }
-        for PendingRecording {
-            message,
-            part,
-            file,
-        } in self.recordings
-        {
-            let input = &mut self.body.messages[message]["content"][part];
-            let mime = file.mime_type();
-            let format = crate::media::openrouter_format(mime).ok_or_else(|| {
-                invalid(format!("Unsupported OpenRouter recording format {mime}"))
-            })?;
-            if mime.starts_with("audio/") {
-                *input = json!({"type":"input_audio", "input_audio":{"format":format}});
-                input["input_audio"]["data"] =
-                    Value::String(crate::media::encode(&file, String::new()).await?);
-            } else {
-                *input = json!({"type":"video_url", "video_url":{}});
-                let prefix = format!("data:{format};base64,");
-                input["video_url"]["url"] =
-                    Value::String(crate::media::encode(&file, prefix).await?);
-            }
+        // At this point the body includes every field except the base64 strings.
+        let limit = crate::media::OPENROUTER_REQUEST_BYTES;
+        let size = serde_json::to_vec(&self.body)?.len() as u64
+            + self
+                .recordings
+                .iter()
+                .map(|part| crate::media::encoded_len(&part.file))
+                .sum::<u64>();
+        if size > limit as u64 {
+            return Err(invalid(format!(
+                "The OpenRouter request is {size} bytes. Arko limits requests with recordings to {limit} bytes."
+            )));
+        }
+        for pending in self.recordings {
+            let Some(Value::String(data)) = self
+                .body
+                .messages
+                .get_mut(pending.message)
+                .and_then(|message| message.pointer_mut(&pending.pointer))
+            else {
+                return Err(invalid("Missing OpenRouter recording part.".into()));
+            };
+            *data = crate::media::encode(&pending.file, std::mem::take(data)).await?;
         }
         tokio::task::spawn_blocking(move || serde_json::to_vec(&self.body))
             .await
@@ -203,13 +205,13 @@ fn check_interleaved_thinking(model: &Model, config: &GenerationConfig) -> Resul
     }
 }
 
-fn image_part(image: &Image) -> Value {
+fn image_part(image: &Image) -> Result<Value, Error> {
     let url = match image {
-        Image::Recording(_) => unreachable!("validated image"),
+        Image::Recording(_) => return Err(invalid("A recording isn't an image.".into())),
         Image::Url(url) => url.clone(),
         Image::Base64 { data, mime_type } => format!("data:{mime_type};base64,{data}"),
     };
-    json!({"type": "image_url", "image_url": {"url": url}})
+    Ok(json!({"type": "image_url", "image_url": {"url": url}}))
 }
 
 /// User content is a plain string for a single text part, otherwise parts.
@@ -225,14 +227,23 @@ fn user_content(
     for content in contents {
         parts.push(match content {
             Content::Text(text) => json!({"type": "text", "text": text}),
-            Content::Image(image) => image_part(image),
+            Content::Image(image) => image_part(image)?,
             Content::Audio(Media::Recording(file)) | Content::Video(Media::Recording(file)) => {
+                let mime = file.mime_type();
+                let format = crate::media::openrouter_format(mime).ok_or_else(|| {
+                    invalid(format!("Unsupported OpenRouter recording format {mime}"))
+                })?;
+                let (field, input) = if mime.starts_with("audio/") {
+                    ("input_audio/data", json!({"type":"input_audio", "input_audio":{"format":format, "data":""}}))
+                } else {
+                    ("video_url/url", json!({"type":"video_url", "video_url":{"url":format!("data:{format};base64,")}}))
+                };
                 recordings.push(PendingRecording {
                     message,
-                    part: parts.len(),
+                    pointer: format!("/content/{}/{field}", parts.len()),
                     file: file.clone(),
                 });
-                Value::Null
+                input
             }
             Content::Audio(_) | Content::Video(_) => {
                 return Err(invalid("Audio and video require a recording file.".into()));

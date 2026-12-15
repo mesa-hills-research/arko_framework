@@ -678,7 +678,7 @@ impl GoogleClient {
                     if let InteractionContentBlock::Audio(recording)
                     | InteractionContentBlock::Video(recording) = block
                     {
-                        size += recording.encoded_len();
+                        size += crate::media::encoded_len(&recording.file);
                         recordings.push(recording);
                     }
                 }
@@ -692,8 +692,8 @@ impl GoogleClient {
                 );
             } else {
                 let uri = self.file_uri(recording).await?;
-                size -=
-                    recording.encoded_len() + serde_json::to_vec(&recording.source)?.len() as u64;
+                size -= crate::media::encoded_len(&recording.file)
+                    + serde_json::to_vec(&recording.source)?.len() as u64;
                 recording.source = RecordingSource::Uri(uri);
                 size += serde_json::to_vec(&recording.source)?.len() as u64;
             }
@@ -1776,10 +1776,6 @@ impl RecordingInput {
             mime_type: mime_type.into(),
             source: RecordingSource::Data(String::new()),
         })
-    }
-
-    fn encoded_len(&self) -> u64 {
-        (self.file.len() as u64).div_ceil(3) * 4
     }
 }
 

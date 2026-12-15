@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Audio and video
+
+- Gemini accepts recordings inline. If the request would exceed 20 MB, Arko uploads the
+  largest recordings to the Files API and waits for Google to process them. Google keeps
+  uploads for 48 hours. The same client can reuse them for 47 hours.
+- OpenRouter accepts audio and video when the model's catalog entry lists those inputs.
+  Arko limits requests with recordings to 100 MB including base64 data.
+
 ## 0.5.2 (2026-12-14)
 
 ### ChatGPT OAuth

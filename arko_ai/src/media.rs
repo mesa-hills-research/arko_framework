@@ -4,6 +4,9 @@
 use crate::{Content, Conversation, Error, Media, Model, Provider, Role};
 
 const GEMINI_FILE_BYTES: usize = 2_000_000_000;
+// OpenRouter sends recordings inline. Arko caps the whole request because
+// the catalog doesn't give the upstream provider's byte limit.
+pub(crate) const OPENROUTER_REQUEST_BYTES: usize = 100_000_000;
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_AUDIO_URL_BYTES: usize = 50 * 1024 * 1024;
@@ -146,13 +149,17 @@ pub(crate) fn openrouter_format(mime: &str) -> Option<&str> {
     Some(match mime {
         "audio/mpeg" => "mp3",
         "audio/mp4" => "m4a",
-        "audio/pcm" => "pcm16",
         "audio/wav" | "audio/mp3" | "audio/flac" | "audio/m4a" | "audio/ogg" | "audio/aiff"
-        | "audio/aac" | "audio/pcm16" | "audio/pcm24" | "audio/webm" | "audio/opus" => &mime[6..],
+        | "audio/aac" | "audio/webm" | "audio/opus" => &mime[6..],
         "video/mp4" | "video/mpeg" | "video/mov" | "video/webm" => mime,
         "video/quicktime" => "video/mov",
         _ => return None,
     })
+}
+
+/// Returns the number of bytes of base64, including padding.
+pub(crate) fn encoded_len(file: &crate::Recording) -> u64 {
+    (file.len() as u64).div_ceil(3) * 4
 }
 
 /// Encodes inline data after the optional data URL prefix.
@@ -210,6 +217,7 @@ impl Model {
         }
         let limit = match (&self.provider, kind) {
             (Provider::Google, _) => GEMINI_FILE_BYTES,
+            (Provider::OpenRouter, _) => OPENROUTER_REQUEST_BYTES / 4 * 3,
             (Provider::OpenAI, Kind::Audio) => {
                 let prefix = "data:;base64,".len() + mime.len();
                 (MAX_AUDIO_URL_BYTES - prefix) / 4 * 3

@@ -744,6 +744,7 @@ fn recordings_are_refused_if_the_catalog_or_format_does_not_allow_them() {
     for (client, slug, mime, reason) in [
         (&missing, GEMINI, "audio/wav", "catalog"),
         (&catalog, CLAUDE, "video/mp4", "video"),
+        (&catalog, GEMINI, "audio/pcm", "audio/pcm"),
         (&catalog, GEMINI, "video/x-msvideo", "video/x-msvideo"),
         (&catalog, GEMINI, "video/x-matroska", "video/x-matroska"),
     ] {
@@ -761,13 +762,35 @@ fn recordings_are_refused_if_the_catalog_or_format_does_not_allow_them() {
         (crate::media::Kind::Audio, "audio/ogg"),
         (crate::media::Kind::Video, "video/mp4"),
     ] {
-        model.check_recording(kind, mime, kind.max_bytes()).unwrap();
-        assert!(
-            model
-                .check_recording(kind, mime, kind.max_bytes() + 1)
-                .is_err()
-        );
+        model.check_recording(kind, mime, 74_000_000).unwrap();
+        assert!(model.check_recording(kind, mime, 75_000_001).is_err());
     }
+}
+
+#[tokio::test]
+async fn recording_limit_includes_base64_and_request_overhead_before_reading_files() {
+    let model = catalog_client().model(GEMINI).unwrap();
+    let mut conversation = Conversation::new(model);
+    // Together these two files would fill 100 MB before adding the prompt or JSON.
+    for mime in ["audio/mpeg", "video/mp4"] {
+        let file = serde_json::from_value(json!({
+            "sha256": "a".repeat(64), "mime_type": mime, "bytes": 37_500_000,
+        }))
+        .unwrap();
+        conversation.add_user_message_with_contents(vec![Content::attachment(
+            crate::Media::Recording(file),
+        )]);
+    }
+    let mut request = client()
+        .build_request(&conversation, &GenerationConfig::default())
+        .unwrap();
+    request.body.stream = Some(true);
+    let size = 100_000_000 + serde_json::to_vec(&request.body).unwrap().len();
+    let error = request.encode().await.unwrap_err().to_string();
+    assert!(
+        error.contains("100000000") && error.contains(&size.to_string()),
+        "{error}"
+    );
 }
 
 #[tokio::test]
