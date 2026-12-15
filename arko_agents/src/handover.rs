@@ -640,7 +640,7 @@ pub(crate) fn unanswered_images(task: &Task) -> Vec<arko_ai::Content> {
     unanswered_user_messages(task)
         .into_iter()
         .flat_map(|message| &message.content)
-        .filter(|content| content.as_image().is_some())
+        .filter(|content| content.as_media().is_some())
         .cloned()
         .collect()
 }
@@ -654,7 +654,7 @@ pub(crate) fn seed_images(task: &Task, chat: bool) -> Vec<arko_ai::Content> {
     } else {
         task.initial_images()
             .into_iter()
-            .map(arko_ai::Content::Image)
+            .map(arko_ai::Content::attachment)
             .collect()
     }
 }

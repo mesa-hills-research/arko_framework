@@ -4,12 +4,28 @@
 
 use super::*;
 
-/// A tool's images as images of its result, after its text.
-fn result_images(images: Vec<ToolImage>) -> Vec<ai::ToolResultImage> {
-    images
-        .into_iter()
-        .map(|image| ai::ToolResultImage::new(image.description, image.image))
-        .collect()
+/// Recordings follow all the results as user content. Responses accepts
+/// audio only there. Gemini puts each one back with the call in its label.
+fn result_images(
+    call: &ai::ToolCall,
+    images: Vec<ToolImage>,
+    pending: &mut Vec<ToolImage>,
+) -> Vec<ai::ToolResultImage> {
+    let mut result = Vec::new();
+    for mut part in images {
+        if let Some(kind) = part.image.recording_kind() {
+            part.description = ai::media::recording_label(
+                kind,
+                &call.name,
+                call.id.as_deref().unwrap_or("unidentified"),
+                &part.description,
+            );
+            pending.push(part);
+        } else {
+            result.push(ai::ToolResultImage::new(part.description, part.image));
+        }
+    }
+    result
 }
 
 /// A native result's text with the host's message given with the call's
@@ -293,7 +309,7 @@ impl AgentLoop {
                 reason,
                 is_error,
             } => {
-                let images = result_images(output.images);
+                let images = result_images(call, output.images, &mut self.task.pending_tool_images);
                 let raw = output.text;
                 self.emit_tool_result_events(
                     tool_call_id,
@@ -376,7 +392,7 @@ impl AgentLoop {
         message_to_agent: Option<String>,
     ) -> Result<ai::ToolResult, ArkoAgentsError> {
         let tool_name = call.name.as_str();
-        let images = result_images(output.images);
+        let images = result_images(call, output.images, &mut self.task.pending_tool_images);
         let receipt = output.receipt;
         let mut raw = output.text;
         let mut effective = effective;
@@ -1143,4 +1159,93 @@ impl AgentLoop {
             message_to_agent,
         })
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn read_file_recording_reaches_its_gemini_function_result() {
+    use crate::agent_config::{AgentConfig, AgentLLMConfig};
+    use crate::tool::{TaskContext, Tool, builtins::ReadFileTool};
+    use ai::providers::{ProviderClient, google::GoogleClient};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let bytes = b"....ftypisom....";
+    std::fs::write(dir.join("clip.mp4"), bytes).unwrap();
+    let model = ai::Model::google_gemini_4_neon();
+    let config = AgentConfig::builder(
+        "reader".into(),
+        "Reader".into(),
+        AgentLLMConfig {
+            model: model.clone(),
+            generation_config: Default::default(),
+        },
+    )
+    .role_description("Reader".into())
+    .instructions("Read.".into())
+    .build()
+    .unwrap();
+    let mut task = Task::new(config, "Read.".into(), dir.clone(), None);
+    let mut context = TaskContext::new(task.id, "Reader", "Read.", &dir);
+    context.model = Some(&model);
+    let call: ai::ToolCall = serde_json::from_value(
+        json!({"id":"c1", "name":"read_file", "arguments":{"path":"clip.mp4"}}),
+    )
+    .unwrap();
+    let mut output = ReadFileTool
+        .execute_with_output(&context, AgentLoop::tool_call_args_to_map(&call))
+        .await
+        .unwrap();
+    output.admit_images(&model);
+    let images = result_images(&call, output.images, &mut task.pending_tool_images);
+    assert!(images.is_empty());
+    task.pending_native_tool_results
+        .push(ai::ToolResult::from_tool_call(&call, &output.text));
+    task.add_pending_tool_results(Some("Continue."));
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = GoogleClient::new("example")
+        .with_base_url(format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut request = BufReader::new(socket);
+        let mut len = None;
+        loop {
+            let mut line = String::new();
+            assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = Some(size.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut body = vec![0; len.unwrap()];
+        request.read_exact(&mut body).await.unwrap();
+        request
+            .get_mut()
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()
+    });
+    client
+        .generate_text(&task.conversation, &Default::default())
+        .await
+        .unwrap();
+    let body = server.await.unwrap();
+    let steps = body["input"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{body}");
+    assert_eq!(steps[0]["type"], "function_result");
+    assert_eq!(steps[0]["call_id"], "c1");
+    assert_eq!(
+        steps[0]["result"][2],
+        json!({"type":"video", "mime_type":"video/mp4", "data":STANDARD.encode(bytes)})
+    );
 }

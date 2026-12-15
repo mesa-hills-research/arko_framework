@@ -425,7 +425,9 @@ impl NoteBoard {
         let mut lost = HashMap::new();
         for (seq, note_images) in notes {
             for (index, image) in note_images.iter().enumerate() {
-                let label = if note_images.len() == 1 {
+                let label = if matches!(image, NoteImage::Recording(_)) {
+                    format!("Recording {} of note {seq}:", index + 1)
+                } else if note_images.len() == 1 {
                     format!("The image of note {seq}:")
                 } else {
                     format!("Image {} of note {seq}:", index + 1)

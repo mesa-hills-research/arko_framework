@@ -115,6 +115,7 @@ impl RunEnvironment {
     /// the call's signals.
     fn task_context(&self, run: &ToolRun, signals: &CallSignals) -> TaskContext<'_> {
         TaskContext {
+            model: Some(&self.model),
             task_id: self.task_id,
             agent_name: &self.agent_name,
             initial_task_prompt: &self.initial_task_prompt,
@@ -540,13 +541,32 @@ async fn execute_tool(
         } else if let Some(sink) = &environment.image_sink
             && !output.images.is_empty()
         {
-            sink.tool_images_with_call_id(
-                environment.task_id,
-                run.tool_call_id,
-                run.call_id.as_deref(),
-                &run.tool_name,
-                &output.images,
-            );
+            let show = |images: &[crate::tool::ToolImage]| {
+                if !images.is_empty() {
+                    sink.tool_images_with_call_id(
+                        environment.task_id,
+                        run.tool_call_id,
+                        run.call_id.as_deref(),
+                        &run.tool_name,
+                        images,
+                    );
+                }
+            };
+            if output
+                .images
+                .iter()
+                .any(|part| part.image.recording_kind().is_some())
+            {
+                let images: Vec<_> = output
+                    .images
+                    .iter()
+                    .filter(|part| part.image.recording_kind().is_none())
+                    .cloned()
+                    .collect();
+                show(&images);
+            } else {
+                show(&output.images);
+            }
         }
         if !adopted.is_some_and(|adopted| adopted.load(Ordering::Acquire)) {
             match &environment.image_room {

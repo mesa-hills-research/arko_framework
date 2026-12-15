@@ -184,6 +184,13 @@ impl ToolOutput {
         let mut notes = Vec::new();
         let images = std::mem::take(&mut self.images);
         for mut image in images {
+            if image.image.recording_kind().is_some() {
+                match model.check_attachment(&image.image) {
+                    Ok(()) => self.images.push(image),
+                    Err(reason) => notes.push(format!("[Recording left out because {reason}.]")),
+                }
+                continue;
+            }
             let label = if image.description.is_empty() {
                 "an image".to_string()
             } else {
@@ -322,6 +329,8 @@ impl ImageRoom {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct TaskContext<'a> {
+    /// The model receiving the result, if known.
+    pub model: Option<&'a arko_ai::Model>,
     pub task_id: uuid::Uuid,
     pub agent_name: &'a str,
     pub initial_task_prompt: &'a str,
@@ -402,6 +411,7 @@ impl<'a> TaskContext<'a> {
         current_working_directory: &'a Path,
     ) -> Self {
         Self {
+            model: None,
             task_id,
             agent_name,
             initial_task_prompt,

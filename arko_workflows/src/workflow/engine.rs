@@ -2074,17 +2074,28 @@ pub(crate) fn sendable_images(
     let images = images
         .into_iter()
         .enumerate()
-        .map(|(index, image)| match model.sendable_image(&image) {
-            Ok(fitted) => Ok(fitted.unwrap_or(image)),
-            Err(reason) => {
-                let which = if count == 1 {
-                    "the image".to_string()
-                } else {
-                    format!("image {}", index + 1)
-                };
-                Err(WorkflowError::BuilderInvalid(format!(
-                    "agent '{agent_name}' can't be sent {which}: {reason}"
-                )))
+        .map(|(index, image)| {
+            if let Some(kind) = image.recording_kind() {
+                model.check_attachment(&image).map_err(|reason| {
+                    WorkflowError::BuilderInvalid(format!(
+                        "agent '{agent_name}' can't be sent {} because {reason}",
+                        kind.name()
+                    ))
+                })?;
+                return Ok(image);
+            }
+            match model.sendable_image(&image) {
+                Ok(fitted) => Ok(fitted.unwrap_or(image)),
+                Err(reason) => {
+                    let which = if count == 1 {
+                        "the image".to_string()
+                    } else {
+                        format!("image {}", index + 1)
+                    };
+                    Err(WorkflowError::BuilderInvalid(format!(
+                        "agent '{agent_name}' can't be sent {which}: {reason}"
+                    )))
+                }
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2093,16 +2104,16 @@ pub(crate) fn sendable_images(
     {
         let limits = model.image_limits();
         let (held_images, held_bytes) = image_load(conversation.messages.iter());
-        let (_, new_bytes) =
+        let (new_images, new_bytes) =
             image_load(std::iter::once(&arko_ai::Message::new_user_with_contents(
                 images
                     .iter()
                     .cloned()
-                    .map(arko_ai::Content::Image)
+                    .map(arko_ai::Content::attachment)
                     .collect(),
             )));
         let room = "cut the conversation back or hand it over to make room";
-        if held_images + images.len() > limits.max_images {
+        if held_images + new_images > limits.max_images {
             return Err(WorkflowError::BuilderInvalid(format!(
                 "agent '{agent_name}' can't be sent {}. Its conversation holds {held_images} images, and model '{}' takes at most {} in a request ({room})",
                 if images.len() == 1 {
@@ -2138,7 +2149,7 @@ pub(crate) fn check_sendable_images(
     images: &[arko_ai::Image],
 ) -> Result<(), WorkflowError> {
     for (index, image) in images.iter().enumerate() {
-        if let Err(reason) = config.llm_config.model.check_image(image) {
+        if let Err(reason) = config.llm_config.model.check_attachment(image) {
             let which = if images.len() == 1 {
                 "the image".to_string()
             } else {

@@ -75,7 +75,7 @@ impl Task {
                     images: message
                         .content
                         .iter()
-                        .filter(|c| c.as_image().is_some())
+                        .filter(|c| c.as_media().is_some())
                         .count(),
                 }
             })

@@ -226,12 +226,20 @@ impl Tool for ReadFileTool {
             absolute_path
         );
 
-        let bytes = tokio::fs::read(&absolute_path)
-            .await
-            .map_err(|e| ToolError::Io {
-                tool_name: self.name(),
-                source: e,
-            })?;
+        let name = file_path_str.clone();
+        let model = context.model.cloned();
+        let contents =
+            tokio::task::spawn_blocking(move || read_file(&absolute_path, &name, model.as_ref()))
+                .await
+                .map_err(|error| ToolError::ExecutionFailed(error.to_string()))?
+                .map_err(|source| ToolError::Io {
+                    tool_name: self.name(),
+                    source,
+                })?;
+        let bytes = match contents {
+            FileContent::Bytes(bytes) => bytes,
+            FileContent::Recording(output) => return Ok(output),
+        };
 
         if let Some(mime_type) = image_type(&bytes) {
             return Ok(image_output(&file_path_str, mime_type, &bytes));
@@ -278,6 +286,63 @@ impl Tool for ReadFileTool {
         lines.push(format!("[Lines {start}-{end} of {total}.]"));
         Ok(ToolOutput::text(lines.join("\n")))
     }
+}
+
+enum FileContent {
+    Bytes(Vec<u8>),
+    Recording(ToolOutput),
+}
+
+/// Identify recordings before reading the body. The same open handle supplies
+/// the signature and the snapshot even if another process replaces the file.
+fn read_file(
+    path: &std::path::Path,
+    name: &str,
+    model: Option<&arko_ai::Model>,
+) -> std::io::Result<FileContent> {
+    use arko_ai::media::Kind;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut head = Vec::new();
+    (&mut file).take(8192).read_to_end(&mut head)?;
+    if image_type(&head).is_none()
+        && let Some((kind, mime)) = Kind::sniff(&head, name)
+    {
+        let refuse = |reason: String| {
+            Ok(FileContent::Recording(ToolOutput::text(format!(
+                "{name} ({mime}) was left out because {reason}."
+            ))))
+        };
+        let Some(model) = model else {
+            return refuse("the model is unknown".into());
+        };
+        if kind == Kind::Video && model.provider == arko_ai::Provider::OpenAI {
+            return refuse("OpenAI can't read video with function tools".into());
+        }
+        let limit = match kind {
+            Kind::Audio => arko_ai::media::MAX_AUDIO_BYTES,
+            Kind::Video => 128 << 20,
+        };
+        let bytes = file.metadata()?.len();
+        if bytes > limit as u64 {
+            return refuse(format!("the limit is {} MiB", limit >> 20));
+        }
+        if let Err(reason) = model.check_recording(kind, mime, bytes as usize) {
+            return refuse(reason.trim_end_matches('.').to_string());
+        }
+        let recording =
+            arko_ai::Recording::from_reader(head.as_slice().chain(file), mime, bytes as usize)?;
+        return Ok(FileContent::Recording(ToolOutput {
+            text: format!("{name} ({mime}, {bytes} bytes)."),
+            images: vec![ToolImage {
+                description: name.to_owned(),
+                image: arko_ai::Media::Recording(recording),
+            }],
+            receipt: None,
+        }));
+    }
+    file.read_to_end(&mut head)?;
+    Ok(FileContent::Bytes(head))
 }
 
 /// The image type of a file that starts with `bytes`, one of PNG, JPEG, GIF, or
@@ -392,6 +457,55 @@ mod tests {
 
     fn params(value: Value) -> HashMap<String, Value> {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[tokio::test]
+    async fn recordings_follow_the_model_and_the_file_limit() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let mut context = context(&dir);
+        let astra = arko_ai::Model::openai_gpt_6_3_astra();
+        let older = arko_ai::Model::openai_gpt_6_2_astra();
+        let gemini = arko_ai::Model::google_gemini_4_neon();
+        let wav = b"RIFF....WAVE....";
+        let mp4 = b"....ftypisom....";
+        std::fs::write(dir.join("clip.wav"), wav).unwrap();
+        std::fs::write(dir.join("clip.mp4"), mp4).unwrap();
+        for (model, path, expected) in [
+            (&astra, "clip.wav", Some(wav)),
+            (&astra, "clip.mp4", None),
+            (&older, "clip.wav", None),
+            (&gemini, "clip.mp4", Some(mp4)),
+        ] {
+            context.model = Some(model);
+            let mut output = ReadFileTool
+                .execute_with_output(&context, params(json!({"path":path})))
+                .await
+                .unwrap();
+            output.admit_images_within(model, &crate::tool::ImageRoom::new(0, 0));
+            if let Some(bytes) = expected {
+                let arko_ai::Media::Recording(file) = &output.images[0].image else {
+                    panic!()
+                };
+                assert_eq!(&file.read().await.unwrap(), bytes);
+            } else {
+                assert!(output.images.is_empty());
+                assert!(output.text.contains("left out"));
+            }
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("clip.mp4"))
+            .unwrap()
+            .set_len((128 << 20) + 1)
+            .unwrap();
+        let output = ReadFileTool
+            .execute_with_output(&context, params(json!({"path":"clip.mp4"})))
+            .await
+            .unwrap();
+        assert!(output.images.is_empty());
+        assert!(output.text.contains("128 MiB"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

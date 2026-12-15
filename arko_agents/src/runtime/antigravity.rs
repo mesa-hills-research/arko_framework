@@ -1308,6 +1308,9 @@ pub(super) fn seed(messages: &[ai::Message], synced: usize) -> Option<Vec<ai::Co
                     content.push(item.clone());
                     new_input |= !said.trim().is_empty();
                 }
+                ai::Content::Audio(_) | ai::Content::Video(_) => content.push(ai::Content::Text(
+                    "[Antigravity can't take this recording.]".into(),
+                )),
                 ai::Content::Image(_) => content.push(item.clone()),
                 _ => {}
             }

@@ -675,7 +675,7 @@ impl Task {
             .content
             .iter()
             .skip_while(|content| content.as_text().is_some())
-            .map_while(|content| content.as_image().cloned())
+            .map_while(|content| content.as_media().cloned())
             .collect()
     }
 }
@@ -685,7 +685,7 @@ pub(crate) fn with_images(
     images: impl IntoIterator<Item = arko_ai::Image>,
 ) -> Vec<arko_ai::Content> {
     std::iter::once(arko_ai::Content::Text(text.into()))
-        .chain(images.into_iter().map(arko_ai::Content::Image))
+        .chain(images.into_iter().map(arko_ai::Content::attachment))
         .collect()
 }
 
@@ -708,6 +708,13 @@ pub(crate) fn admit_context_images(
     let mut left_out = Vec::new();
     for mut image in images {
         let label = image.label.trim_end_matches(':').to_string();
+        if image.image.recording_kind().is_some() {
+            match model.check_attachment(&image.image) {
+                Ok(()) => admitted.push(image),
+                Err(reason) => left_out.push(format!("({label} was left out because {reason}.)")),
+            }
+            continue;
+        }
         let fitted = model.sendable_image(&image.image).and_then(|fitted| {
             if let Some(fitted) = fitted {
                 image.image = fitted;
@@ -751,7 +758,7 @@ pub(crate) fn context_image_content(
     images.into_iter().flat_map(|image| {
         [
             arko_ai::Content::Text(image.label),
-            arko_ai::Content::Image(image.image),
+            arko_ai::Content::attachment(image.image),
         ]
     })
 }
@@ -1327,7 +1334,7 @@ impl Task {
         if let Some(text) = text {
             content.push(arko_ai::Content::Text(text.to_string()));
         }
-        content.extend(images.into_iter().map(arko_ai::Content::Image));
+        content.extend(images.into_iter().map(arko_ai::Content::attachment));
         content.extend(self.take_tool_image_content());
         self.conversation.add_user_message_with_contents(content);
         self.increment_user_message_count();
@@ -1342,7 +1349,7 @@ impl Task {
             .flat_map(|attachment| {
                 [
                     arko_ai::Content::Text(attachment.description),
-                    arko_ai::Content::Image(attachment.image),
+                    arko_ai::Content::attachment(attachment.image),
                 ]
             })
             .collect()

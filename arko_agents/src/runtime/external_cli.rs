@@ -491,6 +491,9 @@ fn input_blocks<'a>(contents: impl Iterator<Item = &'a ai::Content>) -> Value {
                     "type": "image",
                     "source": {"type": "base64", "data": &**data, "media_type": mime_type},
                 })),
+                ai::Content::Audio(_) | ai::Content::Video(_) => {
+                    Some(json!({"type":"text", "text":"[Claude Code can't take this recording.]"}))
+                }
                 ai::Content::Image(ai::Image::Url(url)) => {
                     Some(json!({"type": "text", "text": format!("Image: {url}")}))
                 }
@@ -2600,7 +2603,7 @@ impl ExternalCliRun {
                 .filter(|message| message.role == ai::Role::User)
                 .flat_map(|message| &message.content)
         };
-        let input = if contents().any(|content| content.as_image().is_some()) {
+        let input = if contents().any(|content| content.as_media().is_some()) {
             input_blocks(contents())
         } else {
             Value::String(parts.join("\n\n"))

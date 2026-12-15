@@ -266,7 +266,27 @@ impl AgentLoop {
 /// `conversation` as a request with `config` sends it. A request that
 /// offers no tools (an agent switched to a chat, say) sends its earlier
 /// tool calls and results as text (`arko_ai::Conversation::tool_history_as_text`).
-fn as_sent(conversation: ai::Conversation, config: &ai::GenerationConfig) -> ai::Conversation {
+fn as_sent(mut conversation: ai::Conversation, config: &ai::GenerationConfig) -> ai::Conversation {
+    // A fallback model or a resumed task may take fewer inputs. Keep the
+    // original recording in history for a later request that can use it.
+    for message in &mut conversation.messages {
+        for part in &mut message.content {
+            let (ai::Content::Audio(file) | ai::Content::Video(file)) = part else {
+                continue;
+            };
+            let reason = if file.recording_kind() == Some(ai::media::Kind::Video)
+                && conversation.model.provider == ai::Provider::OpenAI
+                && config.offered_tools().is_some()
+            {
+                Some("OpenAI can't read video with function tools".into())
+            } else {
+                conversation.model.check_attachment(file).err()
+            };
+            if let Some(reason) = reason {
+                *part = ai::Content::Text(format!("[Recording left out because {reason}]"));
+            }
+        }
+    }
     if config.offered_tools().is_some() {
         return conversation;
     }
