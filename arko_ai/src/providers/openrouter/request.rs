@@ -80,9 +80,12 @@ impl PreparedRequest {
         }
         let mut notices = Vec::new();
         for (index, pending) in self.recordings.iter().enumerate() {
-            // Refuse a new clip that won't fit even on its own. A later
-            // text-only turn can still proceed without it.
-            if index + 1 == self.recordings.len() && pending.message + 1 == self.body.messages.len()
+            // A prompt can follow its attachment in a separate message.
+            // Only an assistant reply makes the latest recording history.
+            if index + 1 == self.recordings.len()
+                && !self.body.messages[pending.message..]
+                    .iter()
+                    .any(|message| message["role"] == "assistant")
             {
                 break;
             }

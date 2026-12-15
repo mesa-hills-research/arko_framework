@@ -789,7 +789,18 @@ async fn recording_limit_includes_base64_and_request_overhead_before_reading_fil
         "{error}"
     );
 
-    // A later message can proceed without it, even if the file is gone.
+    // A prompt after the attachment is still part of the same turn.
+    conversation.add_user_message("Describe the clip.");
+    let request = client()
+        .build_request(&conversation, &GenerationConfig::default())
+        .unwrap();
+    assert!(matches!(
+        request.encode().await,
+        Err(Error::InvalidRequest(_))
+    ));
+
+    // A later turn can proceed without it, even if the file is gone.
+    conversation.add_assistant_message("A forest.");
     conversation.add_user_message("Instead, answer without the clip.");
     let request = client()
         .build_request(&conversation, &GenerationConfig::default())
