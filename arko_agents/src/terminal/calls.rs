@@ -782,6 +782,7 @@ fn save_images(directory: &Path, images: &[ToolImage]) -> Option<String> {
     let mut unsaved = 0;
     for (index, image) in images.iter().enumerate() {
         match &image.image {
+            arko_ai::Image::Recording(_) => continue,
             arko_ai::Image::Url(url) => places.push(url.clone()),
             arko_ai::Image::Base64 { data, mime_type } => {
                 let extension = match mime_type.as_str() {

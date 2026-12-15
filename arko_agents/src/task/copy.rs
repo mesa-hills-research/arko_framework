@@ -295,7 +295,7 @@ mod tests {
     fn image_data(fill: u8) -> String {
         match image(fill) {
             Image::Base64 { data, .. } => data.to_string(),
-            Image::Url(_) => unreachable!(),
+            Image::Recording(_) | Image::Url(_) => unreachable!(),
         }
     }
 

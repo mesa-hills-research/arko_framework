@@ -1182,6 +1182,7 @@ impl GoogleClient {
 
     fn convert_image_block(&self, image: &Image) -> Result<InteractionContentBlock, Error> {
         match image {
+            Image::Recording(_) => Err(Error::InvalidRequest("A recording isn't an image".into())),
             Image::Url(_) => Err(Error::UnsupportedFeature(
                 "Google does not support image URLs, only base64 data.".to_string(),
             )),

@@ -70,6 +70,9 @@ impl ToolOutput {
                 crate::Image::Base64 { data, mime_type } => {
                     json!({"type": "image", "data": &**data, "mimeType": mime_type})
                 }
+                crate::Image::Recording(_) => {
+                    json!({"type":"text", "text":"Claude Code doesn't take audio or video."})
+                }
                 crate::Image::Url(url) => json!({"type": "text", "text": format!("Image: {url}")}),
             });
         }

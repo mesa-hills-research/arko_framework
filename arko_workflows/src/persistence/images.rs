@@ -203,6 +203,10 @@ impl ImageFiles {
 }
 
 impl ImageStore for ImageFiles {
+    fn recording_dir(&self) -> Option<&Path> {
+        Some(&self.dir)
+    }
+
     fn save(&self, data: &str, mime_type: &str) -> Result<String, String> {
         // Known, and its file still there (one deleted since is written
         // again).
@@ -329,6 +333,35 @@ mod tests {
         dir
     }
 
+    #[tokio::test]
+    async fn recordings_are_saved_once_and_verified_after_resume() {
+        let dir = run_dir();
+        let files = ImageFiles::in_run_dir(&dir);
+        let clip = arko_ai::Recording::from_bytes(b"audio", "audio/mpeg").unwrap();
+        let json = files.with(|| serde_json::to_value(&clip).unwrap());
+        assert_eq!(
+            json,
+            serde_json::json!({"sha256":clip.sha256(),"bytes":5,"mime_type":"audio/mpeg"})
+        );
+        assert_eq!(json, files.with(|| serde_json::to_value(&clip).unwrap()));
+        assert_eq!(std::fs::read_dir(files.dir()).unwrap().count(), 1);
+        drop(clip);
+        let resumed: arko_ai::Recording =
+            files.with(|| serde_json::from_value(json.clone()).unwrap());
+        assert_eq!(resumed.read().await.unwrap(), b"audio");
+        let path = files.dir().join(format!("{}.media", resumed.sha256()));
+        std::fs::write(path, b"other").unwrap();
+        assert!(resumed.read().await.is_err());
+        let mut bad = json;
+        bad["sha256"] = "../other".into();
+        assert!(
+            files
+                .with(|| serde_json::from_value::<arko_ai::Recording>(bad))
+                .is_err()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// An image is saved once, as its bytes, under its hash. The JSON
     /// holds the name, and reads back through the files, also in a fresh
     /// process (an empty cache).
@@ -362,7 +395,7 @@ mod tests {
             fresh.known(
                 match &image {
                     arko_ai::Image::Base64 { data, .. } => data,
-                    arko_ai::Image::Url(_) => unreachable!(),
+                    arko_ai::Image::Recording(_) | arko_ai::Image::Url(_) => unreachable!(),
                 },
                 "image/png"
             ),

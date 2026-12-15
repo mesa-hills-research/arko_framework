@@ -49,6 +49,7 @@ impl Debug for ToolImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match &self.image {
             arko_ai::Image::Base64 { mime_type, .. } => mime_type.as_str(),
+            arko_ai::Image::Recording(file) => file.mime_type(),
             arko_ai::Image::Url(_) => "URL",
         };
         f.debug_struct("ToolImage")
@@ -82,6 +83,7 @@ impl ToolImage {
                 let data = data.trim_end_matches('=');
                 Some(data.len() / 4 * 3 + (data.len() % 4).saturating_sub(1))
             }
+            arko_ai::Image::Recording(file) => Some(file.len()),
             arko_ai::Image::Url(_) => None,
         }
     }
@@ -194,7 +196,7 @@ impl ToolOutput {
                     }
                     let bytes = match &image.image {
                         arko_ai::Image::Base64 { data, .. } => data.len(),
-                        arko_ai::Image::Url(_) => 0,
+                        arko_ai::Image::Recording(_) | arko_ai::Image::Url(_) => 0,
                     };
                     if let Err(full) = room.take(bytes) {
                         let limits = model.image_limits();

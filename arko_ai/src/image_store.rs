@@ -23,6 +23,11 @@ use crate::message::Image;
 /// Where images are saved while a value is serialized, and read from while
 /// it is deserialized. See [`with_image_store`].
 pub trait ImageStore: Send + Sync {
+    /// The store's directory for content-addressed recordings, if supported.
+    fn recording_dir(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Saves the image (base64 `data`, of `mime_type`) and returns the
     /// reference written in its place. Saving the same image again returns
     /// the same reference.
@@ -98,13 +103,16 @@ impl Image {
     }
 }
 
-fn current() -> Option<Arc<dyn ImageStore>> {
+pub(crate) fn current() -> Option<Arc<dyn ImageStore>> {
     STORE.with(|store| store.borrow().clone())
 }
 
 impl Serialize for Image {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
+            Image::Recording(recording) => {
+                serializer.serialize_newtype_variant("Image", 2, "Recording", recording)
+            }
             Image::Url(url) => serializer.serialize_newtype_variant("Image", 0, "Url", url),
             Image::Base64 { data, mime_type } => {
                 let stored = match current() {
@@ -127,6 +135,7 @@ impl Serialize for Image {
 /// that holds it.
 #[derive(Deserialize)]
 enum Repr {
+    Recording(crate::Recording),
     Url(String),
     Base64 {
         #[serde(default)]
@@ -140,6 +149,7 @@ enum Repr {
 impl<'de> Deserialize<'de> for Image {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match Repr::deserialize(deserializer)? {
+            Repr::Recording(recording) => Image::Recording(recording),
             Repr::Url(url) => Image::Url(url),
             Repr::Base64 {
                 data: Some(data),

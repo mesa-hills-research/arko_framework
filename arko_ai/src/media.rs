@@ -103,6 +103,8 @@ pub(crate) fn extension(mime: &str) -> Option<&'static str> {
 impl Media {
     pub fn recording_kind(&self) -> Option<Kind> {
         match self {
+            Self::Recording(file) if file.mime_type().starts_with("video/") => Some(Kind::Video),
+            Self::Recording(_) => Some(Kind::Audio),
             Self::Base64 { mime_type, .. } if mime_type.starts_with("video/") => Some(Kind::Video),
             Self::Base64 { mime_type, .. } if mime_type.starts_with("audio/") => Some(Kind::Audio),
             _ => None,
@@ -119,10 +121,7 @@ impl Model {
         };
         let name = kind.name();
         if !supported {
-            return Err(format!(
-                "model '{}' doesn't take {name}. Try GPT-6.3 Astra",
-                self.id
-            ));
+            return Err(format!("model '{}' doesn't take {name}", self.id));
         }
         if !mime.starts_with(name) || extension(mime).is_none() {
             return Err(format!("{mime} isn't a supported {name} format"));
@@ -152,15 +151,10 @@ impl Model {
 }
 
 fn check(model: &Model, kind: Kind, media: &Media) -> Result<(), String> {
-    let Media::Base64 { data, mime_type } = media else {
+    let Media::Recording(file) = media else {
         return Err(format!("{} requires file data", kind.name()));
     };
-    let padding = usize::from(data.ends_with('=')) + usize::from(data.ends_with("=="));
-    model.check_recording(
-        kind,
-        mime_type,
-        (data.len() / 4 * 3).saturating_sub(padding),
-    )
+    model.check_recording(kind, file.mime_type(), file.len())
 }
 
 pub(crate) fn validate(conversation: &Conversation) -> Result<(), Error> {
@@ -207,7 +201,9 @@ mod tests {
         let mut wrong_provider = astra.clone();
         wrong_provider.provider = Provider::Anthropic;
         for (mime, kind) in [("audio/mpeg", Kind::Audio), ("video/mp4", Kind::Video)] {
-            let part = Content::attachment(Media::from_bytes(b"sample", mime));
+            let part = Content::attachment(Media::Recording(
+                crate::Recording::from_bytes(b"sample", mime).unwrap(),
+            ));
             let encoded = serde_json::to_string(&part).unwrap();
             assert_eq!(serde_json::from_str::<Content>(&encoded).unwrap(), part);
             for model in [
@@ -223,10 +219,7 @@ mod tests {
                     validate(&conversation).unwrap();
                 } else {
                     let error = validate(&conversation).unwrap_err().to_string();
-                    assert!(
-                        error.contains(kind.name()) && error.contains("Astra"),
-                        "{error}"
-                    );
+                    assert!(error.contains(kind.name()), "{error}");
                 }
             }
             astra.check_recording(kind, mime, kind.max_bytes()).unwrap();

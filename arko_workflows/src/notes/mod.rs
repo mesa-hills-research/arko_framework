@@ -227,13 +227,17 @@ pub struct PostedNote {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoteImage {
+    Recording(arko_ai::Recording),
     /// An image at a URL.
     Url(String),
     /// An image the workflow keeps by name, `<SHA-256 of its bytes>.<type>`.
     /// A persisted run keeps it in a file of that name in its directory's
     /// `images` folder, written when the note is posted. A run that isn't
     /// persisted keeps it in memory.
-    Stored { name: String, mime_type: String },
+    Stored {
+        name: String,
+        mime_type: String,
+    },
 }
 
 /// The notes as a checkpoint saves them in
@@ -371,6 +375,7 @@ impl NoteBoard {
         std::mem::take(&mut note.images)
             .into_iter()
             .map(|image| match image {
+                arko_ai::Image::Recording(file) => Ok(NoteImage::Recording(file)),
                 arko_ai::Image::Url(url) => Ok(NoteImage::Url(url)),
                 arko_ai::Image::Base64 { data, mime_type } => {
                     let name = match &self.events {
@@ -391,6 +396,7 @@ impl NoteBoard {
     /// Note image `image`.
     pub(crate) fn image(&self, image: &NoteImage) -> Result<arko_ai::Image, String> {
         let (name, mime_type) = match image {
+            NoteImage::Recording(file) => return Ok(arko_ai::Image::Recording(file.clone())),
             NoteImage::Url(url) => return Ok(arko_ai::Image::Url(url.clone())),
             NoteImage::Stored { name, mime_type } => (name, mime_type),
         };
@@ -437,6 +443,10 @@ impl NoteBoard {
                             }),
                         }
                     }
+                    (Some(model), NoteImage::Recording(_)) => self.image(image).and_then(|media| {
+                        model.check_attachment(&media)?;
+                        Ok(media)
+                    }),
                     (Some(model), NoteImage::Url(_)) => self
                         .image(image)
                         .and_then(|image| Ok(model.sendable_image(&image)?.unwrap_or(image))),

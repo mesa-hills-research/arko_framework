@@ -577,6 +577,7 @@ mod tests {
     fn mime(image: &Image) -> &str {
         match image {
             Image::Base64 { mime_type, .. } => mime_type,
+            Image::Recording(_) => "recording",
             Image::Url(_) => "url",
         }
     }

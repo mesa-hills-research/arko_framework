@@ -1295,6 +1295,9 @@ impl AnthropicClient {
 
     fn convert_image_to_anthropic(&self, image: &Image) -> Result<AnthropicImageContent, Error> {
         match image {
+            Image::Recording(_) => Err(Error::UnsupportedFeature(
+                "Anthropic doesn't take recordings".into(),
+            )),
             Image::Url(_) => Err(Error::UnsupportedFeature(
                 "Anthropic does not support image URLs, only base64 data.".to_string(),
             )),

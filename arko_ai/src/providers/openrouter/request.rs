@@ -160,6 +160,7 @@ fn check_interleaved_thinking(model: &Model, config: &GenerationConfig) -> Resul
 
 fn image_part(image: &Image) -> Value {
     let url = match image {
+        Image::Recording(_) => unreachable!("validated image"),
         Image::Url(url) => url.clone(),
         Image::Base64 { data, mime_type } => format!("data:{mime_type};base64,{data}"),
     };

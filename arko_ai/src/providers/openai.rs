@@ -2946,6 +2946,7 @@ impl OpenAIClient {
 
     fn convert_image_to_openai(&self, image: &Image) -> Result<String, Error> {
         match image {
+            Image::Recording(_) => Err(Error::InvalidRequest("A recording isn't an image".into())),
             Image::Url(url) => Ok(url.clone()),
             Image::Base64 { data, mime_type } => Ok(format!("data:{};base64,{}", mime_type, data)),
         }

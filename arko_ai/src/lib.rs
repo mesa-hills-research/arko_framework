@@ -28,6 +28,8 @@ pub mod process_tree;
 pub mod prompt_cache;
 pub mod providers;
 pub mod reasoning;
+mod recording;
+pub use recording::Recording;
 pub mod request_size;
 pub mod retry;
 pub mod stop;

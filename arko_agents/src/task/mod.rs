@@ -714,7 +714,7 @@ pub(crate) fn admit_context_images(
             }
             let bytes = match &image.image {
                 arko_ai::Image::Base64 { data, .. } => data.len(),
-                arko_ai::Image::Url(_) => 0,
+                arko_ai::Image::Recording(_) | arko_ai::Image::Url(_) => 0,
             };
             room.take(bytes).map_err(|full| match full {
                 crate::tool::Full::Images => {

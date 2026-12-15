@@ -46,6 +46,13 @@ impl Content {
         }
     }
 
+    pub fn as_media(&self) -> Option<&Media> {
+        match self {
+            Self::Image(media) | Self::Audio(media) | Self::Video(media) => Some(media),
+            _ => None,
+        }
+    }
+
     pub fn as_image(&self) -> Option<&Image> {
         match self {
             Content::Image(image) => Some(image),
@@ -73,6 +80,7 @@ pub use Media as Image;
 /// holds the same bytes as the original.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Media {
+    Recording(crate::Recording),
     Url(String),
     Base64 {
         data: std::sync::Arc<str>,
