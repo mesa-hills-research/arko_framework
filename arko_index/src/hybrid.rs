@@ -5,11 +5,10 @@
 //! 50) from each ranking and combines them with [`Fusion`]:
 //!
 //! - [`Fusion::Rrf`] (default) uses reciprocal rank fusion. Each list
-//!   containing a chunk contributes `weight
-//! (k + rank)` to its score. Ranks start at 1. By default `k = 60` and both
-//! weights are 1. Only ranks matter, so a chunk that ranks high in both lists
-//! has an advantage even when BM25 scores and cosine similarities use
-//! different scales.
+//!   containing a chunk contributes `weight / (k + rank)` to its score.
+//!   Ranks start at 1. By default `k = 60` and both weights are 1. Only ranks
+//!   matter, so a chunk that ranks high in both lists has an advantage even
+//!   when BM25 scores and cosine similarities use different scales.
 //! - [`Fusion::Linear`] uses min-max normalization to scale each list's
 //!   candidate scores to `[0, 1]`. Equal scores across a list all become 1. A
 //!   missing chunk scores 0. The final score is
