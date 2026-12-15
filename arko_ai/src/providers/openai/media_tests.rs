@@ -297,7 +297,7 @@ async fn older_audio_is_left_out_when_the_decoded_total_is_too_large() {
     let body = serde_json::to_value(request).unwrap();
     assert_eq!(
         body["input"][0]["content"][0]["text"],
-        crate::media::OMITTED_RECORDING
+        "[Audio clip 1 in this message (96 kB) left out because the request would exceed OpenAI's 64 MiB decoded audio limit.]"
     );
     assert_eq!(body["input"][1]["content"][0]["type"], "input_audio");
 }

@@ -254,38 +254,6 @@ fn image_part(image: &Image) -> Result<Value, Error> {
     Ok(json!({"type": "image_url", "image_url": {"url": url}}))
 }
 
-/// Identify a clip in an omission notice without logging a file path or
-/// text from the prompt. A tool label must match a call in this turn.
-fn recording_name(
-    file: &Recording,
-    position: &mut usize,
-    label: Option<&str>,
-    results: Option<&Message>,
-) -> String {
-    use crate::media::{Kind, recording_label};
-    let (kind, name) = if file.mime_type().starts_with("audio/") {
-        (Kind::Audio, "Audio")
-    } else {
-        (Kind::Video, "Video")
-    };
-    if let (Some(label), Some(results)) = (label, results) {
-        for result in results.content.iter().filter_map(Content::as_tool_result) {
-            let id = result.call_id.as_deref().unwrap_or("unidentified");
-            if label.starts_with(&recording_label(kind, &result.name, id, "")) {
-                return format!("{name} from tool {}, call {id}", result.name);
-            }
-        }
-    }
-    *position += 1;
-    let size = match file.len() {
-        1 => "1 byte".into(),
-        bytes @ ..1000 => format!("{bytes} bytes"),
-        bytes @ ..1_000_000 => format!("{} kB", (bytes + 500) / 1000),
-        bytes => format!("{} MB", (bytes + 500_000) / 1_000_000),
-    };
-    format!("{name} clip {position} in this message ({size})")
-}
-
 /// User content is a plain string for a single text part, otherwise parts.
 fn user_content(
     contents: &[&Content],
@@ -317,7 +285,7 @@ fn user_content(
                     message,
                     part: parts.len(),
                     field,
-                    name: recording_name(file, position, previous, results),
+                    name: crate::media::recording_name(file, position, previous, results),
                     file: file.clone(),
                 });
                 input

@@ -9,7 +9,8 @@ Use `Content::attachment` with a `Media::Recording` to send audio or video.
 - GPT-6.3 Astra takes inline audio with an API key or ChatGPT login. With an API key and
   no function tools, it can read video too. OpenAI keeps the uploaded video for 24 hours.
   With an image store, saved conversations keep one copy of each frame and audio clip
-  returned by OpenAI.
+  returned by OpenAI. If audio exceeds the request limit, Arko leaves out older clips first
+  and names them in the request and log.
 - Gemini accepts recordings inline. If the request would exceed 20 MB, Arko uploads the
   largest recordings to the Files API and waits for Google to process them. Google keeps
   uploads for 48 hours. The same client can reuse them for 47 hours.

@@ -7,8 +7,6 @@ const GEMINI_FILE_BYTES: usize = 2_000_000_000;
 // OpenRouter sends recordings inline. Arko caps the whole request because
 // the catalog doesn't give the upstream provider's byte limit.
 pub(crate) const OPENROUTER_REQUEST_BYTES: usize = 100_000_000;
-pub(crate) const OMITTED_RECORDING: &str =
-    "[Recording left out because this request exceeds the model's media limit.]";
 pub const MAX_VIDEO_BYTES: usize = 512 * 1024 * 1024;
 pub const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_AUDIO_URL_BYTES: usize = 50 * 1024 * 1024;
@@ -185,6 +183,37 @@ pub(crate) async fn encode(file: &crate::Recording, mut prefix: String) -> Resul
     })
     .await
     .map_err(|error| Error::InvalidRequest(format!("Couldn't encode the recording. {error}")))
+}
+
+/// Identify a clip in an omission notice without logging a file path or
+/// text from the prompt. A tool label must match a call in this turn.
+pub(crate) fn recording_name(
+    file: &crate::Recording,
+    position: &mut usize,
+    label: Option<&str>,
+    results: Option<&crate::Message>,
+) -> String {
+    let (kind, name) = if file.mime_type().starts_with("audio/") {
+        (Kind::Audio, "Audio")
+    } else {
+        (Kind::Video, "Video")
+    };
+    if let (Some(label), Some(results)) = (label, results) {
+        for result in results.content.iter().filter_map(Content::as_tool_result) {
+            let id = result.call_id.as_deref().unwrap_or("unidentified");
+            if label.starts_with(&recording_label(kind, &result.name, id, "")) {
+                return format!("{name} from tool {}, call {id}", result.name);
+            }
+        }
+    }
+    *position += 1;
+    let size = match file.len() {
+        1 => "1 byte".into(),
+        bytes @ ..1000 => format!("{bytes} bytes"),
+        bytes @ ..1_000_000 => format!("{} kB", (bytes + 500) / 1000),
+        bytes => format!("{} MB", (bytes + 500_000) / 1_000_000),
+    };
+    format!("{name} clip {position} in this message ({size})")
 }
 
 impl Media {

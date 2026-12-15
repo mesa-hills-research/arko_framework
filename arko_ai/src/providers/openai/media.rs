@@ -179,13 +179,13 @@ fn wav_seconds(bytes: &[u8]) -> Option<f64> {
     None
 }
 
-async fn inline_audio(file: &Recording, budget: &mut Budget) -> Result<Value, Error> {
+async fn inline_audio(file: &Recording, name: &str, budget: &mut Budget) -> Result<Value, Error> {
     let mime = file.mime_type();
     let mut url = format!("data:{mime};base64,");
     let encoded = url.len() + file.len().div_ceil(3) * 4;
     let mut next = *budget;
     if next.audio(encoded, 0).is_err() && encoded <= MAX_AUDIO_URL_BYTES {
-        return Ok(omission());
+        return Ok(omission(name, "512 MiB inline media"));
     }
     if encoded > MAX_AUDIO_URL_BYTES {
         return Err(Error::InvalidRequest(
@@ -207,7 +207,7 @@ async fn inline_audio(file: &Recording, budget: &mut Budget) -> Result<Value, Er
         }
         // OpenAI decodes to 24 kHz mono PCM16.
         if next.audio(0, (seconds * 48000.0).ceil() as usize).is_err() {
-            return Ok(omission());
+            return Ok(omission(name, "64 MiB decoded audio"));
         }
     }
     *budget = next;
@@ -226,8 +226,11 @@ async fn inline_audio(file: &Recording, budget: &mut Budget) -> Result<Value, Er
     Ok(item)
 }
 
-fn omission() -> Value {
-    json!({"type":"input_text", "text":crate::media::OMITTED_RECORDING})
+fn omission(name: &str, limit: &str) -> Value {
+    let text =
+        format!("[{name} left out because the request would exceed OpenAI's {limit} limit.]");
+    log::warn!("{text}");
+    json!({"type":"input_text", "text":text})
 }
 
 fn parts(input: &mut OpenAIInputEntry) -> &mut [OpenAIContentItem] {
@@ -342,11 +345,11 @@ impl OpenAIClient {
         // change of login or tools can also make older videos unavailable.
         let hosted = matches!(auth, OpenAIAuth::ApiKey(_)) && request.tools.is_none();
         for part in request.input.iter_mut().flat_map(parts).rev() {
-            let OpenAIContentItem::Recording(Image::Recording(file)) = part else {
+            let OpenAIContentItem::Recording { file, name } = part else {
                 continue;
             };
             let prepared = if file.mime_type().starts_with("audio/") {
-                inline_audio(file, &mut budget).await?
+                inline_audio(file, name, &mut budget).await?
             } else if hosted {
                 let id = self.upload_video(auth, file).await?;
                 videos.insert(id.clone(), file.sha256().to_owned());
@@ -453,7 +456,9 @@ mod tests {
     #[tokio::test]
     async fn raw_pcm_declares_the_sample_rate() {
         let clip = Recording::from_bytes(&[0, 1], "audio/pcm").unwrap();
-        let part = inline_audio(&clip, &mut Budget::default()).await.unwrap();
+        let part = inline_audio(&clip, "clip", &mut Budget::default())
+            .await
+            .unwrap();
         assert_eq!(
             part,
             json!({"type":"input_audio", "audio_url":"data:audio/pcm;base64,AAE=", "format":{"type":"audio/pcm", "sample_rate":16000}})
@@ -465,7 +470,7 @@ mod tests {
         let mut wav = super::super::media_tests::tone();
         wav[28..32].copy_from_slice(&64u32.to_le_bytes());
         let clip = Recording::from_bytes(&wav, "audio/wav").unwrap();
-        let error = inline_audio(&clip, &mut Budget::default())
+        let error = inline_audio(&clip, "clip", &mut Budget::default())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("20 minutes"));

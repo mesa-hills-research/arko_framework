@@ -2675,6 +2675,7 @@ impl OpenAIClient {
                             "user",
                             &filtered,
                             message.id.as_deref(),
+                            Some(message),
                         )?;
 
                         request.input.push(OpenAIInputEntry::Message(message));
@@ -2816,12 +2817,15 @@ impl OpenAIClient {
         role: &str,
         contents: &[&Content],
         id: Option<&str>,
+        results: Option<&Message>,
     ) -> Result<OpenAIInputMessage, Error> {
         let content = match contents {
             [] => None,
             [Content::Text(text)] if role != "assistant" => Some(OpenAIContent::Text(text.clone())),
             _ => {
                 let mut items = Vec::new();
+                let (mut audio, mut video) = (0, 0);
+                let mut previous = None;
                 for part in contents {
                     items.push(match part {
                         Content::Text(text) if role == "assistant" => {
@@ -2829,11 +2833,26 @@ impl OpenAIClient {
                         }
                         Content::Text(text) => OpenAIContentItem::InputText { text: text.clone() },
                         Content::Image(image) => self.image_item(image)?,
-                        Content::Video(media) | Content::Audio(media) => {
-                            OpenAIContentItem::Recording(media.clone())
+                        Content::Video(Image::Recording(file))
+                        | Content::Audio(Image::Recording(file)) => {
+                            let position = if file.mime_type().starts_with("audio/") {
+                                &mut audio
+                            } else {
+                                &mut video
+                            };
+                            let name =
+                                crate::media::recording_name(file, position, previous, results);
+                            OpenAIContentItem::Recording {
+                                file: file.clone(),
+                                name,
+                            }
+                        }
+                        Content::Video(_) | Content::Audio(_) => {
+                            return Err(Error::InvalidRequest("Recordings need file data".into()));
                         }
                         Content::ToolResult(_) => continue,
                     });
+                    previous = part.as_text();
                 }
                 Some(OpenAIContent::Array(items))
             }
@@ -2861,7 +2880,7 @@ impl OpenAIClient {
             .iter()
             .filter(|part| part.as_tool_result().is_none())
             .collect();
-        self.convert_filtered_to_openai_message(role, &content, message.id.as_deref())
+        self.convert_filtered_to_openai_message(role, &content, message.id.as_deref(), None)
     }
 
     fn image_item(&self, image: &Image) -> Result<OpenAIContentItem, Error> {
@@ -3216,7 +3235,10 @@ enum OpenAIContentItem {
         image_url: String,
     },
     #[serde(skip)]
-    Recording(crate::Media),
+    Recording {
+        file: crate::Recording,
+        name: String,
+    },
     #[serde(untagged)]
     Prepared(Value),
 }
