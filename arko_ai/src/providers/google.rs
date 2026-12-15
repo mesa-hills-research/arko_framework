@@ -1337,8 +1337,7 @@ impl GoogleClient {
                 } else {
                     (None, part)
                 };
-                let target = recording_result(message, label.map(String::as_str), attachment)
-                    .unwrap_or(last);
+                let target = recording_result(message, attachment).unwrap_or(last);
                 if let Some(label) = label {
                     extra[target].push(InteractionContentBlock::Text {
                         text: label.clone(),
@@ -1640,37 +1639,19 @@ impl PendingFunctionCall {
     }
 }
 
-/// Returns the index of the tool result that supplied this recording. Match the
-/// whole label prefix so call IDs with a common prefix stay distinct.
-fn recording_result(results: &Message, label: Option<&str>, part: &Content) -> Option<usize> {
-    let kind = match part {
-        Content::Audio(_) => crate::media::Kind::Audio,
-        Content::Video(_) => crate::media::Kind::Video,
-        _ => return None,
+fn recording_result(results: &Message, part: &Content) -> Option<usize> {
+    let Media::Recording(file) = part.as_media()? else {
+        return None;
     };
-    let label = label?;
-    results
-        .content
-        .iter()
-        .filter_map(Content::as_tool_result)
-        .position(|result| {
-            let id = result.call_id.as_deref().unwrap_or("unidentified");
-            label.starts_with(&crate::media::recording_label(kind, &result.name, id, ""))
-        })
+    crate::media::recording_result(results, file).map(|(index, _)| index)
 }
 
 /// Keeps an unrelated user recording outside the function responses.
 fn only_tool_recordings(results: &Message, message: &Message) -> bool {
-    let mut label = None;
-    for part in &message.content {
-        if matches!(part, Content::Audio(_) | Content::Video(_))
-            && recording_result(results, label, part).is_none()
-        {
-            return false;
-        }
-        label = part.as_text();
-    }
-    true
+    message.content.iter().all(|part| {
+        !matches!(part, Content::Audio(_) | Content::Video(_))
+            || recording_result(results, part).is_some()
+    })
 }
 
 fn has_recordings(message: &Message) -> bool {
@@ -1930,10 +1911,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_clip_saved_without_a_call_id_stays_user_input_even_with_an_old_tool_label() {
+        let mut conversation = Conversation::new(Model::google_gemini_4_neon());
+        conversation.add_user_message_with_contents(vec![Content::ToolResult(
+            crate::ToolResult::new(Some("a".into()), "read_file", "done"),
+        )]);
+        conversation.add_user_message_with_contents(vec![
+            Content::Text("Video from tool read_file, call a: clip.mp4".into()),
+            recording("video/mp4"),
+        ]);
+        let request = GoogleClient::new("test")
+            .prepare_request(&conversation, &GenerationConfig::default(), false)
+            .await
+            .unwrap();
+        let steps = serde_json::to_value(&request.input).unwrap();
+        assert_eq!(steps[0]["type"], "function_result");
+        assert_eq!(steps[1]["type"], "user_input");
+        assert_eq!(steps[1]["content"][1]["type"], "video");
+    }
+
+    #[test]
+    fn only_tagged_recordings_follow_tools_without_ids() {
+        let results = Message::new_user_with_contents(vec![
+            Content::ToolResult(crate::ToolResult::new(None, "read_file", "")),
+            Content::ToolResult(crate::ToolResult::new(
+                Some("unidentified".into()),
+                "read_file",
+                "",
+            )),
+        ]);
+        let mut clip = Recording::from_bytes(b"ABC", "video/mp4").unwrap();
+        let labeled = Message::new_user_with_contents(vec![
+            Content::Text("Video from tool read_file, call unidentified: clip.mp4".into()),
+            Content::Video(Media::Recording(clip.clone())),
+        ]);
+        assert!(!only_tool_recordings(&results, &labeled));
+        assert_eq!(
+            crate::media::recording_name(&clip, &mut 0, Some(&results)),
+            "Video clip 1 in this message (3 bytes)"
+        );
+        clip.set_tool_call_id("");
+        assert_eq!(
+            crate::media::recording_name(&clip, &mut 0, Some(&results)),
+            "Video from tool read_file, call unidentified"
+        );
+        let part = Content::Video(Media::Recording(clip));
+        assert_eq!(recording_result(&results, &part), Some(0));
+        assert!(only_tool_recordings(
+            &results,
+            &Message::new_user_with_contents(vec![part])
+        ));
+    }
+
+    #[tokio::test]
     async fn tool_recordings_rejoin_their_calls_on_gemini_3_and_later() {
         let client = GoogleClient::new("test");
-        let video_label = "Video from tool read_file, call a: clip.mp4";
-        let audio_label = "Audio from tool read_file, call ab: song.wav";
+        let video_label = "Preview of clip.mp4";
+        let audio_label = "Audio from tool read_file, call a: misleading label";
+        let tool_clip = |mime, id| {
+            let mut file = Recording::from_bytes(b"ABC", mime).unwrap();
+            file.set_tool_call_id(id);
+            Content::attachment(Media::Recording(file))
+        };
         for separate in [true, false] {
             let mut conversation = Conversation::new(Model::google_gemini_4_neon());
             let mut results = ["a", "ab"]
@@ -1943,9 +1982,9 @@ mod tests {
                 .to_vec();
             let clips = vec![
                 Content::Text(audio_label.into()),
-                recording("audio/wav"),
+                tool_clip("audio/wav", "ab"),
                 Content::Text(video_label.into()),
-                recording("video/mp4"),
+                tool_clip("video/mp4", "a"),
             ];
             if separate {
                 conversation.add_user_message_with_contents(results);
@@ -2083,11 +2122,12 @@ mod tests {
         // larger recording needs an upload.
         const SIZE: usize = 14_990_000;
         const AUDIO_REPEATS: usize = 4_000;
-        let video = tokio::task::spawn_blocking(|| {
+        let mut video = tokio::task::spawn_blocking(|| {
             Recording::from_bytes(&vec![42; SIZE], "video/quicktime").unwrap()
         })
         .await
         .unwrap();
+        video.set_tool_call_id("a");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
         let mut client = GoogleClient::new("test").with_base_url(format!("{root}/v1/"));
