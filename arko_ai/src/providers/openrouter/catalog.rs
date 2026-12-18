@@ -363,5 +363,6 @@ pub(crate) fn model_from_entry(entry: &Value) -> Option<Model> {
             ..ModelPricing::default()
         },
         openrouter: Some(info),
+        openai_route: None,
     })
 }

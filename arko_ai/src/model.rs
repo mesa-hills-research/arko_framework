@@ -32,6 +32,21 @@ impl Provider {
     }
 }
 
+/// How requests for an OpenAI model sign in. A model that names a route
+/// ([`Model::openai_route`]) is sent that way only, and a model that names
+/// none goes by the client's default route
+/// ([`LLMClient::openai_default_route`](crate::LLMClient::openai_default_route)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OpenAIRoute {
+    /// An OpenAI API key, sent to the OpenAI API and billed per token.
+    #[serde(rename = "api-key")]
+    ApiKey,
+    /// A ChatGPT login, sent to the ChatGPT backend and counted against the
+    /// ChatGPT plan.
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelType {
     Standard,
@@ -96,6 +111,10 @@ pub struct Model {
     /// models created without a catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openrouter: Option<crate::providers::openrouter::OpenRouterModelInfo>,
+    /// The route an OpenAI model's requests take. `None` (the default) takes
+    /// the client's default route. Other providers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_route: Option<OpenAIRoute>,
 }
 
 /// Model data comes from vendor pricing docs and per-model pages:
@@ -142,6 +161,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 8.00,
                 output_cost_per_million: 40.00,
@@ -177,6 +197,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 8.00,
                 output_cost_per_million: 40.00,
@@ -210,6 +231,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 10.00,
@@ -241,6 +263,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 10.00,
                 output_cost_per_million: 50.00,
@@ -272,6 +295,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 10.00,
@@ -305,6 +329,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 10.00,
@@ -337,6 +362,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.00,
                 output_cost_per_million: 5.00,
@@ -368,6 +394,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.10,
                 output_cost_per_million: 0.50,
@@ -400,6 +427,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 4.00,
                 output_cost_per_million: 20.00,
@@ -431,6 +459,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 12.00,
@@ -462,6 +491,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.20,
                 output_cost_per_million: 1.20,
@@ -503,6 +533,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.25,
                 output_cost_per_million: 10.00,
@@ -535,6 +566,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: false,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 15.00,
                 output_cost_per_million: 120.00,
@@ -553,6 +585,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.25,
                 output_cost_per_million: 10.00,
@@ -580,6 +613,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.75,
                 output_cost_per_million: 14.00,
@@ -611,6 +645,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: false,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 21.00,
                 output_cost_per_million: 168.00,
@@ -629,6 +664,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.75,
                 output_cost_per_million: 14.00,
@@ -656,6 +692,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.50,
                 output_cost_per_million: 15.00,
@@ -686,6 +723,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: false,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 30.00,
                 output_cost_per_million: 180.00,
@@ -713,6 +751,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 5.00,
                 output_cost_per_million: 30.00,
@@ -748,6 +787,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: false,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 30.00,
                 output_cost_per_million: 180.00,
@@ -770,6 +810,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.75,
                 output_cost_per_million: 4.50,
@@ -797,6 +838,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.20,
                 output_cost_per_million: 1.25,
@@ -826,6 +868,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.25,
                 output_cost_per_million: 2.00,
@@ -855,6 +898,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.05,
                 output_cost_per_million: 0.40,
@@ -884,6 +928,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.10,
                 output_cost_per_million: 4.40,
@@ -913,6 +958,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 8.00,
@@ -943,6 +989,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: false,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 20.00,
                 output_cost_per_million: 80.00,
@@ -969,6 +1016,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 8.00,
@@ -996,6 +1044,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.40,
                 output_cost_per_million: 1.60,
@@ -1025,6 +1074,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.10,
                 output_cost_per_million: 0.40,
@@ -1053,6 +1103,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 8.00,
                 output_cost_per_million: 40.00,
@@ -1089,6 +1140,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 10.00,
                 output_cost_per_million: 50.00,
@@ -1130,6 +1182,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 10.00,
                 output_cost_per_million: 50.00,
@@ -1165,6 +1218,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 4.00,
                 output_cost_per_million: 20.00,
@@ -1189,6 +1243,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 5.00,
                 output_cost_per_million: 25.00,
@@ -1218,6 +1273,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 5.00,
                 output_cost_per_million: 25.00,
@@ -1254,6 +1310,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 10.00,
@@ -1279,6 +1336,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 10.00,
@@ -1319,6 +1377,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.10,
                 output_cost_per_million: 0.50,
@@ -1352,6 +1411,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 3.00,
                 output_cost_per_million: 15.00,
@@ -1381,6 +1441,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 3.00,
                 output_cost_per_million: 15.00,
@@ -1410,6 +1471,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 3.00,
                 output_cost_per_million: 15.00,
@@ -1439,6 +1501,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 15.00,
                 output_cost_per_million: 75.00,
@@ -1468,6 +1531,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 15.00,
                 output_cost_per_million: 75.00,
@@ -1497,6 +1561,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 5.00,
                 output_cost_per_million: 25.00,
@@ -1524,6 +1589,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 5.00,
                 output_cost_per_million: 25.00,
@@ -1552,6 +1618,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 5.00,
                 output_cost_per_million: 25.00,
@@ -1588,6 +1655,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 3.00,
                 output_cost_per_million: 15.00,
@@ -1611,6 +1679,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 3.00,
                 output_cost_per_million: 15.00,
@@ -1648,6 +1717,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 3.00,
                 output_cost_per_million: 15.00,
@@ -1671,6 +1741,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.00,
                 output_cost_per_million: 5.00,
@@ -1698,6 +1769,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.50,
                 output_cost_per_million: 9.00,
@@ -1727,6 +1799,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 1.25,
                 output_cost_per_million: 10.00,
@@ -1756,6 +1829,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.30,
                 output_cost_per_million: 2.50,
@@ -1785,6 +1859,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.10,
                 output_cost_per_million: 0.40,
@@ -1817,6 +1892,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: false,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.10,
                 output_cost_per_million: 0.40,
@@ -1851,6 +1927,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 12.00,
@@ -1880,6 +1957,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.50,
                 output_cost_per_million: 3.00,
@@ -1906,6 +1984,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 12.00,
@@ -1932,6 +2011,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 2.00,
                 output_cost_per_million: 12.00,
@@ -1961,6 +2041,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing: ModelPricing {
                 input_cost_per_million: 0.25,
                 output_cost_per_million: 1.50,
@@ -1991,6 +2072,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing,
         }
     }
@@ -2033,6 +2115,7 @@ impl Model {
             supports_image_input: true,
             supports_cache: true,
             openrouter: None,
+            openai_route: None,
             pricing,
         }
     }
@@ -2290,6 +2373,7 @@ impl Model {
             supports_cache: true,
             pricing: ModelPricing::default(),
             openrouter: None,
+            openai_route: None,
         }
     }
 
@@ -2359,6 +2443,13 @@ impl Model {
         ]
         .into_iter()
         .find(|family| self.id == *family)
+    }
+
+    /// This model, with its requests sent by `route` only. See
+    /// [`OpenAIRoute`].
+    pub fn with_openai_route(mut self, route: OpenAIRoute) -> Self {
+        self.openai_route = Some(route);
+        self
     }
 
     /// Every registered API model. CLI models are listed only by [`Model::list`].

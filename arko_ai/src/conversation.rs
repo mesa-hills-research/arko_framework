@@ -19,10 +19,18 @@ fn new_prompt_cache_key() -> String {
 /// is one, so a restored conversation prices calls and checks limits with
 /// current data (the rule `AgentLLMConfig` follows too). Ids the registry
 /// doesn't know (OpenRouter slugs, models added after this build) keep the
-/// saved copy.
+/// saved copy. The saved [`openai_route`](Model::openai_route) is kept
+/// either way, because it says how the caller sends the model and isn't
+/// registry data.
 fn registry_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Model, D::Error> {
     let saved = Model::deserialize(deserializer)?;
-    Ok(Model::get(saved.provider.clone(), &saved.id).unwrap_or(saved))
+    Ok(match Model::get(saved.provider.clone(), &saved.id) {
+        Ok(current) => Model {
+            openai_route: saved.openai_route,
+            ..current
+        },
+        Err(_) => saved,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,8 +38,9 @@ pub struct Conversation {
     /// The model the conversation is sent to. When a conversation is
     /// deserialized, a model the registry knows is replaced by its current
     /// registry entry (see [`Model::get`]), including a saved copy whose
-    /// fields were customized. Other ids keep the saved copy. To keep custom
-    /// pricing or limits, use an id the registry doesn't know.
+    /// fields were customized, and keeps its saved
+    /// [`openai_route`](Model::openai_route). Other ids keep the saved copy.
+    /// To keep custom pricing or limits, use an id the registry doesn't know.
     #[serde(deserialize_with = "registry_model")]
     pub model: Model,
     pub system_message: Option<String>,

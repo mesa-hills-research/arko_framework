@@ -30,12 +30,13 @@
 //!   reasoning. After a switch, requests replay only reasoning produced by
 //!   the account serving them.
 
-use super::{OpenAIAuth, OpenAIClient};
+use super::{OpenAIAuth, OpenAIClient, route_words};
 use crate::{
     codex_auth::CodexAuthFile,
     config::GenerationConfig,
     conversation::Conversation,
     error::{Error, ErrorKind},
+    model::OpenAIRoute,
     providers::{GenerationResponse, ProviderClient, StreamEvent},
     reasoning::ReasoningArtifact,
     retry::MAX_SERVER_DELAY_HINT,
@@ -1638,6 +1639,15 @@ impl ChatGptAccounts {
         mut tried: BTreeSet<usize>,
     ) -> BoxFuture<'a, Result<BoxStream<'static, Result<StreamEvent, Error>>, Error>> {
         Box::pin(async move {
+            // The list signs in with ChatGPT logins only, so a model sent with
+            // an API key goes nowhere, checks and refreshes included.
+            if let Some(route @ OpenAIRoute::ApiKey) = conversation.model.openai_route {
+                return Err(Error::InvalidRequest(format!(
+                    "{} is sent with {}, and a ChatGPT account list signs in with ChatGPT logins. Nothing was sent.",
+                    conversation.model.id,
+                    route_words(route)
+                )));
+            }
             // An entry set aside whose file now holds another account (the
             // usual reason to sign in again) is a new sign-in, usable at once.
             for index in self.set_aside_with_files() {
@@ -1672,7 +1682,11 @@ impl ChatGptAccounts {
                         .refresh_oauth_token_if_expiring(REFRESH_MARGIN)
                         .await?;
                     let prepared = self.prepare(conversation, index);
-                    client.generate_stream(&prepared, config).await
+                    // Bound to the login, so an account whose client now
+                    // holds an API key sends nothing.
+                    client
+                        .generate_stream_by(&prepared, config, Some(OpenAIRoute::ChatGpt))
+                        .await
                 }
                 .await;
                 match opened {

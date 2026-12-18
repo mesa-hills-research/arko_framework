@@ -4,7 +4,7 @@ use crate::{
     conversation::Conversation,
     error::Error,
     message::{Content, Image, Message, Role},
-    model::{ModelType, Provider as ProviderType},
+    model::{Model, ModelType, OpenAIRoute, Provider as ProviderType},
     pricing::ServiceTier,
     reasoning::{OpenAIEffort, OpenAIReasoningMode, ReasoningArtifact},
     retry::BackoffPolicy,
@@ -147,6 +147,44 @@ pub enum OpenAIAuth {
 impl OpenAIAuth {
     fn is_chatgpt_oauth(&self) -> bool {
         matches!(self, OpenAIAuth::ChatGptOAuth(_))
+    }
+
+    /// The route these credentials sign in by.
+    pub fn route(&self) -> OpenAIRoute {
+        match self {
+            OpenAIAuth::ApiKey(_) => OpenAIRoute::ApiKey,
+            OpenAIAuth::ChatGptOAuth(_) => OpenAIRoute::ChatGpt,
+        }
+    }
+
+    /// Fails with nothing sent unless these credentials sign in by the route
+    /// `model` names and by `picked`, the route the caller chose for the
+    /// request. The request's address and its `Authorization` header are
+    /// both made from the credentials checked here.
+    fn check_route(&self, model: &Model, picked: Option<OpenAIRoute>) -> Result<(), Error> {
+        let held = self.route();
+        match model
+            .openai_route
+            .into_iter()
+            .chain(picked)
+            .find(|wanted| *wanted != held)
+        {
+            Some(wanted) => Err(Error::InvalidRequest(format!(
+                "{} is sent with {}, and this OpenAI client signs in with {}. Nothing was sent.",
+                model.id,
+                route_words(wanted),
+                route_words(held)
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// How `route` signs in, as a sentence says it.
+pub(crate) fn route_words(route: OpenAIRoute) -> &'static str {
+    match route {
+        OpenAIRoute::ApiKey => "an API key",
+        OpenAIRoute::ChatGpt => "a ChatGPT login",
     }
 }
 
@@ -502,6 +540,10 @@ async fn request_oauth_refresh(
 #[derive(Clone)]
 pub struct OpenAIClient {
     auth: Arc<RwLock<OpenAIAuth>>,
+    /// Whether `auth` holds a ChatGPT login, written with it, so its route
+    /// is known without waiting for the lock a refresh holds. Shared by
+    /// clones.
+    chatgpt_oauth: Arc<AtomicBool>,
     http_client: reqwest::Client,
     retry_oauth_rate_limits: bool,
     base_url: Option<String>,
@@ -554,6 +596,7 @@ impl OpenAIClient {
     pub fn new(api_key: &str) -> Self {
         Self {
             auth: Arc::new(RwLock::new(OpenAIAuth::ApiKey(api_key.to_string()))),
+            chatgpt_oauth: Arc::new(AtomicBool::new(false)),
             http_client: super::default_http_client(),
             retry_oauth_rate_limits: false,
             base_url: None,
@@ -587,6 +630,7 @@ impl OpenAIClient {
                     account_id: account_id.to_string(),
                 },
             ))),
+            chatgpt_oauth: Arc::new(AtomicBool::new(true)),
             http_client: super::default_http_client(),
             retry_oauth_rate_limits: false,
             base_url: None,
@@ -609,6 +653,7 @@ impl OpenAIClient {
 
     pub fn with_auth(auth: OpenAIAuth) -> Self {
         Self {
+            chatgpt_oauth: Arc::new(AtomicBool::new(auth.is_chatgpt_oauth())),
             auth: Arc::new(RwLock::new(auth)),
             http_client: super::default_http_client(),
             retry_oauth_rate_limits: false,
@@ -637,6 +682,7 @@ impl OpenAIClient {
     pub(crate) fn with_sign_in_of(&self, signed_in: &OpenAIClient) -> OpenAIClient {
         OpenAIClient {
             auth: signed_in.auth.clone(),
+            chatgpt_oauth: signed_in.chatgpt_oauth.clone(),
             credential_store: signed_in.credential_store.clone(),
             warn_unsaved_rotation: signed_in.warn_unsaved_rotation,
             auth_epoch: signed_in.auth_epoch.clone(),
@@ -763,12 +809,26 @@ impl OpenAIClient {
 
     /// Replaces the credentials. `slot` is the locked `auth`.
     fn install_auth(&self, slot: &mut OpenAIAuth, auth: OpenAIAuth) {
+        self.chatgpt_oauth
+            .store(auth.is_chatgpt_oauth(), Ordering::SeqCst);
         *slot = auth;
         self.auth_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Whether the client signs in with a ChatGPT login now. A refresh in
+    /// flight isn't waited for, since it keeps the kind of credentials.
     pub async fn is_chatgpt_oauth(&self) -> bool {
-        self.auth.read().await.is_chatgpt_oauth()
+        self.route() == OpenAIRoute::ChatGpt
+    }
+
+    /// The route of the credentials held now. A request still checks the
+    /// credentials it is sent with, since they may be replaced after this
+    /// returns.
+    pub(crate) fn route(&self) -> OpenAIRoute {
+        match self.chatgpt_oauth.load(Ordering::SeqCst) {
+            true => OpenAIRoute::ChatGpt,
+            false => OpenAIRoute::ApiKey,
+        }
     }
 
     /// Returns a snapshot of the current ChatGPT OAuth credentials.
@@ -1444,10 +1504,38 @@ impl OpenAIClient {
 
 #[async_trait::async_trait]
 impl ProviderClient for OpenAIClient {
+    /// Fails with nothing sent for a model whose
+    /// [`openai_route`](Model::openai_route) isn't the route of the client's
+    /// credentials.
     async fn generate_text(
         &self,
         conversation: &Conversation,
         config: &GenerationConfig,
+    ) -> Result<GenerationResponse, Error> {
+        self.generate_text_by(conversation, config, None).await
+    }
+
+    /// Fails with nothing sent for a model whose
+    /// [`openai_route`](Model::openai_route) isn't the route of the client's
+    /// credentials.
+    async fn generate_stream(
+        &self,
+        conversation: &Conversation,
+        config: &GenerationConfig,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
+        self.generate_stream_by(conversation, config, None).await
+    }
+}
+
+impl OpenAIClient {
+    /// [`generate_text`](ProviderClient::generate_text) for a request the
+    /// caller sends by `picked`. It fails with nothing sent unless the
+    /// credentials it would go with sign in by that route.
+    pub(crate) async fn generate_text_by(
+        &self,
+        conversation: &Conversation,
+        config: &GenerationConfig,
+        picked: Option<OpenAIRoute>,
     ) -> Result<GenerationResponse, Error> {
         if conversation.model.provider != ProviderType::OpenAI {
             return Err(Error::ProviderNotSupported(
@@ -1462,9 +1550,12 @@ impl ProviderClient for OpenAIClient {
         }
 
         let auth = self.snapshot_auth().await;
+        auth.check_route(&conversation.model, picked)?;
         if auth.is_chatgpt_oauth() {
             // Codex always streams on the ChatGPT backend, so collect the stream.
-            let mut stream = self.generate_stream(conversation, config).await?;
+            let mut stream = self
+                .generate_stream_by(conversation, config, picked)
+                .await?;
             while let Some(event) = stream.next().await {
                 if let StreamEvent::End(response) = event? {
                     return Ok(*response);
@@ -1526,10 +1617,14 @@ impl ProviderClient for OpenAIClient {
         Ok(response)
     }
 
-    async fn generate_stream(
+    /// [`generate_stream`](ProviderClient::generate_stream) for a request the
+    /// caller sends by `picked`. It fails with nothing sent unless the
+    /// credentials it would go with sign in by that route.
+    pub(crate) async fn generate_stream_by(
         &self,
         conversation: &Conversation,
         config: &GenerationConfig,
+        picked: Option<OpenAIRoute>,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
         if conversation.model.provider != ProviderType::OpenAI {
             return Err(Error::ProviderNotSupported(
@@ -1544,6 +1639,10 @@ impl ProviderClient for OpenAIClient {
         }
 
         let auth = self.snapshot_auth().await;
+        // Before anything is sent with them, uploads and the Daybreak catalog
+        // included. A retry after a 401 goes with refreshed credentials of the
+        // same ChatGPT account only (`send_response_request`).
+        auth.check_route(&conversation.model, picked)?;
         let mut request = self.build_request(conversation, config, auth.is_chatgpt_oauth())?;
         request.stream = Some(true);
         if let Some(daybreak) = &config.openai_daybreak {

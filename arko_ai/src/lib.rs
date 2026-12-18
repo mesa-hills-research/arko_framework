@@ -39,6 +39,9 @@ pub use tool_history::TOOL_HISTORY_NOTE;
 pub mod trace;
 pub mod usage;
 
+#[cfg(test)]
+mod route_tests;
+
 pub mod embedding_client;
 pub mod embedding_config;
 pub mod embedding_model;
@@ -58,7 +61,7 @@ pub use input_limit::{
     effective_max_input_tokens,
 };
 pub use message::{ConfigurationUpdate, Content, Image, Media, Message, Role};
-pub use model::{Model, ModelPricing, Provider};
+pub use model::{Model, ModelPricing, OpenAIRoute, Provider};
 pub use pricing::{ResidencyPricing, ScheduledPricing, ServiceTier, TierPricing};
 pub use prompt_cache::PromptCacheLifetime;
 pub use providers::{GenerationResponse, StreamEvent, http_client, http_client_builder};
