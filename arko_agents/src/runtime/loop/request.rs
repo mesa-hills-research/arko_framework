@@ -158,7 +158,9 @@ impl AgentLoop {
     /// its send, and every retry, which goes in a later pass, until its
     /// response is in ([`request_answered`](Self::request_answered)). A
     /// default changed meanwhile applies from the next request. The task's
-    /// saved model keeps naming no route.
+    /// saved model keeps naming no route. Without a default when the request
+    /// begins, the model stays unpinned, and the request fails before
+    /// anything is sent.
     pub(super) fn routed(&self, model: &ai::Model) -> ai::Model {
         let mut model = model.clone();
         if model.provider == ai::Provider::OpenAI && model.openai_route.is_none() {
@@ -273,6 +275,18 @@ impl AgentLoop {
         #[cfg(not(test))]
         let refreshes = true;
         if refreshes && conversation.model.provider == ai::Provider::OpenAI {
+            // A request that began without a default route fails as the client
+            // would fail it, also if a route is added before it would be sent,
+            // since nothing about it was sized for that route. Its retry
+            // starts over.
+            if conversation.model.openai_route.is_none() {
+                let missing = std::future::ready(Err::<(), _>(ai::Error::MissingApiKey(
+                    "OpenAI".to_string(),
+                )));
+                if self.run_llm_step(missing).await?.is_none() {
+                    return Ok(ModelTurn::Ended(Flow::NextPass));
+                }
+            }
             // Decided under the credential lock, so tasks sharing a client
             // (or an auth.json) don't rotate twice. Only a model sent with the
             // ChatGPT login refreshes it.

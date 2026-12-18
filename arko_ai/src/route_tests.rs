@@ -927,7 +927,9 @@ async fn a_pinned_model_keeps_its_route_when_the_default_changes() {
         .with_chatgpt_accounts(endpoints.accounts(&["acct-one"]));
     for (default, other) in [(ChatGpt, ApiKey), (ApiKey, ChatGpt)] {
         client.set_openai_default_route(default);
-        let pinned = client.pin_openai_route(Model::openai_gpt_6_2_sol());
+        let pinned = client
+            .pin_openai_route(Model::openai_gpt_6_2_sol())
+            .unwrap();
         assert_eq!(pinned.openai_route, Some(default));
         let limit = client.max_input_tokens(&pinned).await;
         client.set_openai_default_route(other);
@@ -946,8 +948,24 @@ async fn a_pinned_model_keeps_its_route_when_the_default_changes() {
     }
     // A routed model and another provider's are left as they are.
     let routed = Model::openai_gpt_6_2_sol().with_openai_route(ChatGpt);
-    assert_eq!(client.pin_openai_route(routed).openai_route, Some(ChatGpt));
-    let claude = client.pin_openai_route(Model::anthropic_claude_opus_5_5());
+    assert_eq!(
+        client.pin_openai_route(routed).unwrap().openai_route,
+        Some(ChatGpt)
+    );
+    let claude = client
+        .pin_openai_route(Model::anthropic_claude_opus_5_5())
+        .unwrap();
     assert_eq!(claude.openai_route, None);
+    // Without a default route there is nothing to pin, and the error is
+    // the one a request would fail with.
+    let error = LLMClient::new()
+        .pin_openai_route(Model::openai_gpt_6_2_sol())
+        .unwrap_err();
+    assert!(matches!(error, crate::Error::MissingApiKey(_)), "{error}");
+    assert!(
+        LLMClient::new()
+            .pin_openai_route(Model::anthropic_claude_opus_5_5())
+            .is_ok()
+    );
     endpoints.assert_own_credentials();
 }

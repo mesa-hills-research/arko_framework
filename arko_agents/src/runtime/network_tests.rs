@@ -992,3 +992,20 @@ async fn a_default_changed_during_a_renewal_leaves_the_request_on_the_login() {
     assert!(paths[1].starts_with("post /responses"), "{paths:?}");
     assert_eq!(contacted.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+/// A cache refresh without a route for its model sends nothing, also if a
+/// route is added later, and says why.
+#[tokio::test]
+async fn a_cache_refresh_without_a_route_sends_nothing() {
+    let (mut agent, _events, _commands) = agent("http://127.0.0.1:9", LLMRetryConfig::default());
+    agent.llm_client = Arc::new(ai::LLMClient::new());
+    agent.task.conversation.system_message = Some("You are a test agent.".into());
+    agent.task.conversation.add_user_message("Finish.");
+    agent.task.conversation.add_assistant_message("Done.");
+    match agent.refresh_prompt_cache().await {
+        Err(ArkoAgentsError::LLM(ai::Error::MissingApiKey(provider))) => {
+            assert_eq!(provider, "OpenAI")
+        }
+        other => panic!("{other:?}"),
+    }
+}

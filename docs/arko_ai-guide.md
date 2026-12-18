@@ -34,7 +34,7 @@ to hide `OPENAI_OAUTH_*` when loading OpenAI credentials from a file.
 
 | Provider | Variables |
 | --- | --- |
-| OpenAI | ChatGPT OAuth from `OPENAI_OAUTH_ACCESS_TOKEN` and `OPENAI_OAUTH_ACCOUNT_ID` (optional `OPENAI_OAUTH_REFRESH_TOKEN`). Otherwise `OPENAI_API_KEY` |
+| OpenAI | `OPENAI_API_KEY` for the API key route. ChatGPT OAuth from `OPENAI_OAUTH_ACCESS_TOKEN` and `OPENAI_OAUTH_ACCOUNT_ID` (optional `OPENAI_OAUTH_REFRESH_TOKEN`) for the ChatGPT route, which is the default route when both are set |
 | Anthropic | `ANTHROPIC_API_KEY` |
 | Google Gemini | `GOOGLE_API_KEY`, otherwise `GEMINI_API_KEY` |
 | OpenRouter | `OPENROUTER_API_KEY` |
@@ -45,7 +45,7 @@ server. The `set_*` methods replace a client at runtime.
 
 | Provider | API key | Custom client | Replace at runtime |
 | --- | --- | --- | --- |
-| OpenAI | `with_openai_api_key` | `with_openai_client` | `set_openai_client` |
+| OpenAI | `with_openai_api_key` | `with_openai_client` | `set_openai_client`, `set_openai_route_client`, `set_chatgpt_accounts` |
 | Anthropic | `with_anthropic_api_key` | `with_anthropic_client` | `set_anthropic_client` |
 | Google | `with_google_api_key` | `with_google_client` | `set_google_client` |
 | OpenRouter | `with_openrouter_api_key` | `with_openrouter_client` | `set_openrouter_client` |
@@ -55,6 +55,51 @@ For [ChatGPT OAuth credentials](#chatgpt-oauth-credentials), use
 `auth.json` with `with_codex_auth_file`. Requests to unconfigured providers fail with
 `Error::MissingApiKey`. Clones of an `LLMClient` share credentials, so a change applies
 to every clone from its next request.
+
+### OpenAI routes
+
+An `LLMClient` can reach OpenAI models two ways at once, with an API key and with a
+ChatGPT login. Each is a route (`OpenAIRoute::ApiKey`, `OpenAIRoute::ChatGpt`) with its own
+client. A model that names a route with `Model::with_openai_route` goes that way only. A
+model that names none goes by the client's default route. A request whose route has no
+credentials fails with `Error::MissingApiKey` and is never sent the other way, so a
+missing login never turns into per-token billing.
+
+```rust,no_run
+use arko_ai::{LLMClient, Model, OpenAIRoute};
+
+# fn main() -> Result<(), arko_ai::Error> {
+let client = LLMClient::new()
+    .with_openai_api_key("sk-...")
+    .with_openai_chatgpt_oauth("access-token", Some("refresh-token"), "account-id");
+assert_eq!(client.openai_default_route(), Some(OpenAIRoute::ChatGpt));
+let on_the_plan = Model::openai_gpt_6_2_sol();
+let per_token = Model::openai_gpt_6_2_sol().with_openai_route(OpenAIRoute::ApiKey);
+assert!(client.uses_chatgpt_oauth(&on_the_plan) && !client.uses_chatgpt_oauth(&per_token));
+# Ok(()) }
+```
+
+Each builder fills its own route and leaves the other in place. The route configured
+last is the default, unless `with_openai_default_route` names one. While the client is in
+use, `set_openai_client` sets the client of its credentials' route and makes that route
+the default. `set_openai_route_client` and `set_chatgpt_accounts` add a route and leave
+the default, and `set_openai_default_route` chooses it. A client with no default yet
+takes the first route set in use. `has_openai_route` tells whether a route has
+credentials. A model saves its route with it, and a model saved without one loads with
+none.
+
+A request reads the default once. `max_input_tokens`, `prompt_cache_lifetime`, and
+`uses_chatgpt_oauth` answer for a model's route, and the default can change between
+those questions and the send. Pin the model first with `pin_openai_route`, which fills
+in the default as of now, and use the pinned model for every step and retry of the
+request. The arko_agents runtime does this for each request.
+
+`update_openai_auth` replaces the credentials of the route they belong to and fails with
+`Error::MissingApiKey` when that route has no client. The OAuth methods
+(`openai_chatgpt_oauth_credentials`, `refresh_openai_oauth_token` and the others,
+`is_openai_token_expired`, `daybreak_models`) and `CodexAuthFile::sync` act on the
+ChatGPT login whichever route is the default. `refresh_openai_oauth_token_if_expiring_for`
+refreshes the login only for a model that goes by it.
 
 Gemini uses Google's Interactions API. OpenAI requests omit `originator` and `User-Agent`
 unless you set them with `with_openai_originator` or `with_openai_user_agent`. Use your
@@ -798,9 +843,9 @@ return a 429 immediately as the request's error for the agent's own rate-limit r
 
 By default a client uses one account. Pass an ordered list to
 `LLMClient::with_chatgpt_accounts(ChatGptAccounts)` to use several ChatGPT OAuth accounts
-with the OpenAI provider. The first account has priority. When its plan runs out,
+on the ChatGPT route. The first account has priority. When its plan runs out,
 requests switch immediately to the next account and return as soon as the first is
-usable again.
+usable again. They never move to the API key route.
 
 ```rust,no_run
 use arko_ai::{ChatGptAccounts, CodexAuthFile, LLMClient};
@@ -959,11 +1004,16 @@ for the same account even without file following.
 
 #### The `LLMClient`'s OpenAI settings
 
-The `LLMClient`'s OpenAI settings (originator, User-Agent, trace, request hook, idle
-timeout) apply to every account. Its OAuth methods (`refresh_openai_oauth_token_if_expiring`,
+The list keeps its clients as given, and clones of an `LLMClient` share it. The OpenAI
+settings (originator, User-Agent, trace, request hook, idle timeout) of the clone that
+sends a request apply to that request, whichever account it goes to, and to the token
+refresh and usage checks it makes. Settings the clone leaves unset keep the account
+client's own. `ChatGptAccounts::check_now`, `read_usage`, and `ChatGptAccount::client`
+go with the clients as given. The OAuth methods (`refresh_openai_oauth_token_if_expiring`,
 `openai_chatgpt_oauth_credentials`, `CodexAuthFile::sync`) act on the account the next
 request would go to, and every account refreshes its own credentials before it is used.
-`update_openai_auth` is refused, so update an account's own client instead.
+`update_openai_auth` with ChatGPT credentials is refused, so update an account's own
+client instead.
 
 ## Usage and cost
 

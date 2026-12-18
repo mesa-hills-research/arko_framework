@@ -1056,7 +1056,15 @@ impl ToolResultInterceptor for DistillationInterceptor {
         // An OpenAI model that names no route takes the client's default once,
         // so the request is sized for the route it goes by, even if the
         // default changes before it is sent.
-        let model = self.client.pin_openai_route(self.config.model.clone());
+        let model = self
+            .client
+            .pin_openai_route(self.config.model.clone())
+            .map_err(|error| {
+                ToolError::ExecutionFailed(format!(
+                    "distiller '{}' failed: {error}",
+                    self.config.name
+                ))
+            })?;
         let chatgpt_oauth = self.client.uses_chatgpt_oauth(&model);
         let (mut conversation, generation_config) = self.config.request(
             task_context.initial_task_prompt,

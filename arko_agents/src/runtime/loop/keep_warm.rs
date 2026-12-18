@@ -42,6 +42,12 @@ impl AgentLoop {
             ));
         }
         let (mut conversation, mut config) = self.next_request();
+        // Sized, refused, and sent for one route, or not at all.
+        if conversation.model.provider == ai::Provider::OpenAI
+            && conversation.model.openai_route.is_none()
+        {
+            return Err(ai::Error::MissingApiKey("OpenAI".to_string()).into());
+        }
         let model = &conversation.model;
         config.max_tokens = match model.provider {
             ai::Provider::Anthropic => {

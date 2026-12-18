@@ -487,11 +487,20 @@ impl LLMClient {
     /// and then sends it pins the model first and uses the pinned model for
     /// every step and retry, so they all go one way. The client's own entry
     /// points read the default once per request.
-    pub fn pin_openai_route(&self, mut model: Model) -> Model {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::MissingApiKey`] for an OpenAI model that names no route on a
+    /// client without a default route, as a request would fail. A route
+    /// added before the request is sent doesn't change that.
+    pub fn pin_openai_route(&self, mut model: Model) -> Result<Model, Error> {
         if model.provider == Provider::OpenAI && model.openai_route.is_none() {
-            model.openai_route = self.openai_default_route();
+            let route = self
+                .openai_default_route()
+                .ok_or_else(|| Error::MissingApiKey("OpenAI".to_string()))?;
+            model.openai_route = Some(route);
         }
-        model
+        Ok(model)
     }
 
     /// Whether `model`'s requests go by the ChatGPT route, to the ChatGPT
