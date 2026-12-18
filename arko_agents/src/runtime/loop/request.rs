@@ -114,6 +114,7 @@ impl AgentLoop {
             .filter(|_| self.task.fallback_for.is_some());
         self.current_request_is_fallback = fallback.is_some();
         let mut conversation = self.task.conversation.clone();
+        conversation.model = self.routed(&conversation.model);
         #[cfg(test)]
         self.requested_models.lock().unwrap().push(
             fallback
@@ -134,7 +135,7 @@ impl AgentLoop {
                         }
                     }
                 }
-                conversation.model = fallback.model;
+                conversation.model = self.routed(&fallback.model);
                 // The ChatGPT backend's turn-state token routes the configured
                 // model's turn, and the fallback request starts its own.
                 conversation.openai_turn_state = None;
@@ -145,6 +146,56 @@ impl AgentLoop {
                 (as_sent(conversation, &config), config)
             }
         }
+    }
+
+    /// `model` as the request being prepared sends it. An OpenAI model that
+    /// names no route takes the request's route, the client's default when
+    /// the request first needs one
+    /// ([`LLMClient::openai_default_route`](ai::LLMClient::openai_default_route)).
+    ///
+    /// A request reads the default once, at its first step (sizing its tool
+    /// results, say), and keeps that route through its credential refresh,
+    /// its send, and every retry, which goes in a later pass, until its
+    /// response is in ([`request_answered`](Self::request_answered)). A
+    /// default changed meanwhile applies from the next request. The task's
+    /// saved model keeps naming no route.
+    pub(super) fn routed(&self, model: &ai::Model) -> ai::Model {
+        let mut model = model.clone();
+        if model.provider == ai::Provider::OpenAI && model.openai_route.is_none() {
+            let pinned = self.lock_routes().request;
+            model.openai_route = pinned.or_else(|| {
+                let route = self.llm_client.openai_default_route()?;
+                Some(*self.lock_routes().request.get_or_insert(route))
+            });
+        }
+        model
+    }
+
+    /// `model` as the request just answered went, for what belongs to that
+    /// request after its response (the prompt cache of its calls).
+    pub(super) fn answered_routed(&self, model: &ai::Model) -> ai::Model {
+        let answered = self.lock_routes().answered;
+        match answered {
+            Some(route)
+                if model.provider == ai::Provider::OpenAI && model.openai_route.is_none() =>
+            {
+                model.clone().with_openai_route(route)
+            }
+            _ => self.routed(model),
+        }
+    }
+
+    /// The request being prepared got its response, so the next one reads
+    /// the default route again.
+    pub(super) fn request_answered(&self) {
+        let mut routes = self.lock_routes();
+        routes.answered = routes.request.take();
+    }
+
+    fn lock_routes(&self) -> std::sync::MutexGuard<'_, RequestRoutes> {
+        self.openai_routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// One attempt at a model request, counted, then run as
@@ -296,4 +347,14 @@ fn as_sent(mut conversation: ai::Conversation, config: &ai::GenerationConfig) ->
     }
     // In place, as the conversation is already the request's own copy.
     conversation.into_tool_history_as_text()
+}
+
+/// The OpenAI routes the requests of an agent loop pinned for models that
+/// name none.
+#[derive(Default)]
+pub(super) struct RequestRoutes {
+    /// The route of the request being prepared or retried.
+    request: Option<ai::OpenAIRoute>,
+    /// The route of the request answered last.
+    answered: Option<ai::OpenAIRoute>,
 }

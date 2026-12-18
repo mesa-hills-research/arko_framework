@@ -539,6 +539,61 @@ pub(crate) mod tests {
         assert_eq!(bodies[0]["max_output_tokens"], limit);
     }
 
+    /// A distiller's request is sized for the route it goes by while another
+    /// task keeps changing the client's default route. Every request to the
+    /// API key carries the output limit, and none to the login does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_distiller_sizes_its_request_for_the_route_it_takes() {
+        let message = serde_json::json!({
+            "type": "message", "id": "msg_1", "status": "completed", "role": "assistant",
+            "content": [{"type": "output_text", "text": "summary", "annotations": []}],
+        });
+        let key = MockServer::start(serde_json::json!({
+            "id": "resp_1", "object": "response", "created_at": 0, "status": "completed",
+            "model": "gpt-6-luna", "output": [message],
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+        }))
+        .await;
+        let login = MockServer::start(serde_json::json!({})).await;
+        let client = arko_ai::LLMClient::new()
+            .with_openai_client(
+                arko_ai::providers::openai::OpenAIClient::new("test-key").with_base_url(&key.url),
+            )
+            .with_openai_client(
+                arko_ai::providers::openai::OpenAIClient::new_chatgpt_oauth(
+                    "token", None, "account",
+                )
+                .with_base_url(&login.url),
+            );
+        let toggling = client.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let toggler = tokio::spawn(async move {
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                for route in [arko_ai::OpenAIRoute::ApiKey, arko_ai::OpenAIRoute::ChatGpt] {
+                    toggling.set_openai_default_route(route);
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+        let model = Model::openai_gpt_6_luna();
+        let limit = DistillationConfig::new("bulk", model.clone()).default_max_output_tokens();
+        for _ in 0..60 {
+            let _ = distill(client.clone(), model.clone()).await;
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        toggler.await.unwrap();
+        let (on_key, on_login) = (key.bodies(), login.bodies());
+        assert_eq!(on_key.len() + on_login.len(), 60);
+        assert!(!on_key.is_empty() && !on_login.is_empty());
+        for body in &on_key {
+            assert_eq!(body["max_output_tokens"], limit);
+        }
+        for body in &on_login {
+            assert!(body.get("max_output_tokens").is_none(), "{body}");
+        }
+    }
+
     /// A tool output over the distiller model's own input limit is kept as
     /// it is, without a request, and the skip is recorded.
     #[tokio::test]
@@ -998,19 +1053,24 @@ impl ToolResultInterceptor for DistillationInterceptor {
             return Ok(InterceptedResult::Unchanged);
         }
 
-        let chatgpt_oauth = self.client.uses_chatgpt_oauth(&self.config.model);
-        let (conversation, generation_config) = self.config.request(
+        // An OpenAI model that names no route takes the client's default once,
+        // so the request is sized for the route it goes by, even if the
+        // default changes before it is sent.
+        let model = self.client.pin_openai_route(self.config.model.clone());
+        let chatgpt_oauth = self.client.uses_chatgpt_oauth(&model);
+        let (mut conversation, generation_config) = self.config.request(
             task_context.initial_task_prompt,
             tool_name,
             &serde_json::to_string(params).unwrap_or_else(|_| "{}".to_string()),
             raw_result,
             chatgpt_oauth,
         );
+        conversation.model = model;
         // An output over the distiller model's own input limit can't be
         // distilled, because the request would fail. It is kept, unchanged and
         // unbilled (the agent's overflow guard shortens it if the agent's
         // own model can't take it either), and the skip is recorded.
-        if let Some(limit) = self.client.max_input_tokens(&self.config.model).await {
+        if let Some(limit) = self.client.max_input_tokens(&conversation.model).await {
             let input = distillation_input_tokens(&conversation);
             let output = self
                 .config

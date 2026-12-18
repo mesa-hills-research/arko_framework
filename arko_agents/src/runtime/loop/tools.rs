@@ -90,9 +90,10 @@ impl AgentLoop {
         settings
             .prompt_caching
             .get_or_insert(task.conversation.enable_cache);
+        let model = self.answered_routed(model);
         let lifetime = self
             .llm_client
-            .prompt_cache_lifetime(model, &settings)
+            .prompt_cache_lifetime(&model, &settings)
             .await;
         let last_used = match fallback {
             Some(_) => None,

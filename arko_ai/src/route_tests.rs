@@ -468,7 +468,9 @@ async fn a_route_without_credentials_sends_nothing_the_other_way() {
     let login_default = key_only.clone().with_openai_default_route(ChatGpt);
     let refused = through(&login_default, &sol(None)).await;
     assert!(refused.contains("sent with a ChatGPT login"), "{refused}");
-    assert!(!login_default.uses_chatgpt_oauth(&Model::openai_gpt_6_2_sol()));
+    // The route is the login's, though it can't be used.
+    assert!(login_default.uses_chatgpt_oauth(&Model::openai_gpt_6_2_sol()));
+    assert!(!login_default.has_openai_route(ChatGpt));
 
     let login_only = LLMClient::new().with_chatgpt_accounts(endpoints.accounts(&["acct-one"]));
     let refused = through(&login_only, &sol(Some(ApiKey))).await;
@@ -779,7 +781,7 @@ async fn routes_set_in_use_keep_the_first_as_the_default() {
         .update_auth(OpenAIAuth::ApiKey("sk-swapped".into()))
         .await;
     assert!(!swapped.has_openai_route(ChatGpt));
-    assert!(!swapped.uses_chatgpt_oauth(&Model::openai_gpt_6_2_sol()));
+    assert!(swapped.uses_chatgpt_oauth(&Model::openai_gpt_6_2_sol()));
     assert_eq!(endpoints.counts(), (0, 0));
 }
 
@@ -912,4 +914,40 @@ async fn each_clone_sends_with_its_own_settings() {
         assert_eq!(calls.lines().count(), 4, "built: {built}");
         endpoints.assert_own_credentials();
     }
+}
+
+/// A model pinned to the default route keeps it when the default changes,
+/// so what was sized for it and what is sent go the same way.
+#[tokio::test]
+async fn a_pinned_model_keeps_its_route_when_the_default_changes() {
+    use OpenAIRoute::{ApiKey, ChatGpt};
+    let endpoints = Endpoints::start().await;
+    let client = LLMClient::new()
+        .with_openai_client(endpoints.key("sk-own"))
+        .with_chatgpt_accounts(endpoints.accounts(&["acct-one"]));
+    for (default, other) in [(ChatGpt, ApiKey), (ApiKey, ChatGpt)] {
+        client.set_openai_default_route(default);
+        let pinned = client.pin_openai_route(Model::openai_gpt_6_2_sol());
+        assert_eq!(pinned.openai_route, Some(default));
+        let limit = client.max_input_tokens(&pinned).await;
+        client.set_openai_default_route(other);
+        assert_eq!(client.max_input_tokens(&pinned).await, limit);
+        assert_eq!(client.uses_chatgpt_oauth(&pinned), default == ChatGpt);
+        let mut conversation = Conversation::new(pinned);
+        conversation.add_user_message("Hi.");
+        let before = endpoints.counts();
+        through(&client, &conversation).await;
+        let after = endpoints.counts();
+        let expected = match default {
+            ApiKey => (before.0 + 1, before.1),
+            ChatGpt => (before.0, before.1 + 1),
+        };
+        assert_eq!(after, expected);
+    }
+    // A routed model and another provider's are left as they are.
+    let routed = Model::openai_gpt_6_2_sol().with_openai_route(ChatGpt);
+    assert_eq!(client.pin_openai_route(routed).openai_route, Some(ChatGpt));
+    let claude = client.pin_openai_route(Model::anthropic_claude_opus_5_5());
+    assert_eq!(claude.openai_route, None);
+    endpoints.assert_own_credentials();
 }

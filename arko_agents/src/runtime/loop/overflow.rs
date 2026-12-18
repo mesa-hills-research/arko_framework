@@ -195,9 +195,8 @@ impl AgentLoop {
         let ratio = self.bytes_per_token;
         let limit = match guard {
             true => {
-                self.llm_client
-                    .max_input_tokens(&self.task.conversation.model)
-                    .await
+                let model = self.routed(&self.task.conversation.model);
+                self.llm_client.max_input_tokens(&model).await
             }
             false => None,
         };
@@ -353,14 +352,11 @@ impl AgentLoop {
             return self.hand_over_without_the_step(error).await;
         };
         let ratio = self.bytes_per_token;
-        let preview = self
-            .llm_client
-            .max_input_tokens(&self.task.conversation.model)
-            .await
-            .map_or(
-                result_budget::preview_tokens(0),
-                result_budget::preview_tokens,
-            );
+        let model = self.routed(&self.task.conversation.model);
+        let preview = self.llm_client.max_input_tokens(&model).await.map_or(
+            result_budget::preview_tokens(0),
+            result_budget::preview_tokens,
+        );
         let paths = self.read_file_paths();
         let tool_config = self.task.agent_config.tool_config.clone();
         let ai::Content::ToolResult(result) =

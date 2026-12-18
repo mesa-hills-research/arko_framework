@@ -478,13 +478,30 @@ impl LLMClient {
         model.openai_route.or_else(|| self.openai_default_route())
     }
 
-    /// Whether `model`'s requests go to the ChatGPT backend with a ChatGPT
-    /// login, which takes no output limit. `false` for a model of another
-    /// provider, and for a model whose route has no credentials.
+    /// `model`, an OpenAI model that names no route, with the default route
+    /// as of now ([`openai_default_route`](Self::openai_default_route)).
+    /// Other models are returned as they are.
+    ///
+    /// The default can change while a request is under way. A caller that
+    /// sizes a request (its input limit, output limit, or cache lifetime)
+    /// and then sends it pins the model first and uses the pinned model for
+    /// every step and retry, so they all go one way. The client's own entry
+    /// points read the default once per request.
+    pub fn pin_openai_route(&self, mut model: Model) -> Model {
+        if model.provider == Provider::OpenAI && model.openai_route.is_none() {
+            model.openai_route = self.openai_default_route();
+        }
+        model
+    }
+
+    /// Whether `model`'s requests go by the ChatGPT route, to the ChatGPT
+    /// backend, which takes no output limit. It answers by the route alone,
+    /// whether or not its credentials are present
+    /// ([`has_openai_route`](Self::has_openai_route)). `false` for a model of
+    /// another provider, and for one that names no route on a client
+    /// without a default route.
     pub fn uses_chatgpt_oauth(&self, model: &Model) -> bool {
-        model.provider == Provider::OpenAI
-            && self.route_of(model) == Some(OpenAIRoute::ChatGpt)
-            && self.has_openai_route(OpenAIRoute::ChatGpt)
+        model.provider == Provider::OpenAI && self.route_of(model) == Some(OpenAIRoute::ChatGpt)
     }
 
     /// Whether the default route is a ChatGPT login with credentials.
@@ -919,7 +936,8 @@ impl LLMClient {
     /// [`refresh_openai_oauth_token_if_expiring`](Self::refresh_openai_oauth_token_if_expiring)
     /// when `model`'s requests go with the ChatGPT login
     /// ([`uses_chatgpt_oauth`](Self::uses_chatgpt_oauth)). `Ok(None)` for
-    /// other models, which leave the login alone.
+    /// other models, which leave the login alone. Pass the model the request
+    /// will be sent with, pinned ([`pin_openai_route`](Self::pin_openai_route)).
     pub async fn refresh_openai_oauth_token_if_expiring_for(
         &self,
         model: &Model,

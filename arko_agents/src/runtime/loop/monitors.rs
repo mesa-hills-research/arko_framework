@@ -200,12 +200,10 @@ impl AgentLoop {
     /// it.
     async fn slow_down(&mut self, delay_ms: u64) -> Result<bool, ArkoAgentsError> {
         if !std::mem::replace(&mut self.slow_down_cache_checked, true) {
+            let model = self.routed(&self.task.agent_config.llm_config.model);
             let lifetime = self
                 .llm_client
-                .prompt_cache_lifetime(
-                    &self.task.agent_config.llm_config.model,
-                    &self.task.agent_config.llm_config.generation_config,
-                )
+                .prompt_cache_lifetime(&model, &self.task.agent_config.llm_config.generation_config)
                 .await;
             super::super::monitor::warn_if_slow_down_outlasts_cache(
                 self.task.id,

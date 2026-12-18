@@ -132,6 +132,9 @@ pub struct AgentLoop {
     /// The request in flight (or last made) went to the fallback model
     /// ([`Task::fallback_for`]).
     current_request_is_fallback: bool,
+    /// The routes of OpenAI requests whose model names none. See
+    /// [`routed`](Self::routed).
+    openai_routes: std::sync::Mutex<request::RequestRoutes>,
     /// The cache monitor's warning and pause. See [`CacheMonitorState`].
     cache_monitor: CacheMonitorState,
     stop_requested: bool,
@@ -289,6 +292,7 @@ impl AgentLoop {
             last_reasoning_emit_time: now,
             recovery: RecoveryState::default(),
             current_request_is_fallback: false,
+            openai_routes: std::sync::Mutex::default(),
             cache_monitor: CacheMonitorState::default(),
             stop_requested: false,
             deferring_tool_errors: false,
@@ -422,7 +426,10 @@ impl AgentLoop {
             step!(self.turn_boundary().await?);
 
             let turn = match self.model_turn().await? {
-                ModelTurn::Streamed(turn) => turn,
+                ModelTurn::Streamed(turn) => {
+                    self.request_answered();
+                    turn
+                }
                 ModelTurn::Ended(Flow::Exit) => break,
                 ModelTurn::Ended(_) => continue,
             };
