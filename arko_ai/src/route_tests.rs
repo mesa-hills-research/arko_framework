@@ -848,3 +848,68 @@ async fn daybreak_catalogs_are_fetched_for_the_logins_in_use() {
     assert!(old.chatgpt.seen().is_empty());
     assert_eq!(new.chatgpt.seen()[0].account.as_deref(), Some("acct-new"));
 }
+
+/// A clone's own OpenAI settings apply to the requests it sends, by either
+/// route, whichever clone installed the credentials and whether before or
+/// after the settings were made, and never to another clone's requests.
+#[tokio::test]
+async fn each_clone_sends_with_its_own_settings() {
+    use OpenAIRoute::{ApiKey, ChatGpt};
+    for built in [true, false] {
+        let endpoints = Endpoints::start().await;
+        let trace = tempfile::tempdir().unwrap();
+        let base = match built {
+            true => LLMClient::new()
+                .with_openai_client(endpoints.key("sk-own"))
+                .with_chatgpt_accounts(endpoints.accounts(&["acct-one", "acct-two"])),
+            false => LLMClient::new(),
+        };
+        // Made before the credentials are set in use.
+        let setter = base
+            .clone()
+            .with_openai_user_agent("setter")
+            .with_openai_originator("setter")
+            .with_request_trace(crate::trace::RequestTrace::new(trace.path()));
+        let sibling = base.clone().with_openai_user_agent("sibling");
+        let plain = base.clone();
+        if !built {
+            setter.set_openai_route_client(endpoints.key("sk-own"));
+            setter
+                .set_chatgpt_accounts(endpoints.accounts(&["acct-one", "acct-two"]))
+                .unwrap();
+        }
+        // Made after.
+        let setter_after = setter.clone().with_openai_user_agent("setter-after");
+        let sibling_after = plain.clone().with_openai_user_agent("sibling-after");
+        let plain_after = plain.clone();
+        let clones = [
+            (&setter, Some("setter")),
+            (&sibling, Some("sibling")),
+            (&plain, None),
+            (&setter_after, Some("setter-after")),
+            (&sibling_after, Some("sibling-after")),
+            (&plain_after, None),
+        ];
+        for route in [ApiKey, ChatGpt] {
+            for (clone, _) in clones {
+                through(clone, &sol(Some(route))).await;
+            }
+        }
+        let expected: Vec<Option<String>> = clones
+            .iter()
+            .map(|(_, agent)| agent.map(String::from))
+            .collect();
+        for server in [&endpoints.api, &endpoints.chatgpt] {
+            let agents: Vec<_> = server
+                .seen()
+                .into_iter()
+                .map(|head| head.user_agent)
+                .collect();
+            assert_eq!(agents, expected, "built: {built}");
+        }
+        // Only the setter and its later clone trace, a call per route each.
+        let calls = std::fs::read_to_string(trace.path().join("calls.jsonl")).unwrap();
+        assert_eq!(calls.lines().count(), 4, "built: {built}");
+        endpoints.assert_own_credentials();
+    }
+}

@@ -127,17 +127,6 @@ enum Sender<'a> {
     Accounts(&'a providers::openai::ChatGptAccounts),
 }
 
-impl Sender<'_> {
-    /// The client the next request goes with, which the OAuth methods act
-    /// on.
-    fn client(self) -> providers::openai::OpenAIClient {
-        match self {
-            Sender::Client(client) => client,
-            Sender::Accounts(accounts) => accounts.preferred_client(),
-        }
-    }
-}
-
 impl LLMClient {
     pub fn new() -> Self {
         Self {
@@ -397,19 +386,15 @@ impl LLMClient {
     }
 
     /// Applies the OpenAI settings made on this `LLMClient` to the OpenAI
-    /// clients built with, every account's client of a ChatGPT account list
-    /// included. (Requests to an account list also apply them to the account
-    /// they go to, and a list set in use takes them that way only.)
+    /// clients built with, which are this clone's own. An account list is
+    /// shared with other clones and stays as it is. Each request applies the
+    /// settings of the clone that sends it to the account it goes to.
     fn reconfigure_openai(&mut self) {
         if let Some(client) = self.openai_key.take() {
             self.openai_key = Some(self.configure_openai(client));
         }
         if let Some(client) = self.openai_login.take() {
             self.openai_login = Some(self.configure_openai(client));
-        }
-        if let Some(accounts) = self.openai_accounts.take() {
-            self.openai_accounts =
-                Some(accounts.map_clients(|client| self.configure_openai(client)));
         }
     }
 
@@ -511,7 +496,10 @@ impl LLMClient {
     /// The client of the ChatGPT login the next request would go with,
     /// which the OAuth methods act on whatever the default route is.
     fn login(&self) -> Option<providers::openai::OpenAIClient> {
-        self.sender(OpenAIRoute::ChatGpt).map(Sender::client)
+        match self.sender(OpenAIRoute::ChatGpt)? {
+            Sender::Client(client) => Some(client),
+            Sender::Accounts(accounts) => Some(self.configure_openai(accounts.preferred_client())),
+        }
     }
 
     /// Why a refresh finds no ChatGPT login: an error naming the API key
@@ -573,9 +561,8 @@ impl LLMClient {
     }
 
     /// This client's OpenAI settings for the account a request to a ChatGPT
-    /// account list goes to, so that each clone's requests take its own, as
-    /// they do on a client set with
-    /// [`set_openai_client`](Self::set_openai_client).
+    /// account list goes to. The list is shared by clones, so each request
+    /// applies the settings of the clone that sends it.
     fn account_settings(&self) -> providers::openai::ClientSettings {
         let settings = self.openai_settings();
         Arc::new(move |client| settings.apply(client))
@@ -1009,7 +996,7 @@ impl LLMClient {
             Some(Sender::Accounts(accounts)) => accounts
                 .accounts()
                 .iter()
-                .map(|account| account.client().clone())
+                .map(|account| self.configure_openai(account.client().clone()))
                 .collect(),
             None => Vec::new(),
         };
@@ -1043,9 +1030,16 @@ impl LLMClient {
     /// an account's usage limit (or credits) refuses goes to the next account
     /// at once, and requests move back as soon as a higher account is usable
     /// again. Requests never move to the API key route. See
-    /// [`ChatGptAccounts`](providers::openai::ChatGptAccounts). The OpenAI
-    /// settings made on this `LLMClient` (originator, User-Agent, trace,
-    /// hook, idle timeout) apply to every account.
+    /// [`ChatGptAccounts`](providers::openai::ChatGptAccounts).
+    ///
+    /// The list keeps its clients as given, and clones of this `LLMClient`
+    /// share it. The OpenAI settings of the clone that sends a request
+    /// (originator, User-Agent, trace, hook, idle timeout) apply to that
+    /// request, whichever account it goes to, and to the token refresh and
+    /// usage checks it makes. Settings the clone leaves unset keep the
+    /// account client's own. A check made with
+    /// [`check_now`](providers::openai::ChatGptAccounts::check_now) goes with
+    /// the clients as given.
     ///
     /// The OAuth methods ([`refresh_openai_oauth_token_if_expiring`](Self::refresh_openai_oauth_token_if_expiring),
     /// [`openai_chatgpt_oauth_credentials`](Self::openai_chatgpt_oauth_credentials)
@@ -1054,7 +1048,7 @@ impl LLMClient {
     /// with a Codex `auth.json` keeps its file in step.
     pub fn with_chatgpt_accounts(mut self, accounts: providers::openai::ChatGptAccounts) -> Self {
         self.openai_login = None;
-        self.openai_accounts = Some(accounts.map_clients(|client| self.configure_openai(client)));
+        self.openai_accounts = Some(accounts);
         self.openai_default = Some(OpenAIRoute::ChatGpt);
         self
     }
@@ -1064,11 +1058,10 @@ impl LLMClient {
     /// [`set_openai_route_client`](Self::set_openai_route_client) sets a
     /// client, and leaves the default route as it is. It comes before a
     /// ChatGPT login the client was built with and replaces a login client
-    /// set before. Each clone's requests through it take that clone's OpenAI
-    /// settings, as with a client set with
-    /// [`set_openai_client`](Self::set_openai_client), and its usage checks
-    /// take this client's. [`chatgpt_accounts`](Self::chatgpt_accounts)
-    /// returns it from then on.
+    /// set before. The list keeps its clients as given, and each clone's
+    /// requests through it take that clone's OpenAI settings, as described
+    /// for [`with_chatgpt_accounts`](Self::with_chatgpt_accounts).
+    /// [`chatgpt_accounts`](Self::chatgpt_accounts) returns it from then on.
     ///
     /// A list set before is kept, and takes the entries of `accounts` in
     /// place as [`ChatGptAccounts::set_accounts`](providers::openai::ChatGptAccounts::set_accounts)
@@ -1083,7 +1076,7 @@ impl LLMClient {
         &self,
         accounts: providers::openai::ChatGptAccounts,
     ) -> Result<(), Error> {
-        let mut given = Some(accounts.map_clients(|client| self.configure_openai(client)));
+        let mut given = Some(accounts);
         let list = self
             .set_accounts
             .get_or_init(|| given.take().expect("taken once"));

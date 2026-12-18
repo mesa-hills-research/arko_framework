@@ -900,19 +900,6 @@ impl ChatGptAccounts {
         self
     }
 
-    /// Applies `configure` to every account's client (the `LLMClient`'s
-    /// OpenAI settings). The clients keep their credentials.
-    pub(crate) fn map_clients(self, configure: impl Fn(OpenAIClient) -> OpenAIClient) -> Self {
-        {
-            let mut state = self.lock();
-            for account in &mut state.list {
-                account.client = configure(account.client.clone());
-            }
-            self.publish(&state);
-        }
-        self
-    }
-
     /// Updates the list in place for all clones and future requests. Pass
     /// `accounts` in order of preference to add, remove, or reorder accounts
     /// or replace a sign-in.
@@ -926,8 +913,8 @@ impl ChatGptAccounts {
     ///   finish, but their reasoning items aren't replayed to another
     ///   account, just as after a switch.
     ///
-    /// New clients keep their supplied settings rather than inheriting those
-    /// of the enclosing `LLMClient`. If `accounts` fails the checks in
+    /// New clients keep their supplied settings. An `LLMClient` applies its
+    /// own to each request it sends through the list. If `accounts` fails the checks in
     /// [`new`](Self::new), the list stays unchanged.
     pub fn set_accounts(
         &self,
@@ -1038,7 +1025,7 @@ impl ChatGptAccounts {
                 .map(|(index, account)| (index, account.refusals))
                 .collect()
         };
-        self.check(&checked).await;
+        self.check(&checked, None).await;
         self.statuses()
     }
 
@@ -1189,7 +1176,7 @@ impl ChatGptAccounts {
     /// Runs the status checks that are due, meaning exhausted accounts ranked above
     /// the first usable one whose check time has come. Skipped while
     /// another request is checking.
-    async fn run_due_checks(&self) {
+    async fn run_due_checks(&self, settings: Option<&ClientSettings>) {
         let now = self.now();
         let due: Vec<(usize, u64)> = {
             let mut state = self.lock();
@@ -1217,17 +1204,22 @@ impl ChatGptAccounts {
         let Ok(_checking) = self.check_lock.try_lock() else {
             return;
         };
-        self.check(&due).await;
+        self.check(&due, settings).await;
     }
 
-    /// Checks `accounts` on the usage endpoint, one at a time. An account a
-    /// check allows, or can't decide on, is tried by the next request. Each
-    /// account comes with its [refusals](AccountState::refusals) when the
-    /// check was decided on.
-    async fn check(&self, accounts: &[(usize, u64)]) {
+    /// Checks `accounts` on the usage endpoint, one at a time, each with its
+    /// client as `settings` configures it for the request that checks. An
+    /// account a check allows, or can't decide on, is tried by the next
+    /// request. Each account comes with its
+    /// [refusals](AccountState::refusals) when the check was decided on.
+    async fn check(&self, accounts: &[(usize, u64)], settings: Option<&ClientSettings>) {
         for &(index, refusals) in accounts {
             let account = self.account(index);
-            let result = fetch_usage(&account.client, &self.usage_url).await;
+            let client = match settings {
+                Some(settings) => settings(account.client.clone()),
+                None => account.client.clone(),
+            };
+            let result = fetch_usage(&client, &self.usage_url).await;
             let now = self.now();
             let mut events = Vec::new();
             let (usable, exhausted_until) = match result {
@@ -1649,7 +1641,7 @@ impl ChatGptAccounts {
             for index in self.set_aside_with_files() {
                 self.follow_file(index).await;
             }
-            self.run_due_checks().await;
+            self.run_due_checks(settings.as_ref()).await;
             let mut last_error = None;
             let mut retry_error = None;
             // A rejection has the file read again once per request.

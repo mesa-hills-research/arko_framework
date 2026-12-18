@@ -1062,13 +1062,36 @@ async fn the_llm_client_applies_its_openai_settings_to_every_account() {
                 .account_id,
             SECONDARY
         );
-        client.chatgpt_accounts().unwrap().check_now().await;
-        for seen in mock.take() {
+        // The next request checks the account set aside first, with this
+        // client's settings too.
+        mock.expect([
+            answer(PRIMARY, "/wham/usage", 200, &usage_status(false, false)),
+            answer(SECONDARY, "/responses", 200, &turn("enc_b2", "ok")),
+        ]);
+        client
+            .generate_text(&conversation(), GenerationConfig::default())
+            .await
+            .unwrap();
+        let seen = mock.take();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.iter().any(|seen| seen.path.ends_with("/wham/usage")));
+        for seen in seen {
             if seen.method == "POST" {
                 assert_eq!(seen.header("originator").as_deref(), Some("arko-test"));
             }
             assert_eq!(seen.header("user-agent").as_deref(), Some("arko-test/1"));
         }
+        // A check made on the list itself goes with its clients as given.
+        mock.expect([answer(
+            PRIMARY,
+            "/wham/usage",
+            200,
+            &usage_status(false, false),
+        )]);
+        client.chatgpt_accounts().unwrap().check_now().await;
+        let seen = mock.take();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].header("user-agent"), None);
 
         // A single account set afterwards replaces the list.
         let single = client.with_openai_client(account("solo", PRIMARY, &mock.url).client);
@@ -2671,4 +2694,59 @@ async fn an_api_key_is_refused_while_its_credentials_are_locked() {
     assert!(refused.to_string().contains("uses an API key"), "{refused}");
     assert_eq!(accounts.accounts()[0].label(), "primary");
     drop(held);
+}
+
+/// A request that moves to another account mid-stream goes there with the
+/// OpenAI settings of the clone that sent it, and a clone without settings
+/// sends none, whatever the clone that installed the list set.
+#[tokio::test]
+async fn a_request_moved_mid_stream_keeps_its_senders_settings() {
+    within(async {
+        let mock = Mock::start().await;
+        let (accounts, _events) = pool(&mock);
+        let accounts = accounts.with_status_check_interval(Duration::from_secs(3600));
+        let installer = LLMClient::new()
+            .with_chatgpt_accounts(accounts)
+            .with_openai_user_agent("installer/1");
+        let plain = LLMClient::new().with_chatgpt_accounts(installer.chatgpt_accounts().unwrap().clone());
+        let mover = plain.clone().with_openai_user_agent("mover/1").with_openai_originator("mover");
+        let failed = sse(&[
+            json!({"type": "response.created", "response": {"model": "gpt-6-astra"}}),
+            json!({"type": "response.failed", "response": {"status": "failed",
+                "error": {"code": "usage_limit_reached", "message": "The usage limit has been reached"}}}),
+        ]);
+        mock.expect([
+            answer(PRIMARY, "/responses", 200, &failed),
+            answer(SECONDARY, "/responses", 200, &turn("enc_b", "secondary")),
+        ]);
+        let mut stream = mover
+            .generate_stream(&conversation(), GenerationConfig::default())
+            .await
+            .unwrap();
+        let mut end = None;
+        while let Some(event) = stream.next().await {
+            if let StreamEvent::End(response) = event.unwrap() {
+                end = Some(response);
+            }
+        }
+        assert_eq!(end.unwrap().model_call_usage.account.as_deref(), Some("secondary"));
+        let seen = responses(&mock.take()).into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(seen.len(), 2);
+        for seen in &seen {
+            assert_eq!(seen.header("user-agent").as_deref(), Some("mover/1"));
+            assert_eq!(seen.header("originator").as_deref(), Some("mover"));
+        }
+        assert_eq!(seen[1].account, SECONDARY);
+
+        mock.expect([answer(SECONDARY, "/responses", 200, &turn("enc_c", "plain"))]);
+        plain
+            .generate_text(&conversation(), GenerationConfig::default())
+            .await
+            .unwrap();
+        let seen = responses(&mock.take()).into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].header("user-agent"), None);
+        assert_eq!(seen[0].header("originator"), None);
+    })
+    .await;
 }
