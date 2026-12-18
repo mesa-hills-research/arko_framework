@@ -68,7 +68,7 @@ impl AgentLoop {
                 Some(1)
             }
             // The ChatGPT backend takes no limit (the ping asks for a word).
-            ai::Provider::OpenAI if self.llm_client.openai_uses_chatgpt_oauth().await => None,
+            ai::Provider::OpenAI if self.llm_client.uses_chatgpt_oauth(model) => None,
             // The Responses API's smallest limit.
             ai::Provider::OpenAI => Some(16),
             _ => {

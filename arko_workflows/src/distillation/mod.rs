@@ -343,6 +343,7 @@ pub(crate) mod tests {
     pub(crate) struct MockServer {
         pub url: String,
         requests: Arc<std::sync::atomic::AtomicUsize>,
+        bodies: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -357,6 +358,8 @@ pub(crate) mod tests {
             let url = format!("http://{}", listener.local_addr().unwrap());
             let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counter = requests.clone();
+            let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let received = bodies.clone();
             let body = body.to_string();
             let task = tokio::spawn(async move {
                 loop {
@@ -376,6 +379,9 @@ pub(crate) mod tests {
                             .find_map(|line| line.strip_prefix("content-length:"))
                             .map_or(0, |value| value.trim().parse().unwrap());
                         if request.len() >= end + 4 + length {
+                            if let Ok(body) = serde_json::from_slice(&request[end + 4..]) {
+                                received.lock().unwrap().push(body);
+                            }
                             break;
                         }
                     }
@@ -390,12 +396,18 @@ pub(crate) mod tests {
             Self {
                 url,
                 requests,
+                bodies,
                 task,
             }
         }
 
         pub fn requests(&self) -> usize {
             self.requests.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// The JSON bodies of the requests received.
+        pub fn bodies(&self) -> Vec<serde_json::Value> {
+            self.bodies.lock().unwrap().clone()
         }
 
         pub fn anthropic_client(&self) -> arko_ai::LLMClient {
@@ -484,6 +496,47 @@ pub(crate) mod tests {
             )
             .await;
         (outcome, workflow.context().clone())
+    }
+
+    /// A distiller whose model is sent with the API key sends its output
+    /// limit, which the ChatGPT backend would refuse, also when the client's
+    /// default route is a ChatGPT login.
+    #[tokio::test]
+    async fn a_distiller_on_the_api_key_keeps_its_output_limit_beside_a_login() {
+        let message = serde_json::json!({
+            "type": "message", "id": "msg_1", "status": "completed", "role": "assistant",
+            "content": [{"type": "output_text", "text": "summary", "annotations": []}],
+        });
+        let server = MockServer::start(serde_json::json!({
+            "id": "resp_1", "object": "response", "created_at": 0, "status": "completed",
+            "model": "gpt-6-luna", "output": [message],
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+        }))
+        .await;
+        let login = MockServer::start(serde_json::json!({})).await;
+        let client = arko_ai::LLMClient::new()
+            .with_openai_client(
+                arko_ai::providers::openai::OpenAIClient::new("test-key")
+                    .with_base_url(&server.url),
+            )
+            .with_openai_client(
+                arko_ai::providers::openai::OpenAIClient::new_chatgpt_oauth(
+                    "token", None, "account",
+                )
+                .with_base_url(&login.url),
+            );
+        assert_eq!(
+            client.openai_default_route(),
+            Some(arko_ai::OpenAIRoute::ChatGpt)
+        );
+        let model = Model::openai_gpt_6_luna().with_openai_route(arko_ai::OpenAIRoute::ApiKey);
+        let limit = DistillationConfig::new("bulk", model.clone()).default_max_output_tokens();
+        let (outcome, _) = distill(client, model).await;
+        assert!(matches!(outcome, Ok(InterceptedResult::Replaced(_))));
+        assert_eq!(login.requests(), 0);
+        let bodies = server.bodies();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["max_output_tokens"], limit);
     }
 
     /// A tool output over the distiller model's own input limit is kept as
@@ -945,8 +998,7 @@ impl ToolResultInterceptor for DistillationInterceptor {
             return Ok(InterceptedResult::Unchanged);
         }
 
-        let chatgpt_oauth = self.config.model.provider == arko_ai::Provider::OpenAI
-            && self.client.is_openai_chatgpt_oauth().await;
+        let chatgpt_oauth = self.client.uses_chatgpt_oauth(&self.config.model);
         let (conversation, generation_config) = self.config.request(
             task_context.initial_task_prompt,
             tool_name,

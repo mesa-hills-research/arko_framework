@@ -585,3 +585,113 @@ async fn a_request_is_timed_from_its_send_after_the_token_is_renewed() {
     );
     assert_eq!(task.latest_request.latest().unwrap().sent_at, sent[0]);
 }
+
+/// A local server that counts the requests it is sent, and answers none.
+async fn counting() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = count.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            held.push(socket);
+        }
+    });
+    (url, count)
+}
+
+/// `agent`'s model sent by `route`, in its configuration and conversation.
+fn routed(agent: &mut AgentLoop, route: ai::OpenAIRoute) {
+    let model = agent
+        .task
+        .conversation
+        .model
+        .clone()
+        .with_openai_route(route);
+    agent.task.conversation.model = model.clone();
+    agent.task.agent_config.llm_config.model = model;
+}
+
+/// An API key beside the ChatGPT login and a login whose token is about to
+/// expire, the login being the default.
+fn key_beside_an_expiring_login(key_url: &str, login_url: &str) -> ai::LLMClient {
+    use base64::Engine as _;
+    let expires = chrono::Utc::now().timestamp() + 60;
+    let claims =
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{expires}}}"#));
+    ai::LLMClient::new()
+        .with_openai_client(ai::providers::openai::OpenAIClient::new("test").with_base_url(key_url))
+        .with_openai_client(
+            ai::providers::openai::OpenAIClient::new_chatgpt_oauth(
+                &format!("header.{claims}.signature"),
+                Some("refresh"),
+                "account",
+            )
+            .with_base_url(login_url)
+            .with_oauth_token_url(format!("{login_url}/token")),
+        )
+}
+
+/// A task sent with the API key leaves an expiring ChatGPT login alone,
+/// whichever route is the default, and its requests go with the key.
+#[tokio::test]
+async fn a_task_on_the_api_key_leaves_an_expiring_login_alone() {
+    let (url, bodies) = serve(vec![Answer::Complete]).await;
+    let (login, contacted) = counting().await;
+    let (mut agent, _events, _commands) = agent(&url, LLMRetryConfig::default());
+    routed(&mut agent, ai::OpenAIRoute::ApiKey);
+    agent.llm_client = Arc::new(key_beside_an_expiring_login(&url, &login));
+    assert_eq!(
+        agent.llm_client.openai_default_route(),
+        Some(ai::OpenAIRoute::ChatGpt)
+    );
+    let task = timeout(Duration::from_secs(10), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(task.current_state, TaskState::Completed { .. }),
+        "{:?}",
+        task.current_state
+    );
+    assert_eq!(bodies.lock().unwrap().len(), 1);
+    assert_eq!(contacted.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A cache refresh sizes its ping by the route of the task's model: the API
+/// key takes OpenAI's smallest output limit, also when the ChatGPT login
+/// is the default.
+#[tokio::test]
+async fn a_cache_refresh_sizes_its_ping_by_the_model_s_route() {
+    let (url, bodies) = serve(vec![Answer::Text]).await;
+    let (login, contacted) = counting().await;
+    let (mut agent, _events, _commands) = agent(&url, LLMRetryConfig::default());
+    routed(&mut agent, ai::OpenAIRoute::ApiKey);
+    agent.llm_client = Arc::new(key_beside_an_expiring_login(&url, &login));
+    agent.task.conversation.system_message = Some("You are a test agent.".into());
+    agent.task.conversation.add_user_message("Finish.");
+    agent.task.conversation.add_assistant_message("Done.");
+    let refresh = agent.refresh_prompt_cache().await.unwrap();
+    assert_eq!(refresh.output_cap, Some(16));
+    assert_eq!(bodies.lock().unwrap()[0]["max_output_tokens"], 16);
+    assert_eq!(contacted.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A saved task keeps the route of its model, in its configuration and in
+/// its conversation, when it is loaded again.
+#[test]
+fn a_restored_task_keeps_its_model_s_route() {
+    let (mut agent, _events, _commands) = agent("http://127.0.0.1:9", LLMRetryConfig::default());
+    for route in [ai::OpenAIRoute::ApiKey, ai::OpenAIRoute::ChatGpt] {
+        routed(&mut agent, route);
+        let saved = serde_json::to_string(&agent.task).unwrap();
+        let restored: Task = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.conversation.model.openai_route, Some(route));
+        assert_eq!(
+            restored.agent_config.llm_config.model.openai_route,
+            Some(route)
+        );
+    }
+}

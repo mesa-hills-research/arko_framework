@@ -977,8 +977,9 @@ struct AgentLLMConfigSerdeHelper {
     provider: LLMProvider,
     model_id: String,
     /// Snapshot of the model description. Loading prefers the registry entry
-    /// for `model_id` and falls back to this snapshot for ids the registry
-    /// doesn't know (for example models added after the config was saved).
+    /// for `model_id`, with the snapshot's `openai_route`, and falls back to
+    /// this snapshot for ids the registry doesn't know (for example models
+    /// added after the config was saved).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<LLMModel>,
     #[serde(default)]
@@ -1020,7 +1021,12 @@ impl<'de> Deserialize<'de> for AgentLLMConfig {
             LLMModel::get(helper.provider.clone(), &helper.model_id),
             snapshot,
         ) {
-            (Ok(model), _) => model,
+            // The route says how the agent's requests are sent, so it is
+            // kept from the snapshot when the registry's entry replaces it.
+            (Ok(model), snapshot) => LLMModel {
+                openai_route: snapshot.and_then(|snapshot| snapshot.openai_route),
+                ..model
+            },
             (Err(_), Some(snapshot)) => snapshot,
             // OpenRouter slugs are dynamic, so a hand-written config without a
             // snapshot gets a model without catalog metadata.
@@ -2118,6 +2124,57 @@ mod llm_config_serde_tests {
             LLMModel::openai_gpt_6_astra().max_input_tokens
         );
         assert_eq!(loaded.generation_config.max_tokens, Some(1234));
+    }
+
+    /// The registry's entry replaces a saved model, and the saved route stays.
+    /// A configuration arko_agents 0.13.0 saved loads with no route and is
+    /// saved as it was.
+    #[test]
+    fn a_saved_route_survives_the_registry_and_an_old_config_loads_without_one() {
+        for route in [arko_ai::OpenAIRoute::ApiKey, arko_ai::OpenAIRoute::ChatGpt] {
+            let config = AgentLLMConfig {
+                model: LLMModel::openai_gpt_6_2_sol().with_openai_route(route),
+                generation_config: LLMGenerationConfig::default(),
+            };
+            let mut saved = serde_json::to_value(&config).unwrap();
+            saved["model"]["max_input_tokens"] = serde_json::json!(1);
+            let loaded: AgentLLMConfig = serde_json::from_value(saved).unwrap();
+            assert_eq!(loaded.model.openai_route, Some(route));
+            assert_eq!(
+                loaded.model.max_input_tokens,
+                LLMModel::openai_gpt_6_2_sol().max_input_tokens
+            );
+        }
+        // The configuration of an agent of a session Arko 0.27.0 saved.
+        let old = serde_json::json!({
+            "provider": "OpenAI",
+            "model_id": "gpt-6.1-terra",
+            "model": {"provider": "OpenAI", "id": "gpt-6.1-terra", "model_type": "Reasoning",
+                "max_input_tokens": 922000, "max_output_tokens": 128000,
+                "supports_image_input": true, "supports_cache": true,
+                "pricing": {"input_cost_per_million": 1.0, "output_cost_per_million": 5.0,
+                    "cached_input_cost_per_million": 0.05, "cache_write_cost_per_million": 1.25,
+                    "large_input_threshold": 272000, "large_input_cost_per_million": 2.0,
+                    "large_output_cost_per_million": 7.5,
+                    "large_cached_input_cost_per_million": 0.1,
+                    "large_cache_write_cost_per_million": 2.5,
+                    "reasoning_output_cost_per_million": null,
+                    "cache_write_1h_cost_per_million": 2.5,
+                    "large_cache_write_1h_cost_per_million": 5.0,
+                    "service_tiers": [
+                        {"tier": "fast", "multiplier": 2.0, "applies_to_long_context": true},
+                        {"tier": "flex", "multiplier": 0.5, "applies_to_long_context": true}]}},
+            "generation_config": {"max_tokens": null, "verbosity": null,
+                "reasoning": {"OpenAI": {"effort": "high", "include_summaries": true}},
+                "openai_reasoning_mode": null, "anthropic_thinking_enabled": null,
+                "prompt_caching": true, "anthropic_summarized_thinking": null,
+                "long_context": null, "tool_config": null, "interleaved_thinking": null}
+        });
+        let loaded: AgentLLMConfig = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(loaded.model.openai_route, None);
+        let saved = serde_json::to_value(&loaded).unwrap();
+        assert!(saved["model"].get("openai_route").is_none());
+        assert_eq!(saved["model"], old["model"]);
     }
 
     #[test]

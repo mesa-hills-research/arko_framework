@@ -223,10 +223,12 @@ impl AgentLoop {
         let refreshes = true;
         if refreshes && conversation.model.provider == ai::Provider::OpenAI {
             // Decided under the credential lock, so tasks sharing a client
-            // (or an auth.json) don't rotate twice.
-            let refresh = llm_client.refresh_openai_oauth_token_if_expiring(Duration::from_secs(
-                OAUTH_REFRESH_MARGIN_SECS,
-            ));
+            // (or an auth.json) don't rotate twice. Only a model sent with the
+            // ChatGPT login refreshes it.
+            let refresh = llm_client.refresh_openai_oauth_token_if_expiring_for(
+                &conversation.model,
+                Duration::from_secs(OAUTH_REFRESH_MARGIN_SECS),
+            );
             if self.run_llm_step(refresh).await?.is_none() {
                 return Ok(ModelTurn::Ended(Flow::NextPass));
             }
