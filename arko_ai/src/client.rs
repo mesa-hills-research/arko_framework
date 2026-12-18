@@ -3,20 +3,34 @@ use crate::{
     config::GenerationConfig,
     conversation::Conversation,
     error::Error,
-    model::{Model, Provider},
+    model::{Model, OpenAIRoute, Provider},
     providers::{self, GenerationResponse, ProviderClient, StreamEvent},
     trace::RequestTrace,
 };
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+/// Sends each conversation to its model's provider.
+///
+/// OpenAI models go by one of two routes ([`OpenAIRoute`]), an API key or a
+/// ChatGPT login, and a client can hold both. A model that names a route
+/// ([`Model::openai_route`]) is sent that way only. A model that names none
+/// goes by the [default route](Self::openai_default_route). A request whose
+/// route has no credentials fails and is never sent the other way.
 #[derive(Clone)]
 pub struct LLMClient {
-    openai_client: Option<providers::openai::OpenAIClient>,
-    /// Set instead of `openai_client` by
+    /// The API key route's client.
+    openai_key: Option<providers::openai::OpenAIClient>,
+    /// The ChatGPT route's client, for one login.
+    openai_login: Option<providers::openai::OpenAIClient>,
+    /// The ChatGPT route's account list, set instead of `openai_login` by
     /// [`with_chatgpt_accounts`](Self::with_chatgpt_accounts).
     openai_accounts: Option<providers::openai::ChatGptAccounts>,
+    /// The default route a builder set, the route configured last unless
+    /// [`with_openai_default_route`](Self::with_openai_default_route) names
+    /// one.
+    openai_default: Option<OpenAIRoute>,
     anthropic_client: Option<providers::anthropic::AnthropicClient>,
     google_client: Option<providers::google::GoogleClient>,
     openrouter_client: Option<providers::openrouter::OpenRouterClient>,
@@ -31,26 +45,106 @@ pub struct LLMClient {
     /// The provider clients set while the client is in use, shared by every
     /// clone (see [`set_anthropic_client`](Self::set_anthropic_client)).
     set_clients: Arc<std::sync::RwLock<SetClients>>,
+    /// The ChatGPT account list set with
+    /// [`set_chatgpt_accounts`](Self::set_chatgpt_accounts), shared by every
+    /// clone. It is kept here rather than in `set_clients` so that
+    /// [`chatgpt_accounts`](Self::chatgpt_accounts) can lend it.
+    set_accounts: Arc<OnceLock<providers::openai::ChatGptAccounts>>,
     /// Context windows raised on the ChatGPT login, shared by every clone
     /// (see [`chatgpt_windows`](Self::chatgpt_windows)).
     chatgpt_windows: ChatGptWindows,
 }
 
 /// Provider clients set with [`LLMClient::set_openai_client`] and the like.
-/// Each comes before the provider's client the `LLMClient` was built with.
+/// Each comes before the provider's client the `LLMClient` was built with,
+/// and an OpenAI client before the one built with for its route.
 #[derive(Default)]
 struct SetClients {
-    openai: Option<providers::openai::OpenAIClient>,
+    /// The API key route's client.
+    openai_key: Option<providers::openai::OpenAIClient>,
+    /// What the ChatGPT route sends with.
+    openai_login: Option<SetLogin>,
+    /// The default route set with
+    /// [`set_openai_default_route`](LLMClient::set_openai_default_route) or
+    /// [`set_openai_client`](LLMClient::set_openai_client), which comes
+    /// before a builder's.
+    openai_default: Option<OpenAIRoute>,
+    /// The first route set while the client is in use, the default when
+    /// neither a setter nor a builder names one.
+    openai_first: Option<OpenAIRoute>,
     anthropic: Option<providers::anthropic::AnthropicClient>,
     google: Option<providers::google::GoogleClient>,
     openrouter: Option<providers::openrouter::OpenRouterClient>,
 }
 
+/// The OpenAI settings made on an `LLMClient`, which the OpenAI clients it
+/// sends with take.
+#[derive(Clone)]
+struct OpenAISettings {
+    request_trace: Option<RequestTrace>,
+    request_hook: Option<Arc<dyn providers::openai::OpenAIRequestHook>>,
+    originator: Option<String>,
+    user_agent: Option<String>,
+    stream_idle_timeout: Option<std::time::Duration>,
+}
+
+impl OpenAISettings {
+    /// `client` with these settings. Those left unset keep the client's own.
+    fn apply(
+        &self,
+        mut client: providers::openai::OpenAIClient,
+    ) -> providers::openai::OpenAIClient {
+        if self.request_trace.is_some() {
+            client = client.with_request_trace(self.request_trace.clone());
+        }
+        if self.request_hook.is_some() {
+            client = client.with_request_hook(self.request_hook.clone());
+        }
+        if self.originator.is_some() {
+            client = client.with_originator(self.originator.clone());
+        }
+        if self.user_agent.is_some() {
+            client = client.with_user_agent(self.user_agent.clone());
+        }
+        match self.stream_idle_timeout {
+            Some(timeout) => client.with_stream_idle_timeout(Some(timeout)),
+            None => client,
+        }
+    }
+}
+
+/// The ChatGPT route's sender set while the client is in use.
+#[derive(Clone)]
+enum SetLogin {
+    Client(providers::openai::OpenAIClient),
+    /// The list in [`LLMClient::set_accounts`].
+    Accounts,
+}
+
+/// What sends the requests of one route.
+enum Sender<'a> {
+    Client(providers::openai::OpenAIClient),
+    Accounts(&'a providers::openai::ChatGptAccounts),
+}
+
+impl Sender<'_> {
+    /// The client the next request goes with, which the OAuth methods act
+    /// on.
+    fn client(self) -> providers::openai::OpenAIClient {
+        match self {
+            Sender::Client(client) => client,
+            Sender::Accounts(accounts) => accounts.preferred_client(),
+        }
+    }
+}
+
 impl LLMClient {
     pub fn new() -> Self {
         Self {
-            openai_client: None,
+            openai_key: None,
+            openai_login: None,
             openai_accounts: None,
+            openai_default: None,
             anthropic_client: None,
             google_client: None,
             openrouter_client: None,
@@ -61,6 +155,7 @@ impl LLMClient {
             stream_idle_timeout: None,
             daybreak: providers::openai::Daybreak::default(),
             set_clients: Arc::default(),
+            set_accounts: Arc::default(),
             chatgpt_windows: ChatGptWindows::new(),
         }
     }
@@ -68,12 +163,13 @@ impl LLMClient {
     /// Configures every provider whose credentials are in the environment.
     /// Empty values are ignored.
     ///
-    /// - OpenAI uses ChatGPT OAuth from `OPENAI_OAUTH_ACCESS_TOKEN` and
+    /// - OpenAI's API key route uses `OPENAI_API_KEY`. Its ChatGPT route uses
+    ///   ChatGPT OAuth from `OPENAI_OAUTH_ACCESS_TOKEN` and
     ///   `OPENAI_OAUTH_ACCOUNT_ID` (plus optional `OPENAI_OAUTH_REFRESH_TOKEN`)
-    ///   when both are set. Otherwise `OPENAI_API_KEY`. Setting only some of
-    ///   the `OPENAI_OAUTH_*` variables is an error
-    ///   ([`Error::AuthenticationFailed`]) rather than a silent switch to
-    ///   API-key billing.
+    ///   when both are set. With both routes, the ChatGPT login is the
+    ///   default route. Setting only some of the `OPENAI_OAUTH_*` variables is
+    ///   an error ([`Error::AuthenticationFailed`]) rather than a silent switch
+    ///   to API-key billing.
     /// - Anthropic uses `ANTHROPIC_API_KEY`.
     /// - Google uses `GOOGLE_API_KEY`, else `GEMINI_API_KEY`.
     /// - OpenRouter uses `OPENROUTER_API_KEY`.
@@ -116,6 +212,10 @@ impl LLMClient {
             "OPENAI_OAUTH_REFRESH_TOKEN",
         ]
         .map(|name| (name, var(name)));
+        // The key first, so that a login configured after it is the default.
+        if let Some(key) = var("OPENAI_API_KEY") {
+            client = client.with_openai_api_key(&key);
+        }
         match &oauth {
             [
                 (_, Some(access_token)),
@@ -129,11 +229,7 @@ impl LLMClient {
                     &lookup,
                 )?;
             }
-            [(_, None), (_, None), (_, None)] => {
-                if let Some(key) = var("OPENAI_API_KEY") {
-                    client = client.with_openai_api_key(&key);
-                }
-            }
+            [(_, None), (_, None), (_, None)] => {}
             partial => {
                 let set: Vec<&str> = partial
                     .iter()
@@ -192,15 +288,21 @@ impl LLMClient {
     }
 
     /// Whether a provider client is configured for `provider`, by a builder
-    /// or set while the client is in use.
+    /// or set while the client is in use. For OpenAI, whether either route
+    /// has one ([`has_openai_route`](Self::has_openai_route)).
     pub fn has_provider(&self, provider: &Provider) -> bool {
-        let set = self.read_set_clients();
-        let is_set = match provider {
-            Provider::OpenAI => set.openai.is_some(),
-            Provider::Anthropic => set.anthropic.is_some(),
-            Provider::Google => set.google.is_some(),
-            Provider::OpenRouter => set.openrouter.is_some(),
-            Provider::ClaudeCode | Provider::Antigravity => false,
+        if *provider == Provider::OpenAI {
+            return self.has_openai_route(OpenAIRoute::ApiKey)
+                || self.has_openai_route(OpenAIRoute::ChatGpt);
+        }
+        let is_set = {
+            let set = self.read_set_clients();
+            match provider {
+                Provider::Anthropic => set.anthropic.is_some(),
+                Provider::Google => set.google.is_some(),
+                Provider::OpenRouter => set.openrouter.is_some(),
+                Provider::OpenAI | Provider::ClaudeCode | Provider::Antigravity => false,
+            }
         };
         is_set || self.get_provider(provider).is_ok()
     }
@@ -295,10 +397,15 @@ impl LLMClient {
     }
 
     /// Applies the OpenAI settings made on this `LLMClient` to the OpenAI
-    /// client, or to every account's client of a ChatGPT account list.
+    /// clients built with, every account's client of a ChatGPT account list
+    /// included. (Requests to an account list also apply them to the account
+    /// they go to, and a list set in use takes them that way only.)
     fn reconfigure_openai(&mut self) {
-        if let Some(client) = self.openai_client.take() {
-            self.openai_client = Some(self.configure_openai(client));
+        if let Some(client) = self.openai_key.take() {
+            self.openai_key = Some(self.configure_openai(client));
+        }
+        if let Some(client) = self.openai_login.take() {
+            self.openai_login = Some(self.configure_openai(client));
         }
         if let Some(accounts) = self.openai_accounts.take() {
             self.openai_accounts =
@@ -306,31 +413,142 @@ impl LLMClient {
         }
     }
 
-    /// Returns the OpenAI client used by the OAuth methods. A client set
-    /// through [`set_openai_client`](Self::set_openai_client) takes
-    /// precedence over the configured client. With a ChatGPT account list the
-    /// configured client is the one that would handle the next request.
-    /// Clones share credentials.
-    fn openai(&self) -> Option<providers::openai::OpenAIClient> {
-        if let Some(client) = self.set_openai() {
-            return Some(client);
+    /// What sends the requests of `route`: the client or account list set
+    /// for it while the client is in use, else the one built with, with this
+    /// client's OpenAI settings. Clones share credentials.
+    fn sender(&self, route: OpenAIRoute) -> Option<Sender<'_>> {
+        let set = match route {
+            OpenAIRoute::ApiKey => self
+                .read_set_clients()
+                .openai_key
+                .clone()
+                .map(SetLogin::Client),
+            OpenAIRoute::ChatGpt => self.read_set_clients().openai_login.clone(),
+        };
+        match set {
+            Some(SetLogin::Client(client)) => {
+                return Some(Sender::Client(self.configure_openai(client)));
+            }
+            Some(SetLogin::Accounts) => {
+                if let Some(accounts) = self.set_accounts.get() {
+                    return Some(Sender::Accounts(accounts));
+                }
+            }
+            None => {}
         }
-        match &self.openai_accounts {
-            Some(accounts) => Some(accounts.preferred_client()),
-            None => self.openai_client.clone(),
+        match (route, &self.openai_accounts) {
+            (OpenAIRoute::ApiKey, _) => self.openai_key.clone().map(Sender::Client),
+            (OpenAIRoute::ChatGpt, Some(accounts)) => Some(Sender::Accounts(accounts)),
+            (OpenAIRoute::ChatGpt, None) => self.openai_login.clone().map(Sender::Client),
         }
     }
 
-    /// Whether OpenAI requests go to the ChatGPT backend with an account's
-    /// OAuth login, which takes no output limit
-    /// ([`with_openai_chatgpt_oauth`](Self::with_openai_chatgpt_oauth),
-    /// [`with_chatgpt_accounts`](Self::with_chatgpt_accounts)). `false`
-    /// without an OpenAI client.
-    pub async fn openai_uses_chatgpt_oauth(&self) -> bool {
-        match self.openai() {
-            Some(client) => client.is_chatgpt_oauth().await,
+    /// Whether requests sent by `route` have credentials of that route, built
+    /// with or set while the client is in use. A client whose credentials
+    /// were replaced with the other kind after it was put in place doesn't
+    /// count, since it refuses the route's requests.
+    pub fn has_openai_route(&self, route: OpenAIRoute) -> bool {
+        match self.sender(route) {
+            Some(Sender::Client(client)) => client.route() == route,
+            Some(Sender::Accounts(accounts)) => accounts
+                .accounts()
+                .iter()
+                .any(|account| account.client().route() == route),
             None => false,
         }
+    }
+
+    /// The route of OpenAI models that name none. It is the one set with
+    /// [`set_openai_default_route`](Self::set_openai_default_route) or
+    /// [`set_openai_client`](Self::set_openai_client), else the one a
+    /// builder set (the route configured last, unless
+    /// [`with_openai_default_route`](Self::with_openai_default_route) names
+    /// one), else the first route set while the client is in use. `None`
+    /// when none of them is.
+    pub fn openai_default_route(&self) -> Option<OpenAIRoute> {
+        let (set, first) = {
+            let set = self.read_set_clients();
+            (set.openai_default, set.openai_first)
+        };
+        set.or(self.openai_default).or(first)
+    }
+
+    /// Sends OpenAI models that name no route by `route`, whichever was
+    /// configured last. Requests fail while `route` has no credentials.
+    pub fn with_openai_default_route(mut self, route: OpenAIRoute) -> Self {
+        self.openai_default = Some(route);
+        self
+    }
+
+    /// Sets the default route of this `LLMClient` and of every clone of it,
+    /// made before or after, from their next request. It comes before the
+    /// one a builder set.
+    pub fn set_openai_default_route(&self, route: OpenAIRoute) {
+        self.write_set_clients().openai_default = Some(route);
+    }
+
+    /// The route `model`'s requests take, its own or the default. `None`
+    /// for a model that names none on a client without a default route.
+    fn route_of(&self, model: &Model) -> Option<OpenAIRoute> {
+        model.openai_route.or_else(|| self.openai_default_route())
+    }
+
+    /// Whether `model`'s requests go to the ChatGPT backend with a ChatGPT
+    /// login, which takes no output limit. `false` for a model of another
+    /// provider, and for a model whose route has no credentials.
+    pub fn uses_chatgpt_oauth(&self, model: &Model) -> bool {
+        model.provider == Provider::OpenAI
+            && self.route_of(model) == Some(OpenAIRoute::ChatGpt)
+            && self.has_openai_route(OpenAIRoute::ChatGpt)
+    }
+
+    /// Whether the default route is a ChatGPT login with credentials.
+    fn default_uses_chatgpt_oauth(&self) -> bool {
+        self.openai_default_route() == Some(OpenAIRoute::ChatGpt)
+            && self.has_openai_route(OpenAIRoute::ChatGpt)
+    }
+
+    /// The client of the ChatGPT login the next request would go with,
+    /// which the OAuth methods act on whatever the default route is.
+    fn login(&self) -> Option<providers::openai::OpenAIClient> {
+        self.sender(OpenAIRoute::ChatGpt).map(Sender::client)
+    }
+
+    /// Why a refresh finds no ChatGPT login: an error naming the API key
+    /// when the client has one, as before it held both routes.
+    fn no_login(&self) -> Error {
+        match self.has_openai_route(OpenAIRoute::ApiKey) {
+            true => Error::InvalidRequest(
+                "Cannot refresh OAuth token. Client is using API key auth".into(),
+            ),
+            false => Error::MissingApiKey("OpenAI".to_string()),
+        }
+    }
+
+    /// What sends `model`'s requests, by its route, or why nothing does.
+    fn openai_sender(&self, model: &Model) -> Result<(OpenAIRoute, Sender<'_>), Error> {
+        let route = self
+            .route_of(model)
+            .ok_or_else(|| Error::MissingApiKey("OpenAI".to_string()))?;
+        let sender = self.sender(route).ok_or_else(|| {
+            Error::MissingApiKey(format!(
+                "OpenAI. {} is sent with {}, and this client has none",
+                model.id,
+                providers::openai::route_words(route)
+            ))
+        })?;
+        Ok((route, sender))
+    }
+
+    /// Whether OpenAI requests of models that name no route go to the
+    /// ChatGPT backend with a ChatGPT login, which takes no output limit.
+    /// `false` without credentials for the default route.
+    #[deprecated(
+        since = "0.7.0",
+        note = "answers for the default route only. Use uses_chatgpt_oauth, which answers for a model"
+    )]
+    pub async fn openai_uses_chatgpt_oauth(&self) -> bool {
+        self.default_uses_chatgpt_oauth()
     }
 
     /// Applies the OpenAI settings made on this `LLMClient`. Settings left
@@ -339,33 +557,54 @@ impl LLMClient {
     /// hook, originator, and User-Agent.
     fn configure_openai(
         &self,
-        mut client: providers::openai::OpenAIClient,
+        client: providers::openai::OpenAIClient,
     ) -> providers::openai::OpenAIClient {
-        if self.request_trace.is_some() {
-            client = client.with_request_trace(self.request_trace.clone());
-        }
-        if self.openai_request_hook.is_some() {
-            client = client.with_request_hook(self.openai_request_hook.clone());
-        }
-        if self.openai_originator.is_some() {
-            client = client.with_originator(self.openai_originator.clone());
-        }
-        if self.openai_user_agent.is_some() {
-            client = client.with_user_agent(self.openai_user_agent.clone());
-        }
-        self.idle(
-            client,
-            providers::openai::OpenAIClient::with_stream_idle_timeout,
-        )
+        self.openai_settings().apply(client)
     }
 
+    fn openai_settings(&self) -> OpenAISettings {
+        OpenAISettings {
+            request_trace: self.request_trace.clone(),
+            request_hook: self.openai_request_hook.clone(),
+            originator: self.openai_originator.clone(),
+            user_agent: self.openai_user_agent.clone(),
+            stream_idle_timeout: self.stream_idle_timeout,
+        }
+    }
+
+    /// This client's OpenAI settings for the account a request to a ChatGPT
+    /// account list goes to, so that each clone's requests take its own, as
+    /// they do on a client set with
+    /// [`set_openai_client`](Self::set_openai_client).
+    fn account_settings(&self) -> providers::openai::ClientSettings {
+        let settings = self.openai_settings();
+        Arc::new(move |client| settings.apply(client))
+    }
+
+    /// Puts `client` in its route's place, replacing the client or account
+    /// list built with for that route, and makes the route the default.
+    fn put_openai(&mut self, client: providers::openai::OpenAIClient) {
+        let route = client.route();
+        let client = self.configure_openai(client);
+        match route {
+            OpenAIRoute::ApiKey => self.openai_key = Some(client),
+            OpenAIRoute::ChatGpt => {
+                self.openai_accounts = None;
+                self.openai_login = Some(client);
+            }
+        }
+        self.openai_default = Some(route);
+    }
+
+    /// Configures the API key route with `key`, and makes it the default
+    /// route.
     pub fn with_openai_api_key(mut self, key: &str) -> Self {
-        self.openai_accounts = None;
-        self.openai_client = Some(self.configure_openai(providers::openai::OpenAIClient::new(key)));
+        self.put_openai(providers::openai::OpenAIClient::new(key));
         self
     }
 
-    /// Configures the OpenAI provider to use ChatGPT OAuth authentication.
+    /// Configures the ChatGPT route with a ChatGPT OAuth login, and makes it
+    /// the default route.
     ///
     /// Requests will be sent to the Codex endpoint at
     /// `chatgpt.com/backend-api/codex/responses` using the provided OAuth
@@ -416,22 +655,20 @@ impl LLMClient {
         account_id: &str,
         retry_rate_limits: bool,
     ) -> Self {
-        self.openai_accounts = None;
-        self.openai_client = Some(
-            self.configure_openai(
-                providers::openai::OpenAIClient::new_chatgpt_oauth(
-                    access_token,
-                    refresh_token,
-                    account_id,
-                )
-                .with_oauth_rate_limit_retries(retry_rate_limits),
-            ),
+        self.put_openai(
+            providers::openai::OpenAIClient::new_chatgpt_oauth(
+                access_token,
+                refresh_token,
+                account_id,
+            )
+            .with_oauth_rate_limit_retries(retry_rate_limits),
         );
         self
     }
 
-    /// Configures the OpenAI provider with the ChatGPT OAuth credentials in
-    /// a Codex `auth.json`, kept in step with the file. Every token refresh
+    /// Configures the ChatGPT route with the ChatGPT OAuth credentials in a
+    /// Codex `auth.json`, kept in step with the file, and makes it the
+    /// default route. Every token refresh
     /// first re-reads it (adopting tokens Codex refreshed, for the same
     /// account only) and rotated tokens are written back at once. See
     /// [`CodexAuthFile::openai_client`](crate::codex_auth::CodexAuthFile::openai_client)
@@ -440,23 +677,24 @@ impl LLMClient {
         mut self,
         file: &crate::codex_auth::CodexAuthFile,
     ) -> Result<Self, Error> {
-        self.openai_accounts = None;
-        self.openai_client = Some(self.configure_openai(file.openai_client()?));
+        self.put_openai(file.openai_client()?);
         Ok(self)
     }
 
-    /// Configures the OpenAI provider with a pre-constructed [`OpenAIAuth`]
-    /// value, allowing full control over the authentication method.
+    /// Configures the route of `auth` with a pre-constructed [`OpenAIAuth`]
+    /// value, allowing full control over the authentication method, and
+    /// makes it the default route.
     ///
     /// [`OpenAIAuth`]: crate::providers::openai::OpenAIAuth
     pub fn with_openai_auth(mut self, auth: providers::openai::OpenAIAuth) -> Self {
-        self.openai_accounts = None;
-        self.openai_client =
-            Some(self.configure_openai(providers::openai::OpenAIClient::with_auth(auth)));
+        self.put_openai(providers::openai::OpenAIClient::with_auth(auth));
         self
     }
 
-    /// Replaces the OpenAI authentication credentials in-place.
+    /// Replaces the credentials of the route `auth` belongs to
+    /// ([`OpenAIAuth::route`](providers::openai::OpenAIAuth::route)) in
+    /// place, whichever route is the default. The other route keeps its
+    /// credentials.
     ///
     /// Because all clones of `LLMClient` share the same internal
     /// credential slot (via `Arc<RwLock<OpenAIAuth>>`), this update is
@@ -466,48 +704,46 @@ impl LLMClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingApiKey`] if no OpenAI client has been
-    /// configured on this `LLMClient`, and [`Error::InvalidRequest`] when the
-    /// OpenAI provider has a list of ChatGPT accounts (update an account's
-    /// own client instead).
+    /// Returns [`Error::MissingApiKey`] when that route has no client, and
+    /// [`Error::InvalidRequest`] when it has a list of ChatGPT accounts
+    /// (update an account's own client instead). Nothing changes then. To
+    /// add a route, use [`set_openai_route_client`](Self::set_openai_route_client).
     pub async fn update_openai_auth(
         &self,
         auth: providers::openai::OpenAIAuth,
     ) -> Result<(), Error> {
-        if let Some(client) = self.set_openai() {
-            client.update_auth(auth).await;
-            return Ok(());
-        }
-        if self.openai_accounts.is_some() {
-            return Err(Error::InvalidRequest(
-                "The OpenAI provider has several ChatGPT accounts. Update an account's own client (ChatGptAccount::client)".into(),
-            ));
-        }
-        match &self.openai_client {
-            Some(client) => {
+        let route = auth.route();
+        match self.sender(route) {
+            Some(Sender::Client(client)) => {
                 client.update_auth(auth).await;
                 Ok(())
             }
-            None => Err(Error::MissingApiKey("OpenAI".to_string())),
+            Some(Sender::Accounts(_)) => Err(Error::InvalidRequest(
+                "The OpenAI provider has several ChatGPT accounts. Update an account's own client (ChatGptAccount::client)".into(),
+            )),
+            None => Err(Error::MissingApiKey(format!(
+                "OpenAI. This client has no route that signs in with {}",
+                providers::openai::route_words(route)
+            ))),
         }
     }
 
-    /// Returns `true` if the OpenAI provider is configured with ChatGPT
-    /// OAuth authentication.
-    ///
-    /// Returns `false` if no OpenAI client is configured or if it uses
-    /// API key auth.
+    /// Returns `true` if OpenAI models that name no route are sent with a
+    /// ChatGPT login, and `false` without credentials for the default route
+    /// or when it is the API key's.
+    #[deprecated(
+        since = "0.7.0",
+        note = "answers for the default route only. Use uses_chatgpt_oauth, which answers for a model"
+    )]
     pub async fn is_openai_chatgpt_oauth(&self) -> bool {
-        match self.openai() {
-            Some(client) => client.is_chatgpt_oauth().await,
-            None => false,
-        }
+        self.default_uses_chatgpt_oauth()
     }
 
-    /// Returns a snapshot of the active ChatGPT OAuth credentials.
+    /// Returns a snapshot of the active ChatGPT OAuth credentials, those of
+    /// the ChatGPT route whatever the default route is.
     ///
     /// This permits a long-running host to persist rotated refresh tokens
-    /// without exposing provider internals. API-key and unconfigured clients
+    /// without exposing provider internals. Clients without a ChatGPT login
     /// return `None`.
     ///
     /// A refresh in flight on this client (or a clone) is waited for because it
@@ -522,7 +758,7 @@ impl LLMClient {
     pub async fn openai_chatgpt_oauth_credentials(
         &self,
     ) -> Option<providers::openai::ChatGptOAuthCredentials> {
-        match self.openai() {
+        match self.login() {
             Some(client) => client.chatgpt_oauth_credentials().await,
             None => None,
         }
@@ -532,26 +768,25 @@ impl LLMClient {
     /// for `model` with `config` after their last use, for a conversation
     /// with caching enabled (the default). See
     /// [`prompt_cache_lifetime`](crate::prompt_cache::prompt_cache_lifetime).
-    /// For OpenAI models it depends on the client's OpenAI auth, API key or
-    /// ChatGPT OAuth.
+    /// For OpenAI models it depends on the model's route, API key or ChatGPT
+    /// login ([`uses_chatgpt_oauth`](Self::uses_chatgpt_oauth)).
     pub async fn prompt_cache_lifetime(
         &self,
         model: &Model,
         config: &GenerationConfig,
     ) -> crate::prompt_cache::PromptCacheLifetime {
-        let chatgpt_oauth =
-            model.provider == Provider::OpenAI && self.is_openai_chatgpt_oauth().await;
+        let chatgpt_oauth = self.uses_chatgpt_oauth(model);
         crate::prompt_cache::prompt_cache_lifetime(model, config, chatgpt_oauth)
     }
 
     /// The most input tokens this client's requests to `model` may carry.
     /// See [`effective_max_input_tokens`](crate::input_limit::effective_max_input_tokens).
-    /// For OpenAI models it depends on the client's OpenAI auth, API key or
-    /// ChatGPT OAuth, and on the ChatGPT login on the window set for the
-    /// model ([`chatgpt_windows`](Self::chatgpt_windows)).
+    /// For OpenAI models it depends on the model's route, API key or ChatGPT
+    /// login ([`uses_chatgpt_oauth`](Self::uses_chatgpt_oauth)), and on the
+    /// ChatGPT login on the window set for the model
+    /// ([`chatgpt_windows`](Self::chatgpt_windows)).
     pub async fn max_input_tokens(&self, model: &Model) -> Option<usize> {
-        let chatgpt_oauth =
-            model.provider == Provider::OpenAI && self.is_openai_chatgpt_oauth().await;
+        let chatgpt_oauth = self.uses_chatgpt_oauth(model);
         self.chatgpt_windows
             .effective_max_input_tokens(model, chatgpt_oauth)
     }
@@ -598,27 +833,27 @@ impl LLMClient {
         expected: &providers::openai::ChatGptOAuthCredentials,
         new: providers::openai::ChatGptOAuthCredentials,
     ) -> bool {
-        match self.openai() {
+        match self.login() {
             Some(client) => client.replace_chatgpt_credentials(expected, new).await,
             None => false,
         }
     }
 
-    /// Returns `true` if the current OpenAI OAuth access token is expired
-    /// or will expire within the given margin.
+    /// Returns `true` if the ChatGPT login's access token is expired or will
+    /// expire within the given margin, whatever the default route is.
     ///
-    /// Returns `false` if no OpenAI client is configured, or if it uses
-    /// API key auth. Returns `true` if the token cannot be parsed
-    /// (conservative — triggers refresh).
+    /// Returns `false` if the client has no ChatGPT login. Returns `true` if
+    /// the token cannot be parsed (conservative — triggers refresh).
     pub async fn is_openai_token_expired(&self, margin: std::time::Duration) -> bool {
-        match self.openai() {
+        match self.login() {
             Some(client) => client.is_oauth_token_expired(margin).await,
             None => false,
         }
     }
 
-    /// Refreshes the OpenAI ChatGPT OAuth access token using the stored
-    /// refresh token and the client's internal HTTP client.
+    /// Refreshes the ChatGPT login's OAuth access token using the stored
+    /// refresh token and the client's internal HTTP client, whatever the
+    /// default route is.
     ///
     /// This method does **not** require the caller to supply a
     /// `reqwest::Client`, making it suitable for crates that do not
@@ -638,15 +873,16 @@ impl LLMClient {
     ///
     /// - [`Error::MissingApiKey`] if no OpenAI client is configured.
     /// - [`Error::AuthenticationFailed`] if no refresh token is stored.
-    /// - [`Error::InvalidRequest`] if the client uses API key auth.
+    /// - [`Error::InvalidRequest`] if the client has an API key and no
+    ///   ChatGPT login.
     /// - [`Error::ProviderError`] if the token endpoint returns an error.
     /// - [`Error::HttpError`] if the request fails or times out.
     pub async fn refresh_openai_oauth_token(
         &self,
     ) -> Result<providers::openai::OAuthRefreshResult, Error> {
-        match self.openai() {
+        match self.login() {
             Some(client) => client.refresh_oauth_token().await,
-            None => Err(Error::MissingApiKey("OpenAI".to_string())),
+            None => Err(self.no_login()),
         }
     }
 
@@ -655,14 +891,15 @@ impl LLMClient {
     pub async fn refresh_openai_oauth_token_once(
         &self,
     ) -> Result<providers::openai::OAuthRefreshResult, Error> {
-        match self.openai() {
+        match self.login() {
             Some(client) => client.refresh_oauth_token_once().await,
-            None => Err(Error::MissingApiKey("OpenAI".to_string())),
+            None => Err(self.no_login()),
         }
     }
 
-    /// Refreshes the OpenAI ChatGPT OAuth credentials if the access token
-    /// expires within `margin`, with at most one refresh request (no
+    /// Refreshes the ChatGPT login's OAuth credentials if the access token
+    /// expires within `margin`, whatever the default route is, with at most
+    /// one refresh request (no
     /// provider-level retries, like
     /// [`refresh_openai_oauth_token_once`](Self::refresh_openai_oauth_token_once)).
     ///
@@ -673,8 +910,8 @@ impl LLMClient {
     /// Codex `auth.json`), so concurrent calls refresh once.
     ///
     /// Returns `Ok(Some(_))` if this call refreshed the credentials or
-    /// adopted new ones from the credential store. Returns `Ok(None)` for
-    /// API-key and unconfigured clients or if the credentials won't expire
+    /// adopted new ones from the credential store. Returns `Ok(None)` for a
+    /// client without a ChatGPT login or if the credentials won't expire
     /// within `margin`. That includes credentials another caller just
     /// refreshed.
     ///
@@ -686,10 +923,25 @@ impl LLMClient {
         &self,
         margin: std::time::Duration,
     ) -> Result<Option<providers::openai::OAuthRefreshResult>, Error> {
-        match self.openai() {
+        match self.login() {
             Some(client) => client.refresh_oauth_token_if_expiring(margin).await,
             None => Ok(None),
         }
+    }
+
+    /// [`refresh_openai_oauth_token_if_expiring`](Self::refresh_openai_oauth_token_if_expiring)
+    /// when `model`'s requests go with the ChatGPT login
+    /// ([`uses_chatgpt_oauth`](Self::uses_chatgpt_oauth)). `Ok(None)` for
+    /// other models, which leave the login alone.
+    pub async fn refresh_openai_oauth_token_if_expiring_for(
+        &self,
+        model: &Model,
+        margin: std::time::Duration,
+    ) -> Result<Option<providers::openai::OAuthRefreshResult>, Error> {
+        if !self.uses_chatgpt_oauth(model) {
+            return Ok(None);
+        }
+        self.refresh_openai_oauth_token_if_expiring(margin).await
     }
 
     pub fn with_anthropic_api_key(self, key: &str) -> Self {
@@ -740,7 +992,7 @@ impl LLMClient {
     /// would use, sorted by catalog ID. `None` without a ChatGPT login or
     /// a current catalog. Fetches the catalog if needed.
     pub async fn daybreak_models(&self) -> Option<Vec<String>> {
-        self.openai()?.daybreak_models(&self.daybreak).await
+        self.login()?.daybreak_models(&self.daybreak).await
     }
 
     /// Fetches the Codex model catalog of each ChatGPT login this client
@@ -751,18 +1003,16 @@ impl LLMClient {
         if !self.daybreak.is_set() {
             return;
         }
-        let accounts = self.openai_accounts.iter().flat_map(|accounts| {
-            accounts
+        let clients: Vec<providers::openai::OpenAIClient> = match self.sender(OpenAIRoute::ChatGpt)
+        {
+            Some(Sender::Client(client)) => vec![client],
+            Some(Sender::Accounts(accounts)) => accounts
                 .accounts()
                 .iter()
                 .map(|account| account.client().clone())
-        });
-        let clients: Vec<providers::openai::OpenAIClient> = self
-            .set_openai()
-            .into_iter()
-            .chain(accounts)
-            .chain(self.openai_client.clone())
-            .collect();
+                .collect(),
+            None => Vec::new(),
+        };
         for client in clients {
             let daybreak = self.daybreak.clone();
             tokio::spawn(async move { client.prefetch_catalog(&daybreak).await });
@@ -788,10 +1038,11 @@ impl LLMClient {
         Conversation::new(model)
     }
 
-    /// Configures the OpenAI provider with an ordered list of ChatGPT OAuth
-    /// accounts, first preferred. A request an account's usage limit (or
-    /// credits) refuses goes to the next account at once, and requests move
-    /// back as soon as a higher account is usable again. See
+    /// Configures the ChatGPT route with an ordered list of ChatGPT OAuth
+    /// accounts, first preferred, and makes it the default route. A request
+    /// an account's usage limit (or credits) refuses goes to the next account
+    /// at once, and requests move back as soon as a higher account is usable
+    /// again. Requests never move to the API key route. See
     /// [`ChatGptAccounts`](providers::openai::ChatGptAccounts). The OpenAI
     /// settings made on this `LLMClient` (originator, User-Agent, trace,
     /// hook, idle timeout) apply to every account.
@@ -802,9 +1053,50 @@ impl LLMClient {
     /// Each account refreshes its own credentials before it is used, and
     /// with a Codex `auth.json` keeps its file in step.
     pub fn with_chatgpt_accounts(mut self, accounts: providers::openai::ChatGptAccounts) -> Self {
-        self.openai_client = None;
+        self.openai_login = None;
         self.openai_accounts = Some(accounts.map_clients(|client| self.configure_openai(client)));
+        self.openai_default = Some(OpenAIRoute::ChatGpt);
         self
+    }
+
+    /// Sets the ChatGPT route's account list for this `LLMClient` and every
+    /// clone of it, made before or after, as
+    /// [`set_openai_route_client`](Self::set_openai_route_client) sets a
+    /// client, and leaves the default route as it is. It comes before a
+    /// ChatGPT login the client was built with and replaces a login client
+    /// set before. Each clone's requests through it take that clone's OpenAI
+    /// settings, as with a client set with
+    /// [`set_openai_client`](Self::set_openai_client), and its usage checks
+    /// take this client's. [`chatgpt_accounts`](Self::chatgpt_accounts)
+    /// returns it from then on.
+    ///
+    /// A list set before is kept, and takes the entries of `accounts` in
+    /// place as [`ChatGptAccounts::set_accounts`](providers::openai::ChatGptAccounts::set_accounts)
+    /// does. It keeps its own settings (usage URL, check interval, file
+    /// following, observer).
+    ///
+    /// # Errors
+    ///
+    /// Fails as `set_accounts` does when a list set before can't take the
+    /// entries, and then nothing changes.
+    pub fn set_chatgpt_accounts(
+        &self,
+        accounts: providers::openai::ChatGptAccounts,
+    ) -> Result<(), Error> {
+        let mut given = Some(accounts.map_clients(|client| self.configure_openai(client)));
+        let list = self
+            .set_accounts
+            .get_or_init(|| given.take().expect("taken once"));
+        if let Some(accounts) = given {
+            list.set_accounts(accounts.accounts().iter().cloned())?;
+        }
+        let _replaced = {
+            let mut set = self.write_set_clients();
+            set.openai_first.get_or_insert(OpenAIRoute::ChatGpt);
+            // Taken out under the lock and dropped after it.
+            set.openai_login.replace(SetLogin::Accounts)
+        };
+        Ok(())
     }
 
     /// Configures the OpenAI provider with the Codex `auth.json` files of
@@ -819,20 +1111,23 @@ impl LLMClient {
         Ok(self.with_chatgpt_accounts(accounts))
     }
 
-    /// The ChatGPT account list installed with
-    /// [`with_chatgpt_accounts`](Self::with_chatgpt_accounts), for its
-    /// statuses, [`check_now`](providers::openai::ChatGptAccounts::check_now),
-    /// and [`mark_usable`](providers::openai::ChatGptAccounts::mark_usable).
+    /// The ChatGPT account list set with
+    /// [`set_chatgpt_accounts`](Self::set_chatgpt_accounts), else the one
+    /// installed with [`with_chatgpt_accounts`](Self::with_chatgpt_accounts),
+    /// for its statuses, [`check_now`](providers::openai::ChatGptAccounts::check_now),
+    /// [`mark_usable`](providers::openai::ChatGptAccounts::mark_usable), and
+    /// [`set_accounts`](providers::openai::ChatGptAccounts::set_accounts).
     /// Clones of this `LLMClient` share it.
     pub fn chatgpt_accounts(&self) -> Option<&providers::openai::ChatGptAccounts> {
-        self.openai_accounts.as_ref()
+        self.set_accounts.get().or(self.openai_accounts.as_ref())
     }
 
     /// Installs a preconfigured OpenAI client (for example one with
-    /// [`with_base_url`](providers::openai::OpenAIClient::with_base_url)).
+    /// [`with_base_url`](providers::openai::OpenAIClient::with_base_url))
+    /// in the place of its credentials' route, and makes that route the
+    /// default. A ChatGPT login replaces the account list built with.
     pub fn with_openai_client(mut self, client: providers::openai::OpenAIClient) -> Self {
-        self.openai_accounts = None;
-        self.openai_client = Some(self.configure_openai(client));
+        self.put_openai(client);
         self
     }
 
@@ -854,10 +1149,14 @@ impl LLMClient {
         self
     }
 
-    /// Sets the OpenAI client of this `LLMClient` and of every clone of it,
-    /// made before or after, for an application that takes credentials while
-    /// it runs. It comes before the OpenAI client (or the ChatGPT accounts)
-    /// the client was built with, and replaces one set before. Requests that
+    /// Sets the OpenAI client of its credentials' route for this `LLMClient`
+    /// and every clone of it, made before or after, and makes that route
+    /// the default, for an application that takes credentials while it runs.
+    /// Models that name no route move to it. Models that name the other
+    /// route keep going that way.
+    ///
+    /// It comes before the client (or the ChatGPT accounts) the client was
+    /// built with for that route, and replaces one set before. Requests that
     /// start afterwards use it, also those of conversations and agent runs
     /// already going on. Requests in flight finish with the client they
     /// started with.
@@ -866,7 +1165,37 @@ impl LLMClient {
     /// [`with_openai_client`](Self::with_openai_client) does. This covers the
     /// trace, hook, `originator`, `User-Agent`, and stream idle timeout.
     pub fn set_openai_client(&self, client: providers::openai::OpenAIClient) {
-        self.write_set_clients().openai = Some(client);
+        let _replaced = self.set_openai(client, true);
+    }
+
+    /// Sets the OpenAI client of its credentials' route as
+    /// [`set_openai_client`](Self::set_openai_client) does, and leaves the
+    /// default route as it is. Use it to add a route, such as an API key
+    /// beside a ChatGPT login, without moving models that name no route. A
+    /// client with no default yet takes the first route set this way (see
+    /// [`openai_default_route`](Self::openai_default_route)).
+    pub fn set_openai_route_client(&self, client: providers::openai::OpenAIClient) {
+        let _replaced = self.set_openai(client, false);
+    }
+
+    /// Puts `client` in its route's place among the clients set in use, and
+    /// makes the route the default when `default`. Returns what it replaced,
+    /// so that the caller drops it after the lock.
+    fn set_openai(
+        &self,
+        client: providers::openai::OpenAIClient,
+        default: bool,
+    ) -> Option<SetLogin> {
+        let route = client.route();
+        let mut set = self.write_set_clients();
+        if default {
+            set.openai_default = Some(route);
+        }
+        set.openai_first.get_or_insert(route);
+        match route {
+            OpenAIRoute::ApiKey => set.openai_key.replace(client).map(SetLogin::Client),
+            OpenAIRoute::ChatGpt => set.openai_login.replace(SetLogin::Client(client)),
+        }
     }
 
     /// Sets the Anthropic client of this `LLMClient` and of every clone of
@@ -874,7 +1203,8 @@ impl LLMClient {
     /// [`set_openai_client`](Self::set_openai_client) sets OpenAI's. Each
     /// clone's stream idle timeout applies to it where one is set.
     pub fn set_anthropic_client(&self, client: providers::anthropic::AnthropicClient) {
-        self.write_set_clients().anthropic = Some(client);
+        // Taken out under the lock and dropped after it.
+        let _replaced = self.write_set_clients().anthropic.replace(client);
     }
 
     /// Sets the Google client of this `LLMClient` and of every clone of it,
@@ -882,7 +1212,7 @@ impl LLMClient {
     /// sets OpenAI's. Each clone's stream idle timeout applies to it where
     /// one is set.
     pub fn set_google_client(&self, client: providers::google::GoogleClient) {
-        self.write_set_clients().google = Some(client);
+        let _replaced = self.write_set_clients().google.replace(client);
     }
 
     /// Sets the OpenRouter client of this `LLMClient` and of every clone of
@@ -890,7 +1220,7 @@ impl LLMClient {
     /// [`set_openai_client`](Self::set_openai_client) sets OpenAI's. Each
     /// clone's stream idle timeout applies to it where one is set.
     pub fn set_openrouter_client(&self, client: providers::openrouter::OpenRouterClient) {
-        self.write_set_clients().openrouter = Some(client);
+        let _replaced = self.write_set_clients().openrouter.replace(client);
     }
 
     fn write_set_clients(&self) -> std::sync::RwLockWriteGuard<'_, SetClients> {
@@ -905,18 +1235,10 @@ impl LLMClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The OpenAI client set with [`set_openai_client`](Self::set_openai_client),
-    /// with this client's OpenAI settings.
-    fn set_openai(&self) -> Option<providers::openai::OpenAIClient> {
-        let client = self.read_set_clients().openai.clone()?;
-        Some(self.configure_openai(client))
-    }
-
     /// The client set for `provider` while the client is in use, with this
-    /// client's settings.
+    /// client's settings. OpenAI's go by route ([`sender`](Self::sender)).
     fn set_client(&self, provider: &Provider) -> Option<Box<dyn ProviderClient + Send + Sync>> {
         match provider {
-            Provider::OpenAI => Some(Box::new(self.set_openai()?)),
             Provider::Anthropic => {
                 let client = self.read_set_clients().anthropic.clone()?;
                 Some(Box::new(self.idle(
@@ -938,18 +1260,15 @@ impl LLMClient {
                     providers::openrouter::OpenRouterClient::with_stream_idle_timeout,
                 )))
             }
-            Provider::ClaudeCode | Provider::Antigravity => None,
+            Provider::OpenAI | Provider::ClaudeCode | Provider::Antigravity => None,
         }
     }
 
+    /// The client built with for `provider`. OpenAI's go by route
+    /// ([`openai_sender`](Self::openai_sender)).
     fn get_provider(&self, provider: &Provider) -> Result<&dyn ProviderClient, Error> {
         match provider {
-            Provider::OpenAI => self
-                .openai_accounts
-                .as_ref()
-                .map(|accounts| accounts as &dyn ProviderClient)
-                .or_else(|| self.openai_client.as_ref().map(|c| c as &dyn ProviderClient))
-                .ok_or_else(|| Error::MissingApiKey("OpenAI".to_string())),
+            Provider::OpenAI => Err(Error::MissingApiKey("OpenAI".to_string())),
             Provider::Anthropic => self
                 .anthropic_client
                 .as_ref()
@@ -992,7 +1311,20 @@ impl LLMClient {
         config: GenerationConfig,
     ) -> Result<GenerationResponse, Error> {
         let config = self.with_session_settings(config);
-        let mut response = if let Some(set) = self.set_client(&conversation.model.provider) {
+        let mut response = if conversation.model.provider == Provider::OpenAI {
+            match self.openai_sender(&conversation.model)? {
+                (route, Sender::Client(client)) => {
+                    client
+                        .generate_text_by(conversation, &config, Some(route))
+                        .await?
+                }
+                (_, Sender::Accounts(accounts)) => {
+                    accounts
+                        .generate_text_with(conversation, &config, Some(self.account_settings()))
+                        .await?
+                }
+            }
+        } else if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             set.generate_text(conversation, &config).await?
         } else {
@@ -1015,7 +1347,20 @@ impl LLMClient {
         config: GenerationConfig,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
         let config = self.with_session_settings(config);
-        let stream = if let Some(set) = self.set_client(&conversation.model.provider) {
+        let stream = if conversation.model.provider == Provider::OpenAI {
+            match self.openai_sender(&conversation.model)? {
+                (route, Sender::Client(client)) => {
+                    client
+                        .generate_stream_by(conversation, &config, Some(route))
+                        .await?
+                }
+                (_, Sender::Accounts(accounts)) => {
+                    accounts
+                        .generate_stream_with(conversation, &config, Some(self.account_settings()))
+                        .await?
+                }
+            }
+        } else if let Some(set) = self.set_client(&conversation.model.provider) {
             self.note_untraced(&conversation.model.provider);
             set.generate_stream(conversation, &config).await?
         } else {
@@ -1100,14 +1445,22 @@ mod tests {
     }
 
     /// Whether OpenAI requests go to the ChatGPT backend, which takes no
-    /// output limit.
+    /// output limit. The deprecated questions answer for the default route.
     #[tokio::test]
+    #[allow(deprecated)]
     async fn the_client_tells_a_chatgpt_login_from_an_api_key() {
+        let sol = Model::openai_gpt_6_2_sol();
+        assert!(!LLMClient::new().uses_chatgpt_oauth(&sol));
         assert!(!LLMClient::new().openai_uses_chatgpt_oauth().await);
         let api = LLMClient::new().with_openai_api_key("sk-test");
+        assert!(!api.uses_chatgpt_oauth(&sol));
         assert!(!api.openai_uses_chatgpt_oauth().await);
+        assert!(!api.is_openai_chatgpt_oauth().await);
         let oauth = LLMClient::new().with_openai_chatgpt_oauth("token", None, "account");
+        assert!(oauth.uses_chatgpt_oauth(&sol));
         assert!(oauth.openai_uses_chatgpt_oauth().await);
+        assert!(oauth.is_openai_chatgpt_oauth().await);
+        assert!(!oauth.uses_chatgpt_oauth(&Model::anthropic_claude_opus_5_5()));
     }
 
     #[tokio::test]
@@ -1129,7 +1482,8 @@ mod tests {
             ("OPENROUTER_API_KEY", "or-test"),
         ]);
         assert!(keys.has_provider(&Provider::OpenAI));
-        assert!(!keys.is_openai_chatgpt_oauth().await);
+        assert_eq!(keys.openai_default_route(), Some(OpenAIRoute::ApiKey));
+        assert!(!keys.has_openai_route(OpenAIRoute::ChatGpt));
         assert!(keys.has_provider(&Provider::Anthropic));
         assert!(keys.has_provider(&Provider::Google));
         assert!(keys.has_provider(&Provider::OpenRouter));
@@ -1141,7 +1495,9 @@ mod tests {
             ("OPENAI_API_KEY", "sk-test"),
             ("ANTHROPIC_API_KEY", "  "),
         ]);
-        assert!(oauth.is_openai_chatgpt_oauth().await);
+        // The key beside the login, which is the default.
+        assert_eq!(oauth.openai_default_route(), Some(OpenAIRoute::ChatGpt));
+        assert!(oauth.has_openai_route(OpenAIRoute::ApiKey));
         let credentials = oauth.openai_chatgpt_oauth_credentials().await.unwrap();
         assert_eq!(credentials.account_id, "account");
         assert!(credentials.refresh_token.is_none());
@@ -1211,7 +1567,7 @@ mod tests {
     }
 
     fn openai(client: &LLMClient) -> &providers::openai::OpenAIClient {
-        client.openai_client.as_ref().unwrap()
+        client.openai_login.as_ref().unwrap()
     }
 
     /// An environment refresh token that is Codex's own is kept in step with
@@ -1443,14 +1799,16 @@ mod tests {
             ["first", "first", "first", "built", "first", "second"]
         );
 
-        // An OpenAI client set over a ChatGPT login is what the OAuth methods
-        // see too.
+        // A key set over a ChatGPT login moves the models that name no route,
+        // and the OAuth methods still see the login.
         let oauth = client_with_oauth();
-        assert!(oauth.is_openai_chatgpt_oauth().await);
+        let astra = Model::openai_gpt_6_astra();
+        assert!(oauth.uses_chatgpt_oauth(&astra));
         oauth.set_openai_client(providers::openai::OpenAIClient::new("sk-set").with_base_url(&url));
-        assert!(!oauth.is_openai_chatgpt_oauth().await);
-        assert!(oauth.openai_chatgpt_oauth_credentials().await.is_none());
-        let mut gpt = Conversation::new(Model::openai_gpt_6_astra());
+        assert!(!oauth.uses_chatgpt_oauth(&astra));
+        assert!(oauth.uses_chatgpt_oauth(&astra.clone().with_openai_route(OpenAIRoute::ChatGpt)));
+        assert!(oauth.openai_chatgpt_oauth_credentials().await.is_some());
+        let mut gpt = Conversation::new(astra);
         gpt.add_user_message("Hi.");
         assert!(
             oauth

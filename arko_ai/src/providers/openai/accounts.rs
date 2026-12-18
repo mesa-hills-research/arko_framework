@@ -1631,12 +1631,13 @@ impl ChatGptAccounts {
     }
 
     /// Opens a stream on the first account not in `tried` that accepts the
-    /// request.
+    /// request, sent with the account's client as `settings` configures it.
     fn open<'a>(
         &'a self,
         conversation: &'a Conversation,
         config: &'a GenerationConfig,
         mut tried: BTreeSet<usize>,
+        settings: Option<ClientSettings>,
     ) -> BoxFuture<'a, Result<BoxStream<'static, Result<StreamEvent, Error>>, Error>> {
         Box::pin(async move {
             // The list signs in with ChatGPT logins only, so a model sent with
@@ -1676,7 +1677,10 @@ impl ChatGptAccounts {
                 }
                 tried.insert(index);
                 let retrying = self.retrying(index);
-                let client = self.account(index).client;
+                let client = match &settings {
+                    Some(settings) => settings(self.account(index).client),
+                    None => self.account(index).client,
+                };
                 let opened = async {
                     client
                         .refresh_oauth_token_if_expiring(REFRESH_MARGIN)
@@ -1694,7 +1698,13 @@ impl ChatGptAccounts {
                         // The response head, with its usage headers, is in.
                         let stamp = self.lock().stamp();
                         self.serving(index);
-                        return Ok(self.watch(stream, index, stamp, tried, conversation, config));
+                        return Ok(self.watch(
+                            stream,
+                            index,
+                            stamp,
+                            tried,
+                            (conversation, config, settings),
+                        ));
                     }
                     Err(error) if exhausts_account(&error) => {
                         self.exhaust(index, &error);
@@ -1733,11 +1743,20 @@ impl ChatGptAccounts {
         index: usize,
         stamp: u64,
         tried: BTreeSet<usize>,
-        conversation: &Conversation,
-        config: &GenerationConfig,
+        (conversation, config, settings): (
+            &Conversation,
+            &GenerationConfig,
+            Option<ClientSettings>,
+        ),
     ) -> BoxStream<'static, Result<StreamEvent, Error>> {
         // The request, kept for moving it to another account mid-stream.
-        let request = Arc::new((self.clone(), conversation.clone(), config.clone(), tried));
+        let request = Arc::new((
+            self.clone(),
+            conversation.clone(),
+            config.clone(),
+            tried,
+            settings,
+        ));
         stream::unfold(
             WatchState::Streaming {
                 inner,
@@ -1746,7 +1765,7 @@ impl ChatGptAccounts {
             move |watch| {
                 let request = request.clone();
                 async move {
-                    let (pool, conversation, config, tried) = &*request;
+                    let (pool, conversation, config, tried, settings) = &*request;
                     match watch {
                         WatchState::Done => None,
                         WatchState::Moved(mut next) => {
@@ -1771,7 +1790,10 @@ impl ChatGptAccounts {
                             Err(error) if exhausts_account(&error) => {
                                 pool.exhaust(index, &error);
                                 if !delivered {
-                                    return match pool.open(conversation, config, tried.clone()).await {
+                                    return match pool
+                                        .open(conversation, config, tried.clone(), settings.clone())
+                                        .await
+                                    {
                                         Ok(mut next) => {
                                             let item = next.next().await?;
                                             Some((item, WatchState::Moved(next)))
@@ -1869,15 +1891,23 @@ async fn fetch_usage(client: &OpenAIClient, url: &str) -> Result<ChatGptUsageSta
     Ok(ChatGptUsageStatus::from_json(&value))
 }
 
-#[async_trait::async_trait]
-impl ProviderClient for ChatGptAccounts {
-    async fn generate_text(
+/// Configures the client of the account a request goes to, with the
+/// OpenAI settings of the `LLMClient` that sends it.
+pub(crate) type ClientSettings = Arc<dyn Fn(OpenAIClient) -> OpenAIClient + Send + Sync>;
+
+impl ChatGptAccounts {
+    /// [`generate_text`](ProviderClient::generate_text), with each account's
+    /// client configured by `settings` for this request, failover included.
+    pub(crate) async fn generate_text_with(
         &self,
         conversation: &Conversation,
         config: &GenerationConfig,
+        settings: Option<ClientSettings>,
     ) -> Result<GenerationResponse, Error> {
         // The ChatGPT backend always streams, so collect the stream.
-        let mut stream = self.open(conversation, config, BTreeSet::new()).await?;
+        let mut stream = self
+            .open(conversation, config, BTreeSet::new(), settings)
+            .await?;
         while let Some(event) = stream.next().await {
             if let StreamEvent::End(response) = event? {
                 return Ok(*response);
@@ -1888,12 +1918,36 @@ impl ProviderClient for ChatGptAccounts {
         ))
     }
 
+    /// [`generate_stream`](ProviderClient::generate_stream), with each
+    /// account's client configured by `settings` for this request, failover
+    /// included.
+    pub(crate) async fn generate_stream_with(
+        &self,
+        conversation: &Conversation,
+        config: &GenerationConfig,
+        settings: Option<ClientSettings>,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
+        self.open(conversation, config, BTreeSet::new(), settings)
+            .await
+    }
+}
+
+#[async_trait::async_trait]
+impl ProviderClient for ChatGptAccounts {
+    async fn generate_text(
+        &self,
+        conversation: &Conversation,
+        config: &GenerationConfig,
+    ) -> Result<GenerationResponse, Error> {
+        self.generate_text_with(conversation, config, None).await
+    }
+
     async fn generate_stream(
         &self,
         conversation: &Conversation,
         config: &GenerationConfig,
     ) -> Result<BoxStream<'static, Result<StreamEvent, Error>>, Error> {
-        self.open(conversation, config, BTreeSet::new()).await
+        self.generate_stream_with(conversation, config, None).await
     }
 }
 

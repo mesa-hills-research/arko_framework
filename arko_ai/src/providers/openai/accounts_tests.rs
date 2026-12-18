@@ -1028,7 +1028,7 @@ async fn the_llm_client_applies_its_openai_settings_to_every_account() {
             .with_chatgpt_accounts(accounts)
             .with_openai_originator("arko-test")
             .with_openai_user_agent("arko-test/1");
-        assert!(client.is_openai_chatgpt_oauth().await);
+        assert!(client.uses_chatgpt_oauth(&Model::openai_gpt_6_astra()));
         assert!(client.chatgpt_accounts().is_some());
         assert_eq!(
             client
@@ -2588,6 +2588,69 @@ async fn reasoning_from_before_the_process_is_never_handed_to_another_account() 
             .await
             .unwrap();
         assert_eq!(replayed(&mock.take()[0]).0, Vec::<String>::new());
+    })
+    .await;
+}
+
+/// Failover stays inside the ChatGPT login. An API key beside the account
+/// list is never tried, whether the request names the login or takes it as
+/// the default, also once every account is used up.
+#[tokio::test]
+async fn failover_never_moves_a_request_to_the_api_key() {
+    within(async {
+        let mock = Mock::start().await;
+        let key_server = Mock::start().await;
+        let (accounts, _events) = pool(&mock);
+        let accounts = accounts.with_status_check_interval(Duration::from_secs(3600));
+        let client = LLMClient::new()
+            .with_openai_client(OpenAIClient::new("sk-beside").with_base_url(&key_server.url))
+            .with_chatgpt_accounts(accounts);
+        let key_default = client
+            .clone()
+            .with_openai_default_route(OpenAIRoute::ApiKey);
+        let mut on_login = conversation();
+        on_login.model = on_login
+            .model
+            .clone()
+            .with_openai_route(OpenAIRoute::ChatGpt);
+        let now = unix_now();
+        mock.expect([
+            answer(PRIMARY, "/responses", 429, &usage_limit(now + 7200)),
+            answer(
+                SECONDARY,
+                "/responses",
+                200,
+                &turn("enc_b", "from secondary"),
+            ),
+            answer(SECONDARY, "/responses", 429, &usage_limit(now + 3600)),
+        ]);
+        let served = client
+            .generate_text(&conversation(), GenerationConfig::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            served.model_call_usage.account.as_deref(),
+            Some("secondary")
+        );
+        let error = key_default
+            .generate_text(&on_login, GenerationConfig::default())
+            .await
+            .unwrap_err();
+        assert!(error.is_usage_limit(), "{error}");
+        for (sent_by, conversation) in [(&client, conversation()), (&key_default, on_login)] {
+            let error = sent_by
+                .generate_text(&conversation, GenerationConfig::default())
+                .await
+                .unwrap_err();
+            assert!(error.is_usage_limit(), "{error}");
+        }
+        let tried: Vec<String> = responses(&mock.take())
+            .iter()
+            .map(|seen| seen.account.clone())
+            .collect();
+        assert_eq!(tried, [PRIMARY, SECONDARY, SECONDARY]);
+        assert!(key_server.take().is_empty());
+        assert_eq!(mock.unanswered(), 0);
     })
     .await;
 }

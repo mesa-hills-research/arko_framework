@@ -2042,7 +2042,7 @@ mod tests {
         let credentials = client.openai_chatgpt_oauth_credentials().await.unwrap();
         assert_eq!(credentials.refresh_token.as_deref(), Some("refresh-codex"));
         let via_builder = LLMClient::new().with_codex_auth_file(&file).unwrap();
-        assert!(via_builder.is_openai_chatgpt_oauth().await);
+        assert!(via_builder.uses_chatgpt_oauth(&crate::Model::openai_gpt_6_2_sol()));
     }
 
     #[test]

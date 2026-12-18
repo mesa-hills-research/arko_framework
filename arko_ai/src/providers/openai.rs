@@ -64,6 +64,7 @@ mod credential_store;
 pub use credential_store::ChatGptOAuthStore;
 
 mod accounts;
+pub(crate) use accounts::ClientSettings;
 pub use accounts::{
     CHATGPT_USAGE_URL, ChatGptAccount, ChatGptAccountEvent, ChatGptAccountStatus, ChatGptAccounts,
     ChatGptUsageStatus, DEFAULT_STATUS_CHECK_INTERVAL, SwitchReason, UsableReason,
