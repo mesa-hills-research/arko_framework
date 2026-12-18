@@ -2750,3 +2750,31 @@ async fn a_request_moved_mid_stream_keeps_its_senders_settings() {
     })
     .await;
 }
+
+/// An entry `set_accounts` discards for one already listed is dropped after
+/// the list's lock, so what its drop runs can use the list.
+#[test]
+fn a_discarded_entry_is_dropped_outside_the_lock() {
+    struct Reenters(ChatGptAccounts);
+    impl crate::providers::openai::OpenAIRequestHook for Reenters {}
+    impl Drop for Reenters {
+        fn drop(&mut self) {
+            let _ = self.0.statuses();
+        }
+    }
+    let accounts =
+        ChatGptAccounts::new([account("primary", PRIMARY, "http://127.0.0.1:9")]).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let list = accounts.clone();
+    std::thread::spawn(move || {
+        let hooked = OpenAIClient::new_chatgpt_oauth(&fresh_jwt(), None, PRIMARY)
+            .with_request_hook(Some(Arc::new(Reenters(list.clone()))));
+        list.set_accounts([ChatGptAccount::new("primary", hooked)])
+            .unwrap();
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("set_accounts returned");
+    assert_eq!(accounts.accounts().len(), 1);
+}

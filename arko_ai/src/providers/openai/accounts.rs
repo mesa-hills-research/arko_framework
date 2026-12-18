@@ -922,6 +922,9 @@ impl ChatGptAccounts {
     ) -> Result<(), Error> {
         let accounts: Vec<ChatGptAccount> = accounts.into_iter().collect();
         validate(&accounts)?;
+        // Entries discarded for one already listed, dropped after the lock, so
+        // that what their drop runs (a request hook's, say) can use the list.
+        let mut discarded = Vec::new();
         let mut state = self.lock();
         let mut order = Vec::with_capacity(accounts.len());
         let mut added = false;
@@ -935,7 +938,10 @@ impl ChatGptAccounts {
                         .is_none_or(|(listed, given)| listed == given)
             });
             order.push(match kept {
-                Some(index) => index,
+                Some(index) => {
+                    discarded.push(account);
+                    index
+                }
                 None => {
                     added = true;
                     state.add(account)
