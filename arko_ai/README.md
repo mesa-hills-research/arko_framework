@@ -7,7 +7,8 @@ One `LLMClient` routes each `Conversation` to the provider for the selected mode
 provider returns the same response type. It includes text and reasoning, tool calls, stop
 reasons and refusals, token usage, and cost.
 
-- OpenAI with an API key or a ChatGPT sign-in (OAuth, also from a Codex `auth.json`)
+- OpenAI with an API key, a ChatGPT sign-in (OAuth, also from a Codex `auth.json`), or
+  [both](../docs/arko_ai-guide.md#openai-routes). Each model can choose its route.
 - Streaming, native tool calls, images in user messages and tool results, and reasoning
   settings for each provider
 - Prompt caching by default and replay of each provider's reasoning on later turns

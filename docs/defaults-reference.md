@@ -101,6 +101,12 @@ At a plan usage limit, it waits until the reset. If the reset time is unknown, t
 agent pauses and returns control to the caller. See
 [Approvals and error recovery](reference-map.md#approvals-and-error-recovery-arko_workflows).
 
+A client with both an OpenAI API key and a ChatGPT login sends OpenAI models that name no
+route ([`Model::openai_route`](../arko_ai/src/model.rs)) by the route configured last.
+`from_env` makes the login the default. A request whose route has no credentials fails
+rather than going the other way. See
+[OpenAI routes](arko_ai-guide.md#openai-routes).
+
 A client uses one ChatGPT account unless you pass an ordered list to
 `LLMClient::with_chatgpt_accounts`. The client switches accounts only when the backend
 refuses a request because of a usage limit or exhausted credits or quota. It keeps

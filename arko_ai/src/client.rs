@@ -528,8 +528,7 @@ impl LLMClient {
         }
     }
 
-    /// Why a refresh finds no ChatGPT login: an error naming the API key
-    /// when the client has one, as before it held both routes.
+    /// Returns the original API key error when a refresh finds only a key.
     fn no_login(&self) -> Error {
         match self.has_openai_route(OpenAIRoute::ApiKey) {
             true => Error::InvalidRequest(

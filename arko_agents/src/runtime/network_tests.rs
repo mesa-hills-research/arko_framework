@@ -690,7 +690,7 @@ async fn a_task_on_the_api_key_leaves_an_expiring_login_alone() {
     assert_eq!(contacted.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-/// A cache refresh sizes its ping by the route of the task's model: the API
+/// A cache refresh sizes its ping by the route of the task's model. The API
 /// key takes OpenAI's smallest output limit, also when the ChatGPT login
 /// is the default.
 #[tokio::test]

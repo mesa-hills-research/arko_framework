@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Distillers set output limits according to the OpenAI route of their own model, even when
+  the client defaults to the other route.
+
 ## 0.14.0 (2026-12-15)
 
 - Saved tasks and notes keep audio and video files alongside images. If a recording is

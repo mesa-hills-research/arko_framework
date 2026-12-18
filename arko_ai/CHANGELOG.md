@@ -4,6 +4,37 @@
 
 - Gemini Helium (`gemini-helium`) is available through Google and Antigravity. The Gemini API takes every thinking level from `Minimal` to `XHigh` and defaults to `High`.
 
+### OpenAI routes
+
+An `LLMClient` can hold both a ChatGPT login and an OpenAI API key. Use
+`Model::with_openai_route` to choose one for a model. Requests fail if that route lacks
+credentials. Account failover stays on the ChatGPT route.
+
+- The last builder sets the default route for models that don't specify one. Override it with
+  `with_openai_default_route` or `set_openai_default_route`. To add credentials without
+  changing the default, use `set_openai_route_client` or `set_chatgpt_accounts`.
+- `max_input_tokens`, `prompt_cache_lifetime`, `uses_chatgpt_oauth`, and
+  `refresh_openai_oauth_token_if_expiring_for` use the model's route. Call `pin_openai_route`
+  to keep the same route across several calls even if the default changes.
+- `OpenAIClient` checks the model's route against the credentials for each request before
+  sending anything, including uploads and catalog requests.
+
+### Breaking changes
+
+- `Model` literals need `openai_route`. Set it to `None` for the previous behavior. Old
+  conversations load with `None` and serialize as before.
+- Builders and `set_openai_client` now replace only the route for the credentials you pass.
+  `from_env` loads both routes and prefers the ChatGPT login. `update_openai_auth` fails
+  with `Error::MissingApiKey` if the route has no client.
+- OAuth methods, `daybreak_models`, and `CodexAuthFile::sync` use the login even when the
+  API key is the default. `sync` can save rotated tokens in this case.
+- Account lists now apply the sending `LLMClient` clone's trace, hook, originator, and
+  User-Agent per request. Direct calls to `ChatGptAccounts::check_now`, `read_usage`, and
+  `ChatGptAccount::client` use the original account settings.
+- `OpenAIClient::is_chatgpt_oauth` returns without waiting for an ongoing refresh.
+  `LLMClient::openai_uses_chatgpt_oauth` and `is_openai_chatgpt_oauth` are deprecated.
+  They report only the default route.
+
 ## 0.6.0 (2026-12-15)
 
 ### Audio and video

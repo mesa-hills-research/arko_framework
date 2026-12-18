@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- OpenAI requests use the model's route or the client's default at the start of the request.
+  Credential refresh, limits, keep-warm pings, and retries use that same route.
+- Saved configurations keep their model's route when the registry updates the model.
+
 ## 0.13.0 (2026-12-15)
 
 - `read_file` returns audio and video to models that accept them with tools. If it leaves out a

@@ -12,7 +12,7 @@ use crate::{
 };
 use std::sync::{Arc, Mutex};
 
-/// What a server saw of a request: its request line and credentials.
+/// The request line and credentials received by a server.
 #[derive(Debug, Clone)]
 pub(crate) struct Head {
     pub line: String,
@@ -561,7 +561,7 @@ async fn chatgpt_accounts_set_in_use_add_the_login() {
         Some("acct-one")
     );
 
-    // A second list: the first keeps its place and takes its entries.
+    // A second list leaves the first in place, with the second's entries.
     let first = client.chatgpt_accounts().unwrap() as *const ChatGptAccounts;
     before
         .set_chatgpt_accounts(endpoints.accounts(&["acct-two"]))

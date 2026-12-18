@@ -363,7 +363,8 @@ so the request would fail.
 The **overflow guard** (`tool_config.result_limits.overflow_guard`, on by default)
 checks the next request once per turn. It runs after interceptors and distillers as
 the results enter the conversation, including results of parallel calls. The limit is
-`LLMClient::max_input_tokens` (the model's ChatGPT window for ChatGPT OAuth).
+`LLMClient::max_input_tokens` (the model's ChatGPT window when it goes by the ChatGPT
+login).
 
 The guard estimates a lower bound without a tokenizer. It starts with the input count
 reported for the last request and adds one token per 10 bytes of new content (the reply
@@ -1726,7 +1727,12 @@ consume provider tokens without reporting usage.
 
 ### ChatGPT OAuth
 
-Before each OpenAI request, the runtime refreshes ChatGPT OAuth
+An OpenAI request uses [`Model::openai_route`](../arko_ai/src/model.rs) or the client's
+default route at the start of the request. A change to the default applies to the next
+request. The current request keeps the same route for credential refresh, limits, and
+every retry. A model without a route needs a default or the request fails before sending.
+
+Before each OpenAI request sent with the ChatGPT login, the runtime refreshes ChatGPT OAuth
 credentials that expire within five minutes. The refresh makes at most one token request,
 under the same attempt and elapsed limits as model requests, and a failed refresh is
 recovered like a failed request. A request rejected with HTTP 401 `token_expired` is

@@ -1,4 +1,4 @@
-//! Clients for language models from OpenAI (API key or ChatGPT OAuth), Anthropic, Google
+//! Clients for language models from OpenAI (API key, ChatGPT OAuth, or both), Anthropic, Google
 //! Gemini, and OpenRouter, for Claude models run through an installed Claude Code CLI, and
 //! for Voyage text embeddings.
 //!

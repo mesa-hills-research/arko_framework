@@ -1,6 +1,6 @@
 # arko_ai guide
 
-arko_ai provides clients for OpenAI (API key or ChatGPT OAuth), Anthropic, Google Gemini,
+arko_ai provides clients for OpenAI (API key, ChatGPT OAuth, or both), Anthropic, Google Gemini,
 and [OpenRouter](#openrouter). You can also run Claude models through the installed
 [Claude Code](#claude-code) CLI and generate text embeddings with Voyage.
 
@@ -91,8 +91,9 @@ none.
 A request reads the default once. `max_input_tokens`, `prompt_cache_lifetime`, and
 `uses_chatgpt_oauth` answer for a model's route, and the default can change between
 those questions and the send. Pin the model first with `pin_openai_route`, which fills
-in the default as of now, and use the pinned model for every step and retry of the
-request. The arko_agents runtime does this for each request.
+in the default as of now (or fails with `Error::MissingApiKey` without one), and use the
+pinned model for every step and retry of the request. The arko_agents runtime does this
+for each request.
 
 `update_openai_auth` replaces the credentials of the route they belong to and fails with
 `Error::MissingApiKey` when that route has no client. The OAuth methods
@@ -134,7 +135,7 @@ and the OpenRouter catalog supplies limits and prices on request. See
 
 `Model::max_input_tokens` gives the provider's published input limit. OpenAI models
 use a smaller window over ChatGPT OAuth. Use `LLMClient::max_input_tokens(&model)` to get
-the limit for your client's authentication method or
+the limit for the model's [route](#openai-routes) or
 `effective_max_input_tokens(&model, chatgpt_oauth)` without a client. Both return
 `None` for an unknown limit.
 
