@@ -1064,11 +1064,10 @@ impl GoogleClient {
             )));
         }
 
-        // Only Gemini 4 Neon and Hydrogen take XHIGH.
         // https://ai.google.dev/gemini-api/docs/thinking
         if matches!(level, GeminiThinkingLevel::XHigh) && !model.supports_gemini_xhigh_thinking() {
             return Err(Error::InvalidRequest(format!(
-                "Model '{}' doesn't take the XHIGH thinking level. Gemini 4 Neon and Hydrogen do.",
+                "Model '{}' doesn't take the XHIGH thinking level. Gemini Helium, Gemini 4 Neon, and Gemini 4 Hydrogen do.",
                 model.id
             )));
         }
@@ -2786,6 +2785,26 @@ mod model_rule_tests {
             level(Model::google_gemini_3_6_flash(), &minimal).as_deref(),
             Some("minimal")
         );
+    }
+
+    #[test]
+    fn gemini_helium_sends_all_five_levels_or_leaves_the_choice_to_google() {
+        let model = Model::google_gemini_helium();
+        assert_eq!(level(model.clone(), &GenerationConfig::default()), None);
+        for (wanted, sent) in [
+            (GeminiThinkingLevel::Minimal, "minimal"),
+            (GeminiThinkingLevel::Low, "low"),
+            (GeminiThinkingLevel::Medium, "medium"),
+            (GeminiThinkingLevel::High, "high"),
+            (GeminiThinkingLevel::XHigh, "xhigh"),
+        ] {
+            let config =
+                GenerationConfig::default().with_reasoning(ReasoningConfig::gemini(wanted, true));
+            assert_eq!(
+                thinking(model.clone(), &config).unwrap(),
+                (Some(sent.into()), Some("auto".into()))
+            );
+        }
     }
 
     /// The Gemini 4 models take low, medium, and high, Neon and Hydrogen also

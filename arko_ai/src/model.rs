@@ -2098,14 +2098,9 @@ impl Model {
         }
     }
 
-    /// Shared limits of the Gemini 4 models. Input, thinking, and output share
-    /// one 1,048,576-token window, and a synchronous response stops at 65,536
-    /// tokens (longer ones need background execution, which this client does
-    /// not use). Image input, implicit caching only, one price across the
-    /// window. Thinking levels low, medium, and high (Neon and Hydrogen add
-    /// xhigh), and `minimal` returns an error.
-    /// <https://ai.google.dev/gemini-api/docs/thinking>
-    fn google_gemini_4(id: &str, pricing: ModelPricing) -> Self {
+    /// Builds a Gemini model with one window for input, thinking, and output.
+    /// Responses over 65,536 tokens require background execution.
+    fn gemini_unified(id: &str, pricing: ModelPricing) -> Self {
         Self {
             provider: Provider::Google,
             id: id.to_string(),
@@ -2145,7 +2140,7 @@ impl Model {
     /// turn than Argon. Thinking levels low, medium (default), and high.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon>
     pub fn google_gemini_4_carbon() -> Self {
-        Self::google_gemini_4(
+        Self::gemini_unified(
             "gemini-4-carbon",
             Self::google_gemini_4_carbon_and_argon_pricing(),
         )
@@ -2155,7 +2150,7 @@ impl Model {
     /// turn. Thinking levels low, medium (default), and high.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-argon>
     pub fn google_gemini_4_argon() -> Self {
-        Self::google_gemini_4(
+        Self::gemini_unified(
             "gemini-4-argon",
             Self::google_gemini_4_carbon_and_argon_pricing(),
         )
@@ -2168,7 +2163,7 @@ impl Model {
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-neon>
     /// <https://ai.google.dev/gemini-api/docs/pricing>
     pub fn google_gemini_4_neon() -> Self {
-        Self::google_gemini_4(
+        Self::gemini_unified(
             "gemini-4-neon",
             ModelPricing {
                 input_cost_per_million: 3.00,
@@ -2179,12 +2174,27 @@ impl Model {
         )
     }
 
+    /// Gemini Helium takes all five thinking levels and defaults to high.
+    /// <https://aistudio.google.com/docs/models/gemini-helium>
+    /// <https://aistudio.google.com/docs/pricing#gemini-helium>
+    pub fn google_gemini_helium() -> Self {
+        Self::gemini_unified(
+            "gemini-helium",
+            ModelPricing {
+                input_cost_per_million: 1.50,
+                output_cost_per_million: 7.50,
+                cached_input_cost_per_million: Some(0.075),
+                ..ModelPricing::default()
+            },
+        )
+    }
+
     /// The efficient Gemini 4 model, Google's recommended upgrade from Gemini
     /// 3.8 Flash. Thinking levels low, medium, high (default), and xhigh.
     /// <https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen>
     /// <https://ai.google.dev/gemini-api/docs/pricing>
     pub fn google_gemini_4_hydrogen() -> Self {
-        Self::google_gemini_4(
+        Self::gemini_unified(
             "gemini-4-hydrogen",
             ModelPricing {
                 input_cost_per_million: 1.50,
@@ -2330,6 +2340,7 @@ impl Model {
             Self::google_gemini_4_carbon(),
             Self::google_gemini_4_argon(),
             Self::google_gemini_4_neon(),
+            Self::google_gemini_helium(),
             Self::google_gemini_4_hydrogen(),
             Self::google_gemini_3_8_flash(),
             Self::google_gemini_3_7_flash(),
@@ -2392,6 +2403,7 @@ impl Model {
             Provider::Antigravity => [
                 Self::google_gemini_4_neon(),
                 Self::google_gemini_4_argon(),
+                Self::google_gemini_helium(),
                 Self::google_gemini_4_hydrogen(),
                 Self::google_gemini_3_8_flash(),
                 Self::anthropic_claude_opus_5_5(),
@@ -2435,6 +2447,7 @@ impl Model {
         [
             "gemini-4-neon",
             "gemini-4-argon",
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "claude-opus-5-5",
@@ -2649,7 +2662,8 @@ impl Model {
             // Each of these models lists audio and video under Inputs.
             // https://ai.google.dev/gemini-api/docs/models
             Provider::Google => {
-                self.is_gemini_4()
+                self.is_gemini_helium()
+                    || self.is_gemini_4()
                     || self.is_gemini_3_8_flash()
                     || self.is_gemini_3_7_flash()
                     || self.is_gemini_3_6_flash()
@@ -2675,9 +2689,8 @@ impl Model {
     /// Anthropic, and Gemini 3 and later, whose `function_result` takes
     /// image content ("For Gemini 3 series models",
     /// <https://ai.google.dev/gemini-api/docs/function-calling#multimodal>).
-    /// Gemini 2.x rejects images in function responses, and OpenRouter
-    /// doesn't document how each upstream receives them, so those models and
-    /// Gemini ids whose version can't be read get `false`. Their result images
+    /// Helium also takes images here despite its unnumbered ID. Gemini 2.x,
+    /// unknown Gemini versions, and OpenRouter get `false`. Their result images
     /// follow the turn's results. Models without image input also get `false`,
     /// but requests containing images are rejected.
     ///
@@ -2686,7 +2699,10 @@ impl Model {
         self.supports_image_input
             && match self.provider {
                 Provider::OpenAI | Provider::Anthropic | Provider::Antigravity => true,
-                Provider::Google => gemini_major_version(&self.id).is_some_and(|major| major >= 3),
+                Provider::Google => {
+                    self.is_gemini_helium()
+                        || gemini_major_version(&self.id).is_some_and(|major| major >= 3)
+                }
                 // Its in-process tools return text.
                 Provider::OpenRouter | Provider::ClaudeCode => false,
             }
@@ -3066,14 +3082,19 @@ impl Model {
         )
     }
 
-    /// Whether the model takes the `xhigh` thinking level, which only Gemini 4
-    /// Neon and Hydrogen do. <https://ai.google.dev/gemini-api/docs/thinking>
+    pub fn is_gemini_helium(&self) -> bool {
+        self.id == "gemini-helium"
+    }
+
+    /// Whether the model takes the `xhigh` thinking level.
+    /// <https://ai.google.dev/gemini-api/docs/thinking>
     pub fn supports_gemini_xhigh_thinking(&self) -> bool {
-        matches!(self.id.as_str(), "gemini-4-neon" | "gemini-4-hydrogen")
+        self.is_gemini_helium() || matches!(self.id.as_str(), "gemini-4-neon" | "gemini-4-hydrogen")
     }
 
     pub fn uses_gemini_thinking_levels(&self) -> bool {
-        self.is_gemini_4()
+        self.is_gemini_helium()
+            || self.is_gemini_4()
             || self.is_gemini_3_pro()
             || self.is_gemini_3_flash()
             || self.is_gemini_3_1_pro()
@@ -3135,7 +3156,7 @@ mod tests {
         );
         assert_eq!(model.max_input_tokens, base.max_input_tokens);
         assert_eq!(model.antigravity_family(), Some("claude-opus-5-5"));
-        assert_eq!(Model::list(Provider::Antigravity).len(), 7);
+        assert_eq!(Model::list(Provider::Antigravity).len(), 8);
         assert_eq!(
             Model::find(&model.id).unwrap().provider,
             Provider::Anthropic
@@ -3406,6 +3427,28 @@ mod tests {
         assert!(!model.is_openai_gpt_6_2() && !model.is_openai_gpt_6_astra());
         assert!(model.supports_openai_prompt_cache_options());
         assert!(!Model::openai_gpt_6_2_astra().is_openai_gpt_6_3_astra());
+    }
+
+    #[test]
+    fn gemini_helium_has_the_same_limits_and_list_prices_on_google_and_antigravity() {
+        let id = "gemini-helium";
+        let model = Model::get(Provider::Google, id).unwrap();
+        assert!(model.supports_image_input && model.accepts_tool_result_images());
+        assert!(model.supports_audio_input() && model.supports_video_input());
+        assert!(model.supports_cache);
+        let plan = Model::get(Provider::Antigravity, id).unwrap();
+        assert_eq!(plan.antigravity_family(), Some(id));
+        for model in [model, plan] {
+            assert_eq!(model.model_type, ModelType::Reasoning);
+            assert_eq!(
+                (model.max_input_tokens, model.max_output_tokens),
+                (1_048_576, 65_536)
+            );
+            assert_eq!(model.pricing.input_cost_per_million, 1.50);
+            assert_eq!(model.pricing.output_cost_per_million, 7.50);
+            assert_eq!(model.pricing.cached_input_cost_per_million, Some(0.075));
+            assert_eq!(model.pricing.large_input_threshold, None);
+        }
     }
 
     /// Gemini 4 Carbon and Argon cost $2/$10 (cached $0.10) through
