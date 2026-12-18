@@ -143,12 +143,13 @@ Without a reasoning configuration, Gemini requests omit `thinking_level` and
 | Thinking level | Gemini models |
 | --- | --- |
 | Medium | 4 Carbon and Argon, 3.5 to 3.8 Flash |
-| High | 4 Neon and Hydrogen, 3 Pro, 3 Flash, and 3.1 Pro |
+| High | Helium, 4 Neon and Hydrogen, 3 Pro, 3 Flash, and 3.1 Pro |
 | Minimal | 3.1 and 3.5 Flash-Lite |
 | Dynamic | 2.5 |
 
-The client validates explicit levels against the model. Only Gemini 4 Neon and Hydrogen
-accept `GeminiThinkingLevel::XHigh`. All Gemini 4 models reject `Minimal`. Since 0.3.0
+The client validates explicit levels against the model. Gemini Helium accepts all five.
+Gemini 4 Neon and Hydrogen also accept `GeminiThinkingLevel::XHigh`.
+All Gemini 4 models reject `Minimal`. Since 0.3.0
 `GeminiThinkingLevel` is non-exhaustive, so a `match` outside arko_ai needs a `_` arm.
 
 ### Reasoning summaries
