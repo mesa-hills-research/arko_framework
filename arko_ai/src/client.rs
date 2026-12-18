@@ -61,7 +61,7 @@ pub struct LLMClient {
 #[derive(Default)]
 struct SetClients {
     /// The API key route's client.
-    openai_key: Option<providers::openai::OpenAIClient>,
+    openai_key: Option<Arc<providers::openai::OpenAIClient>>,
     /// What the ChatGPT route sends with.
     openai_login: Option<SetLogin>,
     /// The default route set with
@@ -116,14 +116,14 @@ impl OpenAISettings {
 /// The ChatGPT route's sender set while the client is in use.
 #[derive(Clone)]
 enum SetLogin {
-    Client(providers::openai::OpenAIClient),
+    Client(Arc<providers::openai::OpenAIClient>),
     /// The list in [`LLMClient::set_accounts`].
     Accounts,
 }
 
 /// What sends the requests of one route.
 enum Sender<'a> {
-    Client(providers::openai::OpenAIClient),
+    Client(Box<providers::openai::OpenAIClient>),
     Accounts(&'a providers::openai::ChatGptAccounts),
 }
 
@@ -412,7 +412,9 @@ impl LLMClient {
         };
         match set {
             Some(SetLogin::Client(client)) => {
-                return Some(Sender::Client(self.configure_openai(client)));
+                return Some(Sender::Client(Box::new(
+                    self.configure_openai((*client).clone()),
+                )));
             }
             Some(SetLogin::Accounts) => {
                 if let Some(accounts) = self.set_accounts.get() {
@@ -422,9 +424,11 @@ impl LLMClient {
             None => {}
         }
         match (route, &self.openai_accounts) {
-            (OpenAIRoute::ApiKey, _) => self.openai_key.clone().map(Sender::Client),
+            (OpenAIRoute::ApiKey, _) => self.openai_key.clone().map(Box::new).map(Sender::Client),
             (OpenAIRoute::ChatGpt, Some(accounts)) => Some(Sender::Accounts(accounts)),
-            (OpenAIRoute::ChatGpt, None) => self.openai_login.clone().map(Sender::Client),
+            (OpenAIRoute::ChatGpt, None) => {
+                self.openai_login.clone().map(Box::new).map(Sender::Client)
+            }
         }
     }
 
@@ -523,7 +527,7 @@ impl LLMClient {
     /// which the OAuth methods act on whatever the default route is.
     fn login(&self) -> Option<providers::openai::OpenAIClient> {
         match self.sender(OpenAIRoute::ChatGpt)? {
-            Sender::Client(client) => Some(client),
+            Sender::Client(client) => Some(*client),
             Sender::Accounts(accounts) => Some(self.configure_openai(accounts.preferred_client())),
         }
     }
@@ -1018,7 +1022,7 @@ impl LLMClient {
         }
         let clients: Vec<providers::openai::OpenAIClient> = match self.sender(OpenAIRoute::ChatGpt)
         {
-            Some(Sender::Client(client)) => vec![client],
+            Some(Sender::Client(client)) => vec![*client],
             Some(Sender::Accounts(accounts)) => accounts
                 .accounts()
                 .iter()
@@ -1206,6 +1210,7 @@ impl LLMClient {
         default: bool,
     ) -> Option<SetLogin> {
         let route = client.route();
+        let client = Arc::new(client);
         let mut set = self.write_set_clients();
         if default {
             set.openai_default = Some(route);
