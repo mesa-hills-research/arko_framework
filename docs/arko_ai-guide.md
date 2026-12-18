@@ -80,7 +80,8 @@ assert!(client.uses_chatgpt_oauth(&on_the_plan) && !client.uses_chatgpt_oauth(&p
 ```
 
 Each builder fills its own route and leaves the other in place. The route configured
-last is the default, unless `with_openai_default_route` names one. While the client is in
+last is the default. To override it, call `with_openai_default_route` after setting the
+credentials. While the client is in
 use, `set_openai_client` sets the client of its credentials' route and makes that route
 the default. `set_openai_route_client` and `set_chatgpt_accounts` add a route and leave
 the default, and `set_openai_default_route` chooses it. A client with no default yet
@@ -696,7 +697,7 @@ passed, and a request the server rejects with `token_expired` fails with
 #### When a refresh happens
 
 Call `refresh_openai_oauth_token` to refresh explicitly. The arko_agents runtime calls
-`refresh_openai_oauth_token_if_expiring` before each request. After HTTP 401
+`refresh_openai_oauth_token_if_expiring_for` before each request on the login. After HTTP 401
 `token_expired` the client also refreshes once and resends the request.
 
 For any other HTTP 401, a client with a store rereads it just as Codex rereads
@@ -838,7 +839,7 @@ The client retries at most 8 times and honours up to 15 minutes of a server hint
 wait. It releases the lock while waiting. A retry that finds new credentials returns them.
 
 These retries don't apply to automatic refreshes after HTTP 401 `token_expired` or to
-`refresh_openai_oauth_token_if_expiring` calls before each arko_agents request. They
+`refresh_openai_oauth_token_if_expiring_for` calls before arko_agents requests. They
 return a 429 immediately as the request's error for the agent's own rate-limit recovery.
 
 ### Several ChatGPT accounts

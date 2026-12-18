@@ -10,8 +10,8 @@ An `LLMClient` can hold both a ChatGPT login and an OpenAI API key. Use
 `Model::with_openai_route` to choose one for a model. Requests fail if that route lacks
 credentials. Account failover stays on the ChatGPT route.
 
-- The last builder sets the default route for models that don't specify one. Override it with
-  `with_openai_default_route` or `set_openai_default_route`. To add credentials without
+- The last OpenAI builder sets the default route for models that don't specify one. Call
+  `with_openai_default_route` last to choose it, or `set_openai_default_route` at runtime. To add credentials without
   changing the default, use `set_openai_route_client` or `set_chatgpt_accounts`.
 - `max_input_tokens`, `prompt_cache_lifetime`, `uses_chatgpt_oauth`, and
   `refresh_openai_oauth_token_if_expiring_for` use the model's route. Call `pin_openai_route`
