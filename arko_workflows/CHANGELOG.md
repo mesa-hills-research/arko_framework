@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-18)
 
 - Distillers set output limits according to the OpenAI route of their own model, even when
   the client defaults to the other route.
+- The public API now uses arko_ai 0.7 and arko_agents 0.14.
 
 ## 0.14.0 (2026-12-15)
 

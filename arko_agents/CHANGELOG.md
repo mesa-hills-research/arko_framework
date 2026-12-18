@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-18)
 
 - OpenAI requests use the model's route or the client's default at the start of the request.
   Credential refresh, limits, keep-warm pings, and retries use that same route.
 - Saved configurations keep their model's route when the registry updates the model.
+- The public API now uses arko_ai 0.7.
 
 ## 0.13.0 (2026-12-15)
 

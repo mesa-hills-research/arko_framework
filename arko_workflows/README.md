@@ -19,9 +19,9 @@ persistence.
 
 ```toml
 [dependencies]
-arko_workflows = "0.14"
-arko_agents = "0.13"
-arko_ai = "0.6"
+arko_workflows = "0.15"
+arko_agents = "0.14"
+arko_ai = "0.7"
 tokio = { version = "1", features = ["full"] }
 ```
 

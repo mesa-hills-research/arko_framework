@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-18)
 
 - Gemini Helium (`gemini-helium`) is available through Google and Antigravity. The Gemini API takes every thinking level from `Minimal` to `XHigh` and defaults to `High`.
 
