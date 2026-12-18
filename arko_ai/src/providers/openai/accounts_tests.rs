@@ -2654,3 +2654,21 @@ async fn failover_never_moves_a_request_to_the_api_key() {
     })
     .await;
 }
+
+/// An account with an API key is refused also while its credentials are
+/// locked, as a refresh locks them.
+#[tokio::test]
+async fn an_api_key_is_refused_while_its_credentials_are_locked() {
+    let key = OpenAIClient::new("sk-locked");
+    let held = key.auth.write().await;
+    let refused = ChatGptAccounts::new([ChatGptAccount::new("key", key.clone())]).unwrap_err();
+    assert!(refused.to_string().contains("uses an API key"), "{refused}");
+    let accounts =
+        ChatGptAccounts::new([account("primary", PRIMARY, "http://127.0.0.1:9")]).unwrap();
+    let refused = accounts
+        .set_accounts([ChatGptAccount::new("key", key.clone())])
+        .unwrap_err();
+    assert!(refused.to_string().contains("uses an API key"), "{refused}");
+    assert_eq!(accounts.accounts()[0].label(), "primary");
+    drop(held);
+}

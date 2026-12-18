@@ -774,27 +774,22 @@ fn validate(accounts: &[ChatGptAccount]) -> Result<(), Error> {
                 account.label
             )));
         }
-        // Credentials being refreshed right now are not checked.
-        let Ok(auth) = account.client.auth.try_read() else {
-            continue;
-        };
-        match &*auth {
-            OpenAIAuth::ApiKey(_) => {
-                return Err(Error::InvalidRequest(format!(
-                    "ChatGPT account `{}` uses an API key. Every account must use ChatGPT OAuth",
-                    account.label
-                )));
-            }
-            OpenAIAuth::ChatGptOAuth(credentials) => {
-                if let Some(other) =
-                    account_ids.insert(credentials.account_id.clone(), &account.label)
-                {
-                    return Err(Error::InvalidRequest(format!(
-                        "ChatGPT accounts `{other}` and `{}` are the same account",
-                        account.label
-                    )));
-                }
-            }
+        // The kind of credentials is known without the lock a refresh holds.
+        if account.client.route() == OpenAIRoute::ApiKey {
+            return Err(Error::InvalidRequest(format!(
+                "ChatGPT account `{}` uses an API key. Every account must use ChatGPT OAuth",
+                account.label
+            )));
+        }
+        // The account ID of credentials being refreshed right now isn't
+        // compared.
+        if let Some(account_id) = chatgpt_account_id(account)
+            && let Some(other) = account_ids.insert(account_id, &account.label)
+        {
+            return Err(Error::InvalidRequest(format!(
+                "ChatGPT accounts `{other}` and `{}` are the same account",
+                account.label
+            )));
         }
     }
     Ok(())
